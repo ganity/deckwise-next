@@ -36,7 +36,9 @@ test('a killed worker leaves the exact draft available to a reopened document',t
     new CoursewareProgress(path).claim(JSON.parse(key)).saveDraft(draft);
     process.kill(process.pid,'SIGKILL');
   `,path,JSON.stringify(key),draft]);
-  assert.equal(child.signal,'SIGKILL',child.stderr?.toString());
+  assert.ifError(child.error);
+  if(process.platform==='win32') assert.equal(child.status,1,child.stderr?.toString());
+  else assert.equal(child.signal,'SIGKILL',child.stderr?.toString());
   const reopened=new CoursewareProgress(path);
   try {
     const status=reopened.list('other',key.document)[0];
