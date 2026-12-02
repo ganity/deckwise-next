@@ -51,9 +51,17 @@ jobs:
         working-directory: release
         shell: bash
         run: |
-          set -eu
+          set -euo pipefail
           for target in linux-x64 windows-x64 macos-arm64 macos-x64; do
-            sha256sum -c "DeckWise-Next-${GITHUB_REF_NAME#v}-$target.tar.gz.sha256"
+            folder="DeckWise-Next-${GITHUB_REF_NAME#v}-$target"
+            sha256sum -c "$folder.tar.gz.sha256"
+            case "$target" in
+              macos-*) python_target="mac-${target#macos-}" ;;
+              windows-*) python_target="win-${target#windows-}" ;;
+              *) python_target="$target" ;;
+            esac
+            tar -xOzf "$folder.tar.gz" "$folder/runtime/runtime.json" |
+              jq -e --arg target "$python_target" '.target == $target and .pythonVersion == "3.14.7"'
           done
       - name: Install verified OSS client
         if: vars.DECKWISE_NEXT_OSS_BUCKET != ''

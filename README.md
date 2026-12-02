@@ -48,7 +48,7 @@ Next 使用 NSH、Pi Durable 和应用内的新版 WiseOffice。业务逻辑通�
 
 ## 启动
 
-发行包内置 Bun 1.4.5、CPython 3.14.7 和 PPT Master 的 SVG 转 PPTX 依赖。解压后运行顶层的 DeckWise Next 启动文件，生成普通 PPT 无需安装 Node.js、npm 或 Python。
+发行包内置 Bun 1.4.5、CPython 3.14.7 和 PPT Master 的 SVG 转 PPTX 依赖。解压后运行顶层的 DeckWise Next 启动文件，生成普通 PPT 无需安装 Node.js、npm 或 Python。Linux x64、Windows x64、macOS Intel 和 macOS Apple Silicon 分别内置与操作系统及 CPU 架构匹配的解释器和 Python 依赖。
 
 运行 `npm run package:desktop` 时，默认使用 CI 检出的 `.courseware-inputs/desktop/apps/desktop/runtime/python/build-runtime.mjs` 为当前平台组装 Python。已有同平台参考构建的本地开发者，可将 `DECKWISE_PYTHON_RUNTIME_SOURCE` 设为该构建的 `apps/desktop/dist/runtime/current` 目录。打包会从解压后的发行包实际导出并导入一份 PPTX。
 

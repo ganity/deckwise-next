@@ -63,7 +63,14 @@ try {
       const { stdout } = await promisify(execFile)(pythonCommand, args);
       process.stdout.write(stdout);
     };
-    await checkPython(['-c', 'import os, sys; assert os.path.samefile(sys.executable, os.environ["DECKWISE_PYTHON"]); assert sys.version_info[:3] == (3, 14, 7)']);
+    await checkPython(['-c', [
+      'import os, platform, sys, sysconfig',
+      'assert os.path.samefile(sys.executable, os.environ["DECKWISE_PYTHON"])',
+      'assert sys.version_info[:3] == (3, 14, 7)',
+      'machine = sysconfig.get_platform() if sys.platform == "win32" else platform.machine().lower()',
+      'arch = {"x86_64": "x64", "win-amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(machine)',
+      'assert (sys.platform, arch) == tuple(sys.argv[1:]), (sys.platform, machine, sys.argv[1:])',
+    ].join('\n'), process.platform, process.arch]);
     await checkPython([join(pythonRoot, 'verify-deps.py')]);
     await cp(join(root, 'fixtures/ordinary-courseware'), project.path, { recursive: true });
     const pptScripts = join(root, '.tools/ppt-master/scripts');
