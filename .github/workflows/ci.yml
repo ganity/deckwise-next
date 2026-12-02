@@ -25,14 +25,18 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: '24.14.1', cache: npm }
       - run: npm ci
-      - run: node --test native-*.test.mjs backend/native-teaching-bridge.test.mjs backend/teaching-history-restore.test.mjs
+      - name: Run tests that do not require the built Host
+        run: >-
+          node --test native-browser-url.test.mjs native-chat-link-target.test.mjs
+          native-chat-markdown-links.test.mjs native-session-order.test.mjs
+          backend/native-teaching-bridge.test.mjs backend/teaching-history-restore.test.mjs
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked --manifest-path backend/host-core/Cargo.toml -p host-core
   integration:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -48,12 +52,12 @@ jobs:
         shell: bash
         run: |
           mkdir -p .tools/results
-          node --test backend/chat-history.test.mjs backend/courseware-progress.test.mjs backend/courseware-page-edit.test.mjs
+          node --test native-chat-transcript.test.mjs backend/chat-history.test.mjs backend/courseware-progress.test.mjs backend/courseware-page-edit.test.mjs
       - name: Verify the desktop Bun runtime
         run: npm run test:bun-runtime
       - name: Verify saved teaching corrections
         if: runner.os == 'Linux'
         run: node --test backend/saved-review-repair.test.mjs
-      - name: Verify the unpacked Windows distribution
-        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
+      - name: Verify the unpacked desktop distribution
+        if: runner.os != 'Linux' && !startsWith(github.ref, 'refs/tags/')
         run: npm run package:desktop

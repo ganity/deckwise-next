@@ -4,7 +4,7 @@
 
 | 工作流 | 触发条件 | 得到的结果 |
 | --- | --- | --- |
-| [CI](../.github/workflows/ci.yml) | 推送 main、PR、手动运行或发布工作流调用 | Linux 上检查类型、Rust 内核和讲稿审核。Linux 与 Windows 构建桌面和 Host，验证会话与编辑。普通 CI 还检查 Windows 分发包。 |
+| [CI](../.github/workflows/ci.yml) | 推送 main、PR、手动运行或发布工作流调用 | Linux 上检查类型、Rust 内核和讲稿审核。Linux、Windows 和两种架构的 macOS 均构建桌面和 Host，验证会话与编辑。普通 CI 还检查 Windows 和 macOS 分发包。 |
 | [Docs check](../.github/workflows/docs-check.yml) | README、docs 或检查脚本变更，也可手动运行 | 检查 Markdown 中指向仓库文件的相对链接。本地运行证据存于忽略的 .tools 目录。 |
 | [Desktop package validation](../.github/workflows/linux-package.yml) | 手动运行 | 构建 Linux x64 分发包，解压到临时目录，启动随包 Bun Host 与 Rust 内核，检查编辑器资源和 PPTX 原生依赖，在虚拟显示器中打开 Linux 桌面窗口，上传压缩包和 SHA-256 文件。 |
 | [Release](../.github/workflows/release.yml) | 推送版本标签或手动运行 | 先运行 CI，再构建 Windows x64、Linux x64、macOS arm64 和 macOS x64 四份包。在分支上手动运行可以下载 Actions artifacts。在版本标签上运行会校验四份包并发布 GitHub Release。 |
