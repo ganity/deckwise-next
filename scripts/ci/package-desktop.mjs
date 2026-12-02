@@ -32,7 +32,7 @@ try {
     { recursive: true, verbatimSymlinks: true });
 
   const inputs = [
-    'backend', 'native/origin', 'native/browser-url.mjs', 'renderer/vendor', 'fixtures/skills', 'fixtures/demo.pptx',
+    'backend', 'native/origin', 'native/browser-url.mjs', 'renderer/vendor', 'fixtures/skills', 'fixtures/demo.pptx', 'fixtures/ordinary-courseware',
     'resources/wiseoffice', 'resources/wiseoffice-source.json', '.tools/ppt-master',
     ...['cache-meta.json', 'catalog.json', 'plugins', 'pptx-worker', 'presentation', 'classroom-preview',
       'scene-preview', 'teaching-preview.mjs', platform === 'windows' ? 'pi-desktop-host-core.exe' : 'pi-desktop-host-core']
@@ -61,6 +61,20 @@ try {
     }
     assert.equal(createHash('sha256').update(await readFile(dest)).digest('hex'), file.sha256, file.path);
   }
+
+  const pythonRuntime = join(dir, 'runtime');
+  if (process.env.DECKWISE_PYTHON_RUNTIME_SOURCE) {
+    await cp(resolve(process.env.DECKWISE_PYTHON_RUNTIME_SOURCE), pythonRuntime,
+      { recursive: true, verbatimSymlinks: true });
+  } else {
+    const builder = join(root, '.courseware-inputs/desktop/apps/desktop/runtime/python/build-runtime.mjs');
+    run(process.execPath, [builder, '--arch', process.arch, '--output', pythonRuntime], root,
+      { ...process.env, DECKWISE_PPT_MASTER_SKILL_ROOT: join(dir, '.tools/ppt-master') });
+  }
+  const pythonManifest = JSON.parse(await readFile(join(pythonRuntime, 'runtime.json'), 'utf8'));
+  const pythonPlatform = { linux: 'linux', darwin: 'mac', win32: 'win' }[process.platform];
+  assert.equal(pythonManifest.target, pythonPlatform + '-' + process.arch, 'Python runtime target mismatch');
+  assert.equal(pythonManifest.pythonVersion, '3.14.7', 'Python runtime version mismatch');
 
   const npm = process.env.npm_execpath;
   assert(npm, 'Run through npm run package:desktop');

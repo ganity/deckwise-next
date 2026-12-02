@@ -1,12 +1,12 @@
 // Installed as start.mjs at the root of the distribution.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, cp, mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { startServer } from './backend/server.mjs';
+import { delimiter, dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 
 const root = import.meta.dirname;
 const smoke = process.argv.includes('--smoke');
@@ -17,6 +17,18 @@ const executable = {
 }[process.platform];
 await access(join(root, executable));
 process.chdir(root);
+const pythonRoot = join(root, 'runtime', 'python');
+const pythonCommand = process.platform === 'win32' ? 'python.exe' : 'python3';
+const python = join(pythonRoot, process.platform === 'win32' ? '' : 'bin', pythonCommand);
+await access(python);
+process.env.DECKWISE_PYTHON_RUNTIME_DIR = pythonRoot;
+process.env.DECKWISE_PYTHON = python;
+process.env.DECKWISE_RUNTIME_BIN = dirname(python);
+process.env.PATH = [dirname(python), process.env.PATH].filter(Boolean).join(delimiter);
+delete process.env.PYTHONHOME;
+delete process.env.PYTHONPATH;
+process.env.PYTHONNOUSERSITE = '1';
+const { startServer } = await import('./backend/server.mjs');
 if (process.platform === 'linux') {
   process.env.DECKWISE_NEXT_DATA_DIR ??= join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'deckwise-next');
 }
@@ -47,7 +59,18 @@ try {
     };
     const { project } = await post('/api/project/create', { name: 'Package check' });
     const { session: { id: sessionId } } = await post('/api/session/create', { projectPath: project.path, taskType: 'import' });
-    const { jobId } = await post('/api/import', { sessionId, path: 'fixtures/demo.pptx' });
+    const checkPython = async args => {
+      const { stdout } = await promisify(execFile)(pythonCommand, args);
+      process.stdout.write(stdout);
+    };
+    await checkPython(['-c', 'import os, sys; assert os.path.samefile(sys.executable, os.environ["DECKWISE_PYTHON"]); assert sys.version_info[:3] == (3, 14, 7)']);
+    await checkPython([join(pythonRoot, 'verify-deps.py')]);
+    await cp(join(root, 'fixtures/ordinary-courseware'), project.path, { recursive: true });
+    const pptScripts = join(root, '.tools/ppt-master/scripts');
+    await checkPython([join(pptScripts, 'svg_quality_checker.py'), project.path, '--canonical-authoring', '--stage', 'final', '--json']);
+    const exported = join(project.path, 'smoke.pptx');
+    await checkPython([join(pptScripts, 'svg_to_pptx.py'), project.path, '-o', exported]);
+    const { jobId } = await post('/api/import', { sessionId, path: exported });
     const deadline = Date.now() + 90_000;
     let job;
     do {
