@@ -4,7 +4,9 @@ import { mkdir, readFile, writeFile, rename, rm, stat } from 'node:fs/promises';
 import { join, dirname, relative, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {progressHash} from './courseware-progress.mjs';
-import {DatabaseSync,backup} from 'node:sqlite';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {bundledMcpServer} from './bundled-mcp.mjs';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { createRegistry, defineExtension, defineTool, configure, Harness, InboxDoc, LiveDoc, GenerationTask, hook, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -746,7 +748,7 @@ export class Agents {
         return {messages:state.model.webSearch.mark(continued?.messages??request.messages,{search:!!entry?.data?.webSearchEnabled,task})};
       },
     })] }); registry.install(state.extension);
-    state.mcp = new domain.UserMcpRuntime({createClient:config=>new domain.McpServerClient({...config,rootPath:workspace??root})});
+    state.mcp = new domain.UserMcpRuntime({createClient:config=>new domain.McpServerClient({...config,server:bundledMcpServer(config.server),rootPath:workspace??root})});
     state.refreshExtensions=async()=>{
       await this.plugins?.bind(id,workspace);
       await this.plugins?.refresh(false);
@@ -1053,8 +1055,9 @@ export class Agents {
       const created=await this.core.call('session.create',{title:(source.title?.trim()||'未命名任务')+'（分支）',mode:source.mode,permissionMode:source.permissionMode,projectPath:source.projectPath,providerId:source.providerId,modelId:source.modelId});childId=created.session.id;
       await this.core.call('session.configure',{id:childId,mode:source.mode,providerId:source.providerId,modelId:source.modelId,thinkingLevel:source.thinkingLevel,permissionMode:source.permissionMode});
       const target=join(this.directory,'conversations',childId);await mkdir(target,{recursive:true});
-      const database=new DatabaseSync(join(this.directory,'conversations',id,'conversation.sqlite'),{readOnly:true});
-      try{await backup(database,join(target,'conversation.sqlite'));}finally{database.close();}
+      // Bun's SQLite backup blocks its event loop. Keep the Host responsive during large forks.
+      await promisify(execFile)(process.execPath, [join(import.meta.dirname, 'backup-conversation.mjs'),
+        join(this.directory, 'conversations', id, 'conversation.sqlite'), join(target, 'conversation.sqlite')]);
       const copied=await copyForkAttachments(this.directory,id,childId,attachments),refs={};
       for(const item of attachments){const old=Object.entries(state.attachmentRefs??{}).find(([,value])=>value===item.ref)?.[0]??item.ref;if(copied[item.ref])refs[old]=copied[item.ref];}
       const overrides=Object.fromEntries(Object.entries(this.overrides(state)).filter(([key])=>input.entryId===undefined||Number(key)<=Number(input.entryId.split(':')[0])));

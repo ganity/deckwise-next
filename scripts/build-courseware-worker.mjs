@@ -16,11 +16,14 @@ await Promise.all([
   external: ['sharp', '@napi-rs/canvas'],
   alias: { zod: resolve(root, 'backend/node_modules/zod') },
   nodePaths: [resolve(root, 'renderer/node_modules'), resolve(root, 'backend/node_modules')],
-  banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" },
+  banner: { js: (filename === 'pptx-worker.mjs' ? "import './pptx-memory-guard.mjs';\n" : '') + "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" },
 })));
 const manifestPath = resolve(output, 'manifest.json');
 await copyFile(resolve(source, 'authoring-provenance.json'), resolve(output, 'authoring-provenance.json'));
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+const guard = 'pptx-memory-guard.mjs';
+await copyFile(resolve(root, 'scripts', guard), resolve(output, guard));
+if (!manifest.files.some(record => record.path === guard)) manifest.files.push({ path: guard });
 for (const record of manifest.files) {
   const bytes = await readFile(resolve(output, record.path));
   record.bytes = bytes.length;

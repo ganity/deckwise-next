@@ -157,9 +157,10 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   const renderOrigin=()=>`http://127.0.0.1:${renderServer.address().port}`;
   const closeCandidatePreview=async()=>{previewGeneration++;openingPreviewId=undefined;const previous=candidatePreview;candidatePreview=undefined;await previous?.close();};
   async function readonlyOffice(preview,embedded=false) {
+    const source=await localPath(preview.path);
     const parent=join(directory,'candidate-previews');await mkdir(parent,{recursive:true,mode:0o700});
     const dir=await mkdtemp(join(parent,'preview-'));
-    const editor=createOffice({rootDir:root,dataDir:dir,sourcePath:preview.path,readOnly:true,expectedSha256:preview.sha256,documentId:preview.candidateId});
+    const editor=createOffice({rootDir:root,sourceRoot:within(directory,source)?directory:root,dataDir:dir,sourcePath:source,readOnly:true,expectedSha256:preview.sha256,documentId:preview.candidateId});
     if(embedded){
       if(renderEditor){await rm(dir,{recursive:true,force:true});throw Error('已有只读课件正在渲染');}
       renderEditor=editor;
@@ -1111,7 +1112,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           const nativeTeaching=payload=>teachingHandler(payload);
           const documentId=domain.jobIdFor(session.projectPath,source);
           const savedTeaching=async()=> (await core.call('courseware.project.get',{sessionId:input.sessionId,projectId:`office-${documentId}`})).project;
-          editor=createOffice({rootDir:root,dataDir,sourcePath:source,documentId,projectId:createHash('sha256').update(session.projectPath).digest('hex'),readOnly:session.mode!=='agent',commitExport:nativeSaver(core,input.sessionId,session.projectPath),nativeTeaching,savedTeaching,imported:!!task?.importPath,editorImages:true,readonlyOrigin:renderOrigin(),initialTheme:input.theme,onSave:()=>inspector?.stop(),beforeConnect:()=>Promise.all([openingSourceWrite?.catch(()=>{}),!editor.binding()&&backgroundCourseware.pendingSessions.has(input.sessionId)?backgroundCourseware.queue:undefined])});
+          editor=createOffice({rootDir:root,sourceRoot:session.projectPath,dataDir,sourcePath:source,documentId,projectId:createHash('sha256').update(session.projectPath).digest('hex'),readOnly:session.mode!=='agent',commitExport:nativeSaver(core,input.sessionId,session.projectPath),nativeTeaching,savedTeaching,imported:!!task?.importPath,editorImages:true,readonlyOrigin:renderOrigin(),initialTheme:input.theme,onSave:()=>inspector?.stop(),beforeConnect:()=>Promise.all([openingSourceWrite?.catch(()=>{}),!editor.binding()&&backgroundCourseware.pendingSessions.has(input.sessionId)?backgroundCourseware.queue:undefined])});
           office=editor; officeSession=input.sessionId;
           editorImages = domain.createEditorImageHandler(auth, () => editor.getContext(), () => office === editor ? officeSession : null);
           inspector=new domain.PptxInspector();inspectionCleanup=undefined;

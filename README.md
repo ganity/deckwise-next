@@ -48,7 +48,9 @@ Next 使用 NSH、Pi Durable 和应用内的新版 WiseOffice。业务逻辑通�
 
 ## 启动
 
-当前工作区已准备好预编译 NSH、业务 Host Core、Office 资源和本地依赖。需要 Node.js 24.14+。在 macOS 或 Windows 上准备开发环境时，运行 `npm ci`、`npm ci --prefix backend`、`npm run setup:nsh` 和 `npm run build:host-core`，安装与本机系统和架构匹配的依赖。编译 Host Core 需要 Rust，课件功能还需要随工作区准备的 WiseOffice 和业务资源。
+发行包内置 Bun 1.4.5。解压后运行顶层的 DeckWise Next 启动文件，无需安装 Node.js 或 npm。
+
+从源码开发和打包时使用 Node.js 24.14+ 安装依赖和生成构建产物。在 macOS 或 Windows 上准备开发环境时，运行 `npm ci`、`npm ci --prefix backend`、`npm run setup:nsh` 和 `npm run build:host-core`，安装与本机系统和架构匹配的依赖。编译 Host Core 需要 Rust，课件功能还需要随工作区准备的 WiseOffice 和业务资源。
 
 Windows 内嵌编辑需要 WebView2 Runtime，Linux 内嵌编辑需要 GTK4 和 WebKitGTK。文件选择使用各系统的原生对话框，Linux 需要 zenity。媒体检查需要 PATH 中的 `ffprobe`。PDF 文档预览需要 PATH 中的 Poppler，Office 文档预览还需要安装 LibreOffice。
 
@@ -57,7 +59,7 @@ cd /home/jhz/code/train/deckwise-next
 npm run dev
 ```
 
-启动本项目 Host（8795）与原生 UI（8792），退出时关闭自己启动的进程。也可分别运行 `npm start` 与 `npm run ui:linux`。默认使用实际模型配置；确定性演示须显式设置 `DECKWISE_NEXT_MODEL_MODE=faux`。
+启动本项目 Host（8795）与原生 UI（8792），退出时关闭自己启动的进程。也可分别运行 `npm start` 与 `npm run ui:linux`。开发入口使用根包锁定的 Bun。默认使用实际模型配置；确定性演示须显式设置 `DECKWISE_NEXT_MODEL_MODE=faux`。
 
 桌面窗口首次打开为 **1200×800**，之后恢复上次保存的尺寸和位置。关闭主窗口会隐藏到后台，可从托盘重新打开。从菜单退出时会先处理编辑器中待保存的修改。模型弹层及对话区剩余差异见 [逐项核对](docs/chat-deep-parity.md)。
 
@@ -107,7 +109,7 @@ WiseOffice 使用 DeckWise `4cd3d2978` 声明的发行版本 Document `57f7fbd4`
 | `fixtures/` | 复制的课件与 Skills |
 | `data/native/` | 独立项目、配置、会话、业务记录 |
 
-`npm ci` 只安装根包依赖，不能替代当前本地业务运行时快照。当前业务依赖闭包、原生二进制和 Linux 库尚未整理成跨机器安装包。`npm run verify:runtime` 校验复制运行时、受限依赖链接和 Office 资源；不会更新来源。
+`npm ci` 只安装根包依赖，不能替代当前本地业务运行时快照。桌面打包流程按目标系统归档运行时、原生二进制和业务资源。`npm run verify:runtime` 校验复制运行时、受限依赖链接和 Office 资源；不会更新来源。
 
 `npm run verify:renderer-copy` 同时校验固定提交和 1171 个参考源码文件的副本。`npm run verify:renderer-local` 可单独校验副本。
 

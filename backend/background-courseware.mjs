@@ -182,7 +182,7 @@ export class BackgroundCourseware {
       await mkdir(dataDir, { recursive: true });
       const readonlyOrigin = this.readonlyOrigin();
       const save = nativeSaver(core, sessionId, workspace);
-      editor = createOffice({ rootDir: root, dataDir, sourcePath: source, expectedSha256: sha256,
+      editor = createOffice({ rootDir: root, sourceRoot: workspace, dataDir, sourcePath: source, expectedSha256: sha256,
         documentId: domain.jobIdFor(workspace, source), projectId: createHash('sha256').update(workspace).digest('hex'),
         background: true, imported: true,
         savedTeaching:async()=> (await core.call('courseware.project.get',{sessionId,projectId:`office-${domain.jobIdFor(workspace,source)}`})).project,

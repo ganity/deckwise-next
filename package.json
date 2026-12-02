@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node backend/server.mjs",
+    "start": "bun backend/server.mjs",
     "test": "node --test --test-timeout=30000 host.test.mjs workflow-probe.test.mjs",
     "check:host": "tsc --allowJs --checkJs --noEmit --skipLibCheck --target es2023 --module nodenext host.mjs",
     "setup:nsh": "python scripts/setup-nsh.py",
@@ -11,8 +11,8 @@
     "typecheck": "node scripts/nsh.mjs check --tsc ./node_modules/.bin/tsc",
     "test:chat": "node scripts/nsh.mjs test ChatPages.test.tsx --target linux --junit .tools/results/chat-pages-junit.xml",
     "build:ui": "node scripts/nsh.mjs build",
-    "ui:linux": "node scripts/nsh.mjs run --target linux --port 8792",
-    "ui:web": "node scripts/nsh.mjs run --target web --port 8792",
+    "ui:linux": "bun scripts/nsh.mjs run --target linux --port 8792",
+    "ui:web": "bun scripts/nsh.mjs run --target web --port 8792",
     "verify:office": "node scripts/verify-office.mjs",
     "verify:native": "node scripts/verify-native.mjs",
     "verify:courseware-reopen": "node scripts/verify-courseware-reopen.mjs",
@@ -26,10 +26,11 @@
     "test:reference": "node scripts/verify-renderer.mjs",
     "start:spike": "node host.mjs",
     "build:domain": "node scripts/build-domain.mjs",
+    "test:bun-runtime": "bun test --timeout 60000 backend/bun-runtime.test.mjs backend/fork-storage.test.mjs backend/parser-queue.test.mjs backend/courseware-progress.test.mjs",
     "test:business": "node --test --test-timeout=150000 backend/*.test.mjs",
     "test:desktop": "node scripts/nsh.mjs test NativeDesktop.test.tsx",
-    "dev": "node scripts/dev.mjs",
-    "dev:web": "node scripts/dev.mjs --web",
+    "dev": "bun scripts/dev.mjs",
+    "dev:web": "bun scripts/dev.mjs --web",
     "verify:native-business": "node scripts/verify-native-business.mjs",
     "verify:native-desktop": "node scripts/verify-native-desktop.mjs",
     "verify:renderer-local": "python3 scripts/copy-renderer.py --verify-local",
@@ -50,6 +51,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "bun": "1.4.5",
     "typescript": "5.9.3"
   }
 }

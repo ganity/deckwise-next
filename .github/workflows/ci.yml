@@ -49,6 +49,8 @@ jobs:
         run: |
           mkdir -p .tools/results
           node --test backend/chat-history.test.mjs backend/courseware-progress.test.mjs backend/courseware-page-edit.test.mjs
+      - name: Verify the desktop Bun runtime
+        run: npm run test:bun-runtime
       - name: Verify saved teaching corrections
         if: runner.os == 'Linux'
         run: node --test backend/saved-review-repair.test.mjs

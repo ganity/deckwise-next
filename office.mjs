@@ -30,10 +30,10 @@ const sidebarCss = '.deckwise-teaching-sidebar[hidden] { display:none; }';
 
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".wasm": "application/wasm", ".png": "image/png", ".svg": "image/svg+xml", ".ttf": "font/ttf", ".woff2": "font/woff2", ".woff": "font/woff", ".jpg": "image/jpeg", ".ico": "image/x-icon" };
 
-export function createOffice({ rootDir, dataDir, readOnly = false, sourcePath, expectedSha256, documentId = "demo", projectId = "deckwise-next", commitExport, nativeTeaching, savedTeaching, imported = false, editorImages = false, initialTheme = 'light', readonlyOrigin, onSave, beforeConnect, background = false }) {
+export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly = false, sourcePath, expectedSha256, documentId = "demo", projectId = "deckwise-next", commitExport, nativeTeaching, savedTeaching, imported = false, editorImages = false, initialTheme = 'light', readonlyOrigin, onSave, beforeConnect, background = false }) {
   const assets = resolve(rootDir, "resources/wiseoffice");
   const sourceFile = resolve(rootDir, sourcePath ?? process.env.DECKWISE_NEXT_PPTX ?? "fixtures/demo.pptx");
-  if (!sourceFile.startsWith(rootDir + sep) || extname(sourceFile).toLowerCase() !== ".pptx") throw new Error("Office source must be a project-local PPTX copy");
+  if (!sourceFile.startsWith(sourceRoot + sep) || extname(sourceFile).toLowerCase() !== ".pptx") throw new Error("Office source must be a project-local PPTX copy");
   const savedFile = resolve(dataDir, "edited.pptx");
   let moduleCode;
   const pending = new Map();

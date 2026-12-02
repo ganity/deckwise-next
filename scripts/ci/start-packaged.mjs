@@ -23,8 +23,11 @@ if (process.platform === 'linux') {
 const directory = smoke ? await mkdtemp(join(tmpdir(), 'deckwise-package-')) : undefined;
 let app;
 try {
+  if (smoke) process.env.DECKWISE_NEXT_MODEL_MODE = 'faux';
   app = await startServer({ port: smoke ? 0 : 8795, directory });
   if (smoke) {
+    const { devDependencies } = createRequire(import.meta.url)('./package.json');
+    assert.equal(process.versions.bun, devDependencies.bun, 'Packaged Bun version mismatch');
     const health = await fetch(app.url + '/health');
     assert(health.ok && (await health.json()).ok, 'Packaged Host failed health check');
     assert((await fetch(app.url + '/api/chat/sidebar-status')).ok, 'Packaged chat service unavailable');
@@ -36,6 +39,26 @@ try {
     const workerRequire = createRequire(join(root, '.tools/business/pptx-worker/pptx-worker.mjs'));
     assert(workerRequire('sharp').versions.vips);
     assert.equal(workerRequire('@napi-rs/canvas').createCanvas(1, 1).width, 1);
+    const post = async (route, input) => {
+      const response = await fetch(app.url + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
+      const data = await response.json();
+      assert(response.ok, route + ' ' + JSON.stringify(data));
+      return data;
+    };
+    const { project } = await post('/api/project/create', { name: 'Package check' });
+    const { session: { id: sessionId } } = await post('/api/session/create', { projectPath: project.path, taskType: 'import' });
+    const { jobId } = await post('/api/import', { sessionId, path: 'fixtures/demo.pptx' });
+    const deadline = Date.now() + 90_000;
+    let job;
+    do {
+      assert(Date.now() < deadline, 'Packaged PPTX worker timed out');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      job = await post('/api/import/status', { jobId });
+    } while (job.status === 'RUNNING');
+    assert.equal(job.status, 'SUCCEEDED', JSON.stringify(job));
+    await post('/api/import/open', { sessionId, jobId });
+    const editor = await post('/api/editor/open', { sessionId });
+    assert((await fetch(editor.url)).ok, 'Packaged editor could not open the imported file');
   } else {
     const ui = spawn(join(root, executable), [], { cwd: join(root, 'desktop'), stdio: 'inherit' });
     const stop = () => ui.kill();

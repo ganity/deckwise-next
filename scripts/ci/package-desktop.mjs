@@ -66,20 +66,23 @@ try {
   assert(npm, 'Run through npm run package:desktop');
   for (const cwd of [dir, join(dir, 'backend')]) run(process.execPath, [npm, 'ci', '--omit=dev', '--no-audit', '--no-fund'], cwd);
   const windows = platform === 'windows';
-  const node = windows ? 'node.exe' : 'node';
+  const bun = windows ? 'bun.exe' : 'bun';
+  const buildBun = join(root, 'node_modules/bun/bin/bun.exe');
+  const { devDependencies } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+  assert.equal(execFileSync(buildBun, ['--version'], { encoding: 'utf8' }).trim(), devDependencies.bun);
   await mkdir(join(dir, 'bin'));
-  await copyFile(process.execPath, join(dir, 'bin', node));
+  await copyFile(buildBun, join(dir, 'bin', bun));
   await copyFile(join(root, 'scripts/ci/start-packaged.mjs'), join(dir, 'start.mjs'));
   const launcher = join(dir, name + (windows ? '.cmd' : platform === 'macos' ? '.command' : '.sh'));
-  await writeFile(launcher, windows ? '@echo off\r\n"%~dp0bin\\node.exe" "%~dp0start.mjs" %*\r\n'
-    : '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./bin/node ./start.mjs "$@"\n');
+  await writeFile(launcher, windows ? '@echo off\r\n"%~dp0bin\\bun.exe" "%~dp0start.mjs" %*\r\n'
+    : '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./bin/bun ./start.mjs "$@"\n');
   await chmod(launcher, 0o755);
 
   const archive = label + '.tar.gz';
   run('tar', ['-czf', archive, label], temp);
   run('tar', ['-xzf', join(temp, archive), '-C', unpacked], temp);
   const installed = join(unpacked, label);
-  run(join(installed, 'bin', node), ['start.mjs', '--smoke'], installed);
+  run(join(installed, 'bin', bun), ['start.mjs', '--smoke'], installed);
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(join(temp, archive))) hash.update(chunk);
   await rename(join(temp, archive), join(out, archive));
