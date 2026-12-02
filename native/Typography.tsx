@@ -7,6 +7,8 @@ import inter from '../assets/fonts/inter.woff2';
 import noto from '../assets/fonts/noto-sans-sc.woff2';
 import wenkai from '../assets/fonts/lxgw-wenkai.woff2';
 
+export const fieldSurface = 'border border-muted-foreground bg-input dark:bg-background';
+
 export const typography=signal<{fontScale?:number;fontSize?:number;fontFamily?:string}>({});
 const fonts:Record<string,string>={Geist:geist,Inter:inter,'Noto Sans SC':noto,'LXGW WenKai':wenkai};
 export function textStyle(classes?:string|null) {

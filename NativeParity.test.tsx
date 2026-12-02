@@ -218,6 +218,8 @@ test('home project switcher opens a conversation in the selected project',async(
  expect(app.shows('id:home-hero >> text:课件项目')).toBe(true);
  expect(app.shows('label:登录 DeckWise AI')).toBe(false);
  await app.press('id:home-hero >> label:切换项目');
+ await app.waitFor('text:克隆 Git 项目');
+ expect(app.spanStyle('text:克隆 Git 项目').color).toBe('#1a1c1fff');
  await app.screenshot('.tools/results/parity-audit-home-project.png');
  await app.keyboard.press('down');
  await app.keyboard.press('enter');

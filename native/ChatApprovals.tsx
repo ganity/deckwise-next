@@ -1,6 +1,6 @@
 import {Scroll,signal,View} from 'nsh';
 import {Button,TextView as Markdown} from 'nsh/base';
-import {Input,Text,TextView} from './Typography';
+import {Input,Text,TextView,fieldSurface} from './Typography';
 import {Action,Choose} from './ui';
 import {request,rpc} from './api';
 
@@ -61,7 +61,7 @@ export function QuestionCard(props:{sessionId:string;item:QuestionRequest;onSett
         }}><Text class="text-sm text-foreground">{option().label}</Text><If when={!!option().description}><Text class="text-xs text-muted-foreground">{option().description}</Text></If></Button>}</Each>
         <Button accessibilityLabel={'跳过问题 '+(index()+1)} selected={answers()[index()]===null} class="rounded-md px-2 py-1 selected:bg-secondary" onPress={()=>setAnswer(index(),null)}><Text class="text-sm text-muted-foreground">跳过</Text></Button>
       </View>
-      <Input class="rounded-md border border-border px-2 py-1" accessibilityLabel={'自定义答案 '+(index()+1)} placeholder="输入其他答案" value={custom()[index()]} onChange={event=>{custom.set(custom().map((entry,i)=>i===index()?event.value:entry));if(answers()[index()]===null)setAnswer(index(),[]);}}/>
+      <Input class={`rounded-md px-2 py-1 text-foreground ${fieldSurface}`} accessibilityLabel={'自定义答案 '+(index()+1)} placeholder="输入其他答案" value={custom()[index()]} onChange={event=>{custom.set(custom().map((entry,i)=>i===index()?event.value:entry));if(answers()[index()]===null)setAnswer(index(),[]);}}/>
     </View>}</Each></View></Scroll>
     <Action primary label="提交答案" disabled={pending()||props.item.questions.some((_,index)=>value(index)?.length===0)} onPress={()=>void submit()}/>
   </View>;

@@ -1,6 +1,6 @@
 import {cleanup,Clipboard,openUrl,Scroll,signal,View} from 'nsh';
 import {Dialog} from 'nsh/base';
-import {Input,Text} from './Typography';
+import {Input,Text,fieldSurface} from './Typography';
 import {Action,Choose,For,dialogStyle} from './ui';
 import {request} from './api';
 import type {OAuthLoginEvent,OAuthPromptRequest,OAuthVendor} from '../renderer/vendor/packages/shared/src/types/providers';
@@ -79,7 +79,7 @@ export function ProviderAccount(props:{onClose:()=>void;onConnected:()=>Promise<
    <If when={!!prompt()}>
     <Text class="text-sm text-foreground">{prompt()?.message}</Text>
     <If when={prompt()?.type==='select'}><Choose label="授权选项" value={value()} options={prompt()?.options?.map(option=>[option.id,option.label])??[]} onChange={value.set}/></If>
-    <If when={prompt()?.type!=='select'}><Input accessibilityLabel="授权回复" value={value()} masked={prompt()?.type==='secret'||prompt()?.type==='manual_code'} placeholder={prompt()?.placeholder} onChange={event=>value.set(event.value)} onSubmit={submit} class="h-9 rounded-md border border-border px-3 text-sm text-foreground"/></If>
+    <If when={prompt()?.type!=='select'}><Input accessibilityLabel="授权回复" value={value()} masked={prompt()?.type==='secret'||prompt()?.type==='manual_code'} placeholder={prompt()?.placeholder} onChange={event=>value.set(event.value)} onSubmit={submit} class={`h-9 rounded-md px-3 text-sm text-foreground ${fieldSurface}`}/></If>
     <Action label="提交授权回复" primary disabled={sending()} onPress={()=>void submit()}/>
    </If>
    <If when={!!error()}><Text class="text-sm text-destructive">{error()}</Text></If>

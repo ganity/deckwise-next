@@ -1,4 +1,5 @@
 import {Text} from './Typography';
+import {selectItemClass} from './ui';
 import {colorScheme,Image,View} from 'nsh';
 import {Button,Select} from 'nsh/base';
 import {labels} from './origin/labels';
@@ -34,7 +35,7 @@ export function HomeHero(props:{s?:Store;onChoose:(prompt:string)=>void}) {
       <View class="min-w-0 flex-row items-center gap-1 rounded-md px-1 hover:bg-secondary">
        <Text class="text-[28px] font-medium text-foreground">{name()}</Text><OriginalIcon name="IconChevronDown" size={15}/>
       </View>
-    } popupClass="rounded-lg border border-border bg-popover p-1" itemClass="h-8 rounded-md px-3 focus:bg-secondary selected:bg-secondary"/>
+    } popupClass="rounded-lg border border-border bg-popover p-1" itemClass={selectItemClass}/>
     <Text class="text-[28px] font-medium text-foreground">{title[1]}</Text>
    </View>
   </If>

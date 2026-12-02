@@ -1,6 +1,6 @@
 import {Scroll,signal,View} from 'nsh';
 import {request} from './api';
-import {Input,Text} from './Typography';
+import {Input,Text,fieldSurface} from './Typography';
 import {Action,Choose,DesktopDialog} from './ui';
 
 type Source='empty'|'local'|'git';
@@ -31,7 +31,7 @@ export function ProjectDialog(props:{source?:Source;close:()=>void;create:(input
   const field=(label:string,value:()=>string,change:(value:string)=>void,multiline=false,placeholder?:string)=>
     <View class="gap-2"><Text class="text-xs font-medium text-foreground">{label}</Text>
       <Input accessibilityLabel={label} disabled={busy()} value={value()} onChange={event=>change(event.value)} multiline={multiline}
-        submitBehavior={multiline?'newline':undefined} placeholder={placeholder} class={`${multiline?'h-24 py-2':'h-9'} rounded-md border border-muted-foreground bg-input dark:bg-background px-3 text-sm text-foreground`}/>
+        submitBehavior={multiline?'newline':undefined} placeholder={placeholder} class={`${multiline?'h-24 py-2':'h-9'} rounded-md px-3 text-sm text-foreground ${fieldSurface}`}/>
     </View>;
 
   return <DesktopDialog id="new-project" title="新建项目" busy={busy()} closeOnBackdropPress={false} onDismiss={props.close} width={540} height={490} class="rounded-xl border border-border bg-popover p-6 gap-4" backdropClass="bg-black/40">

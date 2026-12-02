@@ -1,6 +1,6 @@
 import {handlePluginResult,PluginWindow,type PluginPanelEvent} from './PluginLauncher';
 import {compareSessions,groupSessionsByTime,sortSidebarProjects} from './session-order';
-import {Text,Input} from './Typography';
+import {Text,Input,fieldSurface} from './Typography';
 import { cleanup, Clipboard, computed, effect, ErrorBoundary, colorScheme, Image, Scroll, signal, View, setColorScheme, keymap, windowSize, lifecycle, platform, type InputRef, type ViewRef } from 'nsh';
 import { Button, AlertDialog } from 'nsh/base';
 import { Application, Menu, currentWindow, isAvailable as desktopAvailable, titleBar } from 'nsh/desktop';
@@ -471,7 +471,7 @@ export function NativeDesktop() {
     <If when={inSettings()}>
       <View testID="settings-navigation" class="w-[275px] shrink-0 bg-[#f3f3f3] dark:bg-[#000000] px-3 pt-12 pb-3 gap-4">
         <If when={titleBar().height>0}><View desktop={{windowDrag:true}} style={{position:'absolute',top:0,left:titleBar().left,right:0,height:titleBar().height}}/></If>
-        <Input accessibilityLabel={currentAppLocale()==='zh-CN'?'搜索设置':labels.settings.searchPlaceholder} placeholder={labels.settings.searchPlaceholder} value={settingsQuery()} onChange={event=>settingsQuery.set(event.value)} class="h-8 rounded-full bg-secondary px-3 text-sm text-foreground"/>
+        <Input accessibilityLabel={currentAppLocale()==='zh-CN'?'搜索设置':labels.settings.searchPlaceholder} placeholder={labels.settings.searchPlaceholder} value={settingsQuery()} onChange={event=>settingsQuery.set(event.value)} class={`h-8 rounded-full px-3 text-sm text-foreground ${fieldSurface}`}/>
         <Scroll class="flex-1"><View class="gap-5"><For each={['preferences','agent','workspace','system'] as const}>{group=><View class="gap-1"><Text class="px-2 pb-1 text-sm text-muted-foreground">{translate(SETTINGS_NAV_GROUP_LABELS[group])}</Text><For each={SETTINGS_NAV.filter(entry=>entry.group===group&&(!settingsQuery()||searchSettings(settingsQuery(),translate,100).some(hit=>hit.tab===entry.id)))}>{entry=><Nav label={(currentAppLocale()==='zh-CN'?settingsNavigation.find(([key])=>key==='settings-'+entry.id)?.[1]:undefined)??translate(entry.labelKey)} caption={translate(entry.labelKey)} icon={navIcons['settings-'+entry.id]} selected={s.page()==='settings-'+entry.id} onPress={()=>s.go('settings-'+entry.id)}/>}</For></View>}</For><View class="gap-1"><Text class="px-2 pb-1 text-sm text-muted-foreground">扩展</Text><For each={settingsNavigation.filter(([key,label])=>!key.startsWith('settings-')&&(!settingsQuery()||label.toLowerCase().includes(settingsQuery().toLowerCase())))}>{([key,label])=><Nav label={label} icon={navIcons[key]} selected={s.page()===key} onPress={()=>s.go(key)}/>}</For></View></View></Scroll>
         <Button accessibilityLabel={currentAppLocale()==='zh-CN'?'返回对话':labels.settings.backToApp} onPress={s.back} class="h-8 flex-row items-center gap-1 px-2"><OriginalIcon name="IconChevronLeft" size={15}/><Text class="text-sm text-foreground">{labels.settings.backToApp}</Text></Button>
       </View>

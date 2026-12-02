@@ -1,4 +1,4 @@
-import {Text,Input} from './Typography';
+import {Text,Input,fieldSurface} from './Typography';
 import { cleanup, Scroll, signal, View, openUrl } from 'nsh';
 import {Button} from 'nsh/base';
 import {Menu} from 'nsh/desktop';
@@ -173,7 +173,7 @@ export function Extensions({s,kind}:{s:Store;kind:string}) {
       <Text class="text-[28px] font-semibold text-foreground">{kind==='skills'?'Skills':kind==='mcp'?'MCP':kind==='subagents'?'子 Agent':'插件'}</Text>
       <View class="flex-row flex-wrap items-center gap-2">
         <If when={scoped}><View class="flex-row rounded-[10px] bg-muted p-0.5">{[['all','全部'],['global','全局'],['project','项目']].map(([tier,label])=><Button accessibilityLabel={'显示'+label+'扩展'} onPress={()=>level.set(tier)} class={level()===tier?'h-8 px-3 rounded-lg bg-secondary flex-row items-center gap-1.5':'h-8 px-3 rounded-lg flex-row items-center gap-1.5'}><Text class="text-sm text-foreground">{label}</Text><Text class="text-xs text-muted-foreground">{rows().filter(row=>tier==='all'||row.__level===tier).length}</Text></Button>)}</View></If>
-        <View class="h-8 min-w-[170px] max-w-[300px] flex-1 flex-row items-center gap-2 rounded-[10px] bg-muted px-3"><OriginalIcon name="IconSearch" size={13}/><Input accessibilityLabel="搜索扩展" placeholder="搜索名称和描述…" value={query()} onChange={event=>query.set(event.value)} class="flex-1 text-sm text-foreground"/><If when={!!query()}><Button accessibilityLabel="清除扩展搜索" onPress={()=>query.set('')} class="w-5 h-6 items-center justify-center"><OriginalIcon name="IconX" size={11}/></Button></If></View>
+        <View class={`h-8 min-w-[170px] max-w-[300px] flex-1 flex-row items-center gap-2 rounded-[10px] px-3 ${fieldSurface}`}><OriginalIcon name="IconSearch" size={13}/><Input accessibilityLabel="搜索扩展" placeholder="搜索名称和描述…" value={query()} onChange={event=>query.set(event.value)} class="flex-1 text-sm text-foreground"/><If when={!!query()}><Button accessibilityLabel="清除扩展搜索" onPress={()=>query.set('')} class="w-5 h-6 items-center justify-center"><OriginalIcon name="IconX" size={11}/></Button></If></View>
         <If when={scoped&&projects().length>0}><Choose label="扩展项目" value={projectPath()} options={projects().map((project:any)=>[project.path,projectDisplayName(project.path,project.name)])} onChange={value=>{selectedProject.set(value);void s.run(load);}}/></If>
         <View class="flex-1"/>
         <If when={kind!=='plugins'}><Action label={'添加'+info?.label} primary disabled={scoped&&level()==='project'&&!projectPath()} onPress={()=>void s.run(()=>edit())}/></If>
@@ -197,7 +197,7 @@ export function Extensions({s,kind}:{s:Store;kind:string}) {
     </If>
     <If when={!info}><Section title={kind==='skill-market'?'Skill 市场':'MCP 市场'}>
       <View class="flex-row gap-2">
-        <Input accessibilityLabel="搜索市场" value={query()} onChange={event=>updateMarketQuery(event.value)} placeholder="名称或关键词" class="flex-1 h-9 rounded-md border border-border px-3 text-sm text-foreground"/>
+        <Input accessibilityLabel="搜索市场" value={query()} onChange={event=>updateMarketQuery(event.value)} placeholder="名称或关键词" class={`flex-1 h-9 rounded-md px-3 text-sm text-foreground ${fieldSurface}`}/>
         <Action label="搜索" onPress={()=>void searchMarket()}/>
         <If when={kind==='skill-market'}><Action label="添加来源" onPress={()=>addSource()}/></If>
       </View>

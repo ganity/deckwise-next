@@ -1,6 +1,6 @@
 import { Image, signal, View } from 'nsh';
 import { Action, Choose } from './ui';
-import { Input, Text } from './Typography';
+import { Input, Text, fieldSurface } from './Typography';
 import { request } from './api';
 import type { Store } from './Desktop';
 import { artStyles, type ArtStyle } from '../backend/vendor/main/courseware-art-text-styles';
@@ -55,7 +55,7 @@ export function EditorImageGenerator(props: { s: Store; id: string }) {
     })}/>
     <If when={art()}>
       <Input accessibilityLabel="艺术字文案" placeholder="输入要显示的文字" value={wording()} readonly={disabled()} multiline maxLength={160}
-        onChange={event => { reset(); wording.set(event.value); }} class="h-14 rounded-md border border-border p-2 text-sm text-foreground"/>
+        onChange={event => { reset(); wording.set(event.value); }} class={`h-14 rounded-md p-2 text-sm text-foreground ${fieldSurface}`}/>
       <Choose label="艺术字风格" value={style()} disabled={disabled()} options={Object.entries(artStyles).map(([key,item]) => [key,item.name])}
         onChange={value => { reset(); style.set(value as ArtStyle); if (needsPage() && !eligibleModels().some(item => item.model === model())) model.set(eligibleModels()[0]?.model ?? ''); }}/>
       <Text class="text-xs text-muted-foreground">{artStyles[style()].description}</Text>
@@ -73,7 +73,7 @@ export function EditorImageGenerator(props: { s: Store; id: string }) {
     <Choose label="图片模型" disabled={disabled() || !eligibleModels().length} value={model()} options={eligibleModels().map(item => [item.model, item.model])}
       onChange={value => { reset(); model.set(value); if (!models().find(item => item.model === value)?.supportsReferenceImage) reference.set(null); }}/>
     <Input accessibilityLabel="画面描述" placeholder={art() ? '补充字形、配色或材质要求' : '描述要生成的图片'} value={prompt()} readonly={disabled()} multiline maxLength={art() ? 600 : 4000}
-      onChange={event => { reset(); prompt.set(event.value); }} class="h-20 rounded-md border border-border p-2 text-sm text-foreground"/>
+      onChange={event => { reset(); prompt.set(event.value); }} class={`h-20 rounded-md p-2 text-sm text-foreground ${fieldSurface}`}/>
     <If when={!needsPage() && !useSelection() && !!models().find(item => item.model === model())?.supportsReferenceImage}>
       <Action label="选择 PNG 或 JPEG 参考图" disabled={disabled()} onPress={() => run(async () => {
         const selected = await request('/api/composer/pick', {});
@@ -89,7 +89,7 @@ export function EditorImageGenerator(props: { s: Store; id: string }) {
         options={candidates().map((item, index) => [item.id, `版本 ${candidates().length - index}`])}
         onChange={id => { const selected = candidates().find(item => item.id === id); if (selected) { previousId.set(id); job.set({ state: 'ready', image: selected.image }); } }}/>
       <Input accessibilityLabel="基于当前版本继续修改" placeholder="说明希望修改的颜色、材质或装饰" value={refinement()} readonly={disabled()} maxLength={600}
-        onChange={event => refinement.set(event.value)} class="rounded-md border border-border p-2 text-sm text-foreground"/>
+        onChange={event => refinement.set(event.value)} class={`rounded-md p-2 text-sm text-foreground ${fieldSurface}`}/>
     </If>
     <Action label="获取生成报价" disabled={disabled() || !eligibleModels().some(item => item.model === model()) ||
       (art() ? !wording().trim() || style() === 'custom' && !prompt().trim() : !prompt().trim())} onPress={() => run(async () => {

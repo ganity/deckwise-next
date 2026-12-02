@@ -1,4 +1,4 @@
-import {Text,Input} from './Typography';
+import {Text,Input,fieldSurface} from './Typography';
 import {Scroll,signal,View,windowSize} from 'nsh';
 import {Button} from 'nsh/base';
 import {labels} from './origin/labels';
@@ -38,7 +38,7 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
   if(context.subject!=='other')delete context.customSubjectName;
   await props.s.createTask({projectPath:project(),title:title().trim()||'新建课件',taskType:kind(),storyFirst:kind()!=='import'&&storyFirst(),educationContext:context,providerId:provider(),modelId:model()},brief().trim()||props.request.quickstart);props.s.taskDialog.set(null);
  }catch(error){failure.set(String(error instanceof Error?error.message:error));}finally{busy.set(false);}};
- const textField=(key:string,label:string,placeholder='选填')=><View style={{width:windowSize().width<=520?'100%':'48%'}} class="gap-2"><Text class="text-xs text-foreground">{label}</Text><Input disabled={busy()} accessibilityLabel={label} value={String(education()[key]??'')} placeholder={placeholder} maxLength={500} onChange={event=>set(key,event.value)} class="h-9 rounded-xl bg-[#f3f3f3] dark:bg-[#333333] px-3 text-sm text-foreground"/></View>;
+ const textField=(key:string,label:string,placeholder='选填')=><View style={{width:windowSize().width<=520?'100%':'48%'}} class="gap-2"><Text class="text-xs text-foreground">{label}</Text><Input disabled={busy()} accessibilityLabel={label} value={String(education()[key]??'')} placeholder={placeholder} maxLength={500} onChange={event=>set(key,event.value)} class={`h-9 rounded-xl px-3 text-sm text-foreground ${fieldSurface}`}/></View>;
  const selectField=(key:string,label:string,options:[string,string][])=><View style={{width:windowSize().width<=520?'100%':'48%'}} class="gap-2"><Text class="text-xs text-foreground">{label}</Text><Choose field disabled={busy()} label={label} value={education()[key]??''} options={options} onChange={value=>set(key,value)}/></View>;
  return <DesktopDialog id="new-task" title={t.title} busy={busy()} closeOnBackdropPress={!busy()} onDismiss={close} width={620} height={860} class="rounded-[18px] bg-popover border border-border" backdropClass="bg-black/55">
   <View class="px-6 pt-6 pb-4 gap-2"><View class="flex-row items-center"><Text class="flex-1 text-lg font-semibold text-foreground">{t.title}</Text><Button accessibilityLabel="关闭" disabled={busy()} onPress={close} class="h-6 w-6 items-center justify-center rounded-md"><OriginalIcon name="IconX" size={16}/></Button></View><Text class="text-xs text-muted-foreground">{t.description}</Text></View>
@@ -61,7 +61,7 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
      </View>
     </View>
    </If>
-   <View class="gap-2"><Text class="text-xs text-foreground">{t.brief}</Text><Input disabled={busy()} accessibilityLabel="课件需求" multiline value={brief()} maxLength={4000} placeholder={t.briefHint} onChange={event=>brief.set(event.value)} class="h-[88px] rounded-xl bg-[#f3f3f3] dark:bg-[#333333] px-3 py-3 text-sm text-foreground"/><Text class="text-xs text-muted-foreground">{t.briefReview}</Text></View>
+   <View class="gap-2"><Text class="text-xs text-foreground">{t.brief}</Text><Input disabled={busy()} accessibilityLabel="课件需求" multiline value={brief()} maxLength={4000} placeholder={t.briefHint} onChange={event=>brief.set(event.value)} class={`h-[88px] rounded-xl px-3 py-3 text-sm text-foreground ${fieldSurface}`}/><Text class="text-xs text-muted-foreground">{t.briefReview}</Text></View>
    <View class="gap-3"><Text class="text-sm text-foreground">{t.education}</Text><View class="flex-row flex-wrap gap-4">{selectField('schoolStage',t.schoolStage,[['',t.unspecified],...(['kindergarten','primary','junior_high','senior_high'] as const).map(value=>[value,t[value]] as [string,string])])}{textField('grade',t.grade,t.gradeHint)}{selectField('subject',t.subject,[['',t.unspecified],...(['chinese','math','english','other'] as const).map(value=>[value,t[value]] as [string,string])])}<If when={education().subject==='other'}>{textField('customSubjectName',t.customSubjectName)}</If></View><If when={education().schoolStage==='kindergarten'&&education().subject==='english'}><View class="flex-row items-center gap-3"><Toggle disabled={busy()} label={t.fullEnglishTeaching} checked={education().fullEnglishTeaching===true} onChange={value=>set('fullEnglishTeaching',value)}/><Text class="text-sm text-foreground">{t.fullEnglishTeaching}</Text></View></If><If when={kind()!=='import'}>{textField('bodyPageLimit','正文页数（Quiz 和互动另外增加）','选填')}</If><Action disabled={busy()} label={t.moreDetails} onPress={()=>more.set(!more())}/><If when={more()}><View class="flex-row flex-wrap gap-4">{textField('textbookVersion',t.textbookVersion)}{textField('chapter',t.chapter)}{textField('lessonType',t.lessonType)}</View></If></View>
    <If when={kind()==='scene'}>
     <View class="gap-3">
@@ -74,14 +74,14 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
       <Text class="text-xs text-foreground">{t.styleDescription}</Text>
       <Input disabled={busy()} accessibilityLabel={t.styleDescription} value={education().visualStyle??''} placeholder={t.styleHint}
        multiline submitBehavior="newline" maxLength={500} onChange={event=>set('visualStyle',event.value)}
-       class="h-[68px] rounded-xl bg-[#f3f3f3] dark:bg-[#333333] px-3 py-2 text-sm text-foreground"/>
+       class={`h-[68px] rounded-xl px-3 py-2 text-sm text-foreground ${fieldSurface}`}/>
      </View>
      <Text class="text-xs text-muted-foreground">{t.styleScope}</Text>
     </View>
    </If>
    <View class="gap-2"><Text class="text-xs text-foreground">项目</Text><Choose disabled={busy()} label="项目" value={project()} options={props.s.boot().projects.filter((item:any)=>item.path===project()||!props.s.boot().sessionSidebar?.projects?.[item.path]?.archived).map((item:any)=>[item.path,item.name??item.path.split('/').pop()])} onChange={value=>project.set(value)}/></View>
    <Action disabled={busy()} label="任务与模型设置" onPress={()=>advanced.set(!advanced())}/><If when={advanced()}><View class="gap-3">
-    <Text class="text-xs text-foreground">任务名称</Text><Input disabled={busy()} accessibilityLabel="任务名称" value={title()} onChange={event=>title.set(event.value)} class="h-9 rounded-xl bg-[#f3f3f3] dark:bg-[#333333] px-3 text-sm text-foreground"/>
+    <Text class="text-xs text-foreground">任务名称</Text><Input disabled={busy()} accessibilityLabel="任务名称" value={title()} onChange={event=>title.set(event.value)} class={`h-9 rounded-xl px-3 text-sm text-foreground ${fieldSurface}`}/>
     <Choose disabled={busy()} label="模型服务商" value={provider()} options={[
      ['default',initialModelId()?`使用默认模型 · ${initialModelId()}`:'使用默认模型'],
      ...readyProviders().map((item:any)=>[item.id,composerProviderDisplayName(item)] as [string,string]),

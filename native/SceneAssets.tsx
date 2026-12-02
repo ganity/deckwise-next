@@ -1,4 +1,4 @@
-import {Input,Text} from './Typography';
+import {Input,Text,fieldSurface} from './Typography';
 import { cleanup, effect, Image, platform, Scroll, signal, View, WebView, openUrl } from 'nsh';
 import {Button} from 'nsh/base';
 import type { Store } from './Desktop';
@@ -161,7 +161,7 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
       <Action label={t.confirmStyle} primary disabled={blocked()||props.continuing} onPress={()=>{const row=reviewedCover();if(row)void adopt(row);}}/>
       <Text class="text-xs text-muted-foreground">{t.styleInstruction}</Text>
       <Input accessibilityLabel={t.styleInstruction} value={styleInstruction()} onChange={event=>styleInstruction.set(event.value)}
-        multiline submitBehavior="newline" maxLength={2000} disabled={blocked()} class="h-14 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"/>
+        multiline submitBehavior="newline" maxLength={2000} disabled={blocked()} class={`h-14 rounded-md px-2 py-1 text-xs text-foreground ${fieldSurface}`}/>
       <Action label={t.restyle} disabled={blocked()||!styleInstruction().trim()} onPress={()=>void restyle()}/>
     </If>
     <If when={progress().activity!=='review'&&progress().phase!=='style'&&!props.s.runningSessions()[props.id]}>

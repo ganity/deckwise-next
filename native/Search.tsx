@@ -1,4 +1,4 @@
-import {Text,Input} from './Typography';
+import {Text,Input,fieldSurface} from './Typography';
 import {cleanup,computed,effect,keymap,Scroll,signal,View} from 'nsh';
 import type {Store} from './Desktop';
 import {Action,Empty,For,Row,Section} from './ui';
@@ -129,7 +129,7 @@ export function Search(props:{s:Store;translate:(key:string)=>string}) {
   return <View testID="global-search" class="flex-1 min-h-0 px-8 py-6 gap-4">
     <View class="flex-row gap-3">
       <Input autoFocus accessibilityLabel="搜索对话内容" placeholder="搜索对话、页面、设置和命令…" value={query()} onChange={event=>input(event.value)}
-        onCompositionChange={event=>composing.set(event.composing)} onSubmit={submit} class="h-10 flex-1 rounded-md border border-border px-3 text-sm text-foreground"/>
+        onCompositionChange={event=>composing.set(event.composing)} onSubmit={submit} class={`h-10 flex-1 rounded-md px-3 text-sm text-foreground ${fieldSurface}`}/>
       <Action label="搜索对话" primary disabled={!query().trim()||loading()} onPress={()=>void s.run(()=>load(query()))}/>
     </View>
     <Scroll class="flex-1">

@@ -1,5 +1,5 @@
 import {platform,signal,View} from 'nsh';
-import {Text,Input} from './Typography';
+import {Text,Input,fieldSurface} from './Typography';
 import {Action,For} from './ui';
 import {rpc} from './api';
 import {labels} from './origin/labels';
@@ -48,7 +48,7 @@ export function ShortcutSettings(props:{s:Store}){
           <Action label={copy.shortcutReset.replace('{{action}}',copy.shortcutAction[id])} text="恢复默认" disabled={busy()||!Object.hasOwn(overrides()??{},id)} onPress={()=>update(id,undefined)}/>
         </View>
         <If when={editing()===id}><View class="flex-row items-center gap-2">
-          <Input accessibilityLabel="快捷键组合" placeholder={shortcutPlatform==='darwin'?'Cmd+Shift+K':'Ctrl+Shift+K'} value={draft()} onChange={event=>draft.set(event.value)} onSubmit={()=>record(id)} class="h-9 flex-1 rounded-md bg-background px-3 text-sm text-foreground"/>
+          <Input accessibilityLabel="快捷键组合" placeholder={shortcutPlatform==='darwin'?'Cmd+Shift+K':'Ctrl+Shift+K'} value={draft()} onChange={event=>draft.set(event.value)} onSubmit={()=>record(id)} class={`h-9 flex-1 rounded-md px-3 text-sm text-foreground ${fieldSurface}`}/>
           <Action label="保存快捷键" primary disabled={busy()} onPress={()=>record(id)}/><Action label="取消" onPress={()=>{editing.set(null);error.set('');}}/>
         </View></If>
       </View>}</For>
