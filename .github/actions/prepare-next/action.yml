@@ -63,6 +63,7 @@ runs:
       run: |
         set -euo pipefail
         inputs="$GITHUB_WORKSPACE/.courseware-inputs"
+        pnpm --dir .courseware-inputs/desktop --filter '@pi-desktop/desktop^...' --fail-if-no-match build
         pnpm --dir .courseware-inputs/document --recursive --filter '@ranuts/*' build
         node .courseware-inputs/desktop/scripts/build-wiseoffice-maic.mjs "$inputs/document" "$inputs/editor"
         node .courseware-inputs/desktop/scripts/stage-wiseoffice.mjs "$inputs/editor" "$inputs/staged-office"
@@ -72,7 +73,6 @@ runs:
         mkdir -p .tools/business
         cp resources/plugin-market/*.json .tools/business/
         cp -R renderer/vendor/apps/desktop/resources/plugins .tools/business/
-        pnpm --dir .courseware-inputs/desktop --filter '@pi-desktop/courseware-runtime' build
         node .courseware-inputs/desktop/packages/courseware-runtime/scripts/stage-worker.mjs "$GITHUB_WORKSPACE/.tools/business/pptx-worker"
         npm run setup:nsh
         npm run build:ui
