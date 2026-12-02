@@ -1,0 +1,50 @@
+// Installed as start.mjs at the root of the distribution.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { access, mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { startServer } from './backend/server.mjs';
+
+const root = import.meta.dirname;
+const smoke = process.argv.includes('--smoke');
+const executable = {
+  darwin: 'desktop/DeckWise Next.app/Contents/MacOS/DeckWiseNext',
+  win32: 'desktop/DeckWise Next.exe',
+  linux: 'desktop/DeckWiseNext',
+}[process.platform];
+await access(join(root, executable));
+process.chdir(root);
+if (process.platform === 'linux') {
+  process.env.DECKWISE_NEXT_DATA_DIR ??= join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'deckwise-next');
+}
+const directory = smoke ? await mkdtemp(join(tmpdir(), 'deckwise-package-')) : undefined;
+let app;
+try {
+  app = await startServer({ port: smoke ? 0 : 8795, directory });
+  if (smoke) {
+    const health = await fetch(app.url + '/health');
+    assert(health.ok && (await health.json()).ok, 'Packaged Host failed health check');
+    assert((await fetch(app.url + '/api/chat/sidebar-status')).ok, 'Packaged chat service unavailable');
+    for (const input of ['resources/wiseoffice/deckwise-bundle.json', '.tools/ppt-master/SKILL.md',
+      '.tools/business/presentation/presentation.js', '.tools/business/classroom-preview/preview.js',
+      '.tools/business/scene-preview/preview.js', '.tools/business/teaching-preview.mjs']) {
+      await access(join(root, input));
+    }
+    const workerRequire = createRequire(join(root, '.tools/business/pptx-worker/pptx-worker.mjs'));
+    assert(workerRequire('sharp').versions.vips);
+    assert.equal(workerRequire('@napi-rs/canvas').createCanvas(1, 1).width, 1);
+  } else {
+    const ui = spawn(join(root, executable), [], { cwd: join(root, 'desktop'), stdio: 'inherit' });
+    const stop = () => ui.kill();
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    const [code] = await once(ui, 'exit');
+    process.exitCode = code ?? 1;
+  }
+} finally {
+  await app?.close();
+  if (directory) await rm(directory, { recursive: true, force: true });
+}

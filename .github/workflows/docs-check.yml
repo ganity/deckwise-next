@@ -1,0 +1,17 @@
+name: Docs check
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', 'README.md', 'scripts/ci/check-docs.py', '.github/workflows/docs-check.yml']
+  pull_request:
+    paths: ['docs/**', 'README.md', 'scripts/ci/check-docs.py', '.github/workflows/docs-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  links:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: python3 scripts/ci/check-docs.py

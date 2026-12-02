@@ -4,15 +4,15 @@
 
 **已验证原生 Linux 链路：NSH 聊天界面 → DeckWise 真实模型 → Pi Durable 工具 → WiseOffice 原生 SDK → 导出并保存 PPTX。** 使用 DeckWise 托管网关的 `deepseek-v4-1-flash` / Responses API，自然语言查页数、添加文字、保存后再次读取均已通过；XML 确认只添加一次。
 
-最新一轮已复制并验证真实 12 页课件、生成真实图片和 TTS、加载原有 Skill，并验证审批、样页、版本、取消与中断恢复。见 [业务验证报告](docs/business-verification.md)和 [12 页预览总览](.tools/results/real-courseware-contact-sheet.jpg)。此前结果见 [真实模型验证](docs/real-model-verification.md)、[业务迁移难点](docs/deckwise-migration-hard-parts.md)和[基础集成报告](docs/integration-verification.md)。
+最新一轮已复制并验证真实 12 页课件、生成真实图片和 TTS、加载原有 Skill，并验证审批、样页、版本、取消与中断恢复。见 [业务验证报告](business-verification.md)和 [12 页预览总览](../.tools/results/real-courseware-contact-sheet.jpg)。此前结果见 [真实模型验证](real-model-verification.md)、[业务迁移难点](deckwise-migration-hard-parts.md)和[基础集成报告](integration-verification.md)。
 
-Chat 原生界面按 DeckWise 的首页、会话侧栏、对话流和底部输入区结构复刻。见[首页](.tools/results/chat-pages-home.png)、[对话](.tools/results/chat-pages-conversation.png)和[手机宽度暗色模式](.tools/results/chat-pages-mobile-dark.png)。
+Chat 原生界面按 DeckWise 的首页、会话侧栏、对话流和底部输入区结构复刻。见[首页](../.tools/results/chat-pages-home.png)、[对话](../.tools/results/chat-pages-conversation.png)和[手机宽度暗色模式](../.tools/results/chat-pages-mobile-dark.png)。
 
 ## 全量原版页面副本
 
-`renderer/vendor/` 保存 `courseware-par-A` 的完整前端源码、CSS、字体、图标、翻译及课件播放器资源，逐文件 SHA-256 记录在 [origin.json](renderer/origin.json)。复制目录与依赖均独立保存在本项目，不链接回原工程。
+`renderer/vendor/` 保存 `courseware-par-A` 的完整前端源码、CSS、字体、图标、翻译及课件播放器资源，逐文件 SHA-256 记录在 [origin.json](../renderer/origin.json)。复制目录与依赖均独立保存在本项目，不链接回原工程。
 
-运行 `npm run ui:reference`，打开 <http://127.0.0.1:8793/>。顶部下拉菜单可切换全部主页面、设置子页、扩展、工作面板和主要弹窗，使用原版组件直接渲染。详见[复制范围和验证记录](docs/renderer-copy.md)。
+运行 `npm run ui:reference`，打开 <http://127.0.0.1:8793/>。顶部下拉菜单可切换全部主页面、设置子页、扩展、工作面板和主要弹窗，使用原版组件直接渲染。详见[复制范围和验证记录](renderer-copy.md)。
 
 这是用于核对原版设计的 **React 页面预览**；当前 NSH 原生聊天入口仍使用 `npm run ui:linux`。完整源码复制已完成，全量 NSH 原生改写及业务接口迁移尚未完成。预览桥仅提供隔离样例，不读取真实账户、API Key、项目文件，不执行模型、付费媒体、删除或发布操作；未连接的操作返回明确错误。
 
@@ -28,7 +28,7 @@ npm run test:reference
 
 首页文案、吉祥物、快速开始卡片、项目侧栏、46px 对话顶栏、工具回执和输入区根据 `courseware-par-A` 的组件与样式映射到 NSH。暂未接多会话管理、附件和完整工作流审批后端。
 
-可查看[首页](.tools/results/chat-pages-home.png)、[对话界面](.tools/results/chat-pages-conversation.png)、[窄窗口深色界面](.tools/results/chat-pages-mobile-dark.png)和[真实 PPT 编辑界面](.tools/results/native-window.png)。
+可查看[首页](../.tools/results/chat-pages-home.png)、[对话界面](../.tools/results/chat-pages-conversation.png)、[窄窗口深色界面](../.tools/results/chat-pages-mobile-dark.png)和[真实 PPT 编辑界面](../.tools/results/native-window.png)。
 
 原生交互测试使用网络桩，不调用付费模型；需 Linux 图形会话，服务器上可使用 Xvfb：
 
@@ -38,7 +38,7 @@ npm run test:chat
 xvfb-run -a npm run test:chat
 ```
 
-DeckCraft + Goose + NSH 的替代路线见[可行性评估](docs/deckcraft-goose-nsh-feasibility.md)。该组合目前只做过源码调研，未替换当前引擎。
+DeckCraft + Goose + NSH 的替代路线见[可行性评估](deckcraft-goose-nsh-feasibility.md)。该组合目前只做过源码调研，未替换当前引擎。
 
 ## 运行
 

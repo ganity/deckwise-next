@@ -1,0 +1,75 @@
+name: Release
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: Check tag against the native application version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: node -e "if (process.env.GITHUB_REF_NAME !== 'v'+require('./nsh.json').version) throw Error('Tag must match nsh.json')"
+  verify:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    secrets:
+      COURSEWARE_SOURCE_TOKEN: ${{ secrets.COURSEWARE_SOURCE_TOKEN }}
+  build:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-latest, macos-15, macos-15-intel]
+    uses: ./.github/workflows/linux-package.yml
+    with:
+      runner: ${{ matrix.runner }}
+    secrets:
+      COURSEWARE_SOURCE_TOKEN: ${{ secrets.COURSEWARE_SOURCE_TOKEN }}
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: release
+          merge-multiple: true
+      - name: Verify the four release archives
+        working-directory: release
+        shell: bash
+        run: |
+          set -eu
+          for target in linux-x64 windows-x64 macos-arm64 macos-x64; do
+            sha256sum -c "DeckWise-Next-${GITHUB_REF_NAME#v}-$target.tar.gz.sha256"
+          done
+      - name: Install verified OSS client
+        if: vars.DECKWISE_NEXT_OSS_BUCKET != ''
+        run: node scripts/ci/install-ossutil.mjs
+      - name: Mirror verified packages to OSS
+        if: vars.DECKWISE_NEXT_OSS_BUCKET != ''
+        shell: bash
+        env:
+          BUCKET: ${{ vars.DECKWISE_NEXT_OSS_BUCKET }}
+          OSS_REGION: ${{ vars.OSS_REGION }}
+          OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT }}
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: |
+          ossutil cp release/ "oss://$BUCKET/deckwise-next/$GITHUB_REF_NAME/" -r -f
+      - name: Publish verified packages to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes release/*

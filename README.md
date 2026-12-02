@@ -44,6 +44,8 @@ Next 使用 NSH、Pi Durable 和应用内的新版 WiseOffice。业务逻辑通�
 
 深入对照补齐了原生模型双栏配置、真实服务商目录、Google 请求协议、文件树与 Markdown 预览，以及带风险/队列/超时的权限卡，见 [模型、文件与权限记录](docs/deep-replica-settings-files-permissions.md)。后续已接通普通 PPT 项目检查、原版 SVG 图形编辑器、离页保存保护及导出文件打开，见 [普通 PPT 预览复刻记录](docs/deep-replica-presentation.md)。普通 PPT 的内置技能、Host 脚本执行、审批取消及 Chat 两阶段生成/导出已继续接通，见 [普通 PPT 生成链路记录](docs/deep-replica-ordinary-generation.md)；真实远程模型内容质量、完整教学播放及全应用像素对照仍待验证。
 
+构建、下载和发布桌面包见 [GitHub Actions 使用说明](docs/github-actions.md)。
+
 ## 启动
 
 当前工作区已准备好预编译 NSH、业务 Host Core、Office 资源和本地依赖。需要 Node.js 24.14+。在 macOS 或 Windows 上准备开发环境时，运行 `npm ci`、`npm ci --prefix backend`、`npm run setup:nsh` 和 `npm run build:host-core`，安装与本机系统和架构匹配的依赖。编译 Host Core 需要 Rust，课件功能还需要随工作区准备的 WiseOffice 和业务资源。

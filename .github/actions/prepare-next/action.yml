@@ -1,0 +1,86 @@
+name: Build DeckWise Next
+description: Stage the pinned editor and rebuild the native Host, worker, previews and UI.
+inputs:
+  source-token:
+    description: Read access to the paired upstream repositories
+    required: true
+  release:
+    description: Use a release Rust binary
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24.14.1
+        cache: npm
+        cache-dependency-path: |
+          package-lock.json
+          backend/package-lock.json
+          renderer/package-lock.json
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+    - name: Read paired source revisions
+      id: pins
+      shell: bash
+      run: |
+        node -e "const p=require('./resources/wiseoffice-source.json'); for (const [key,rev] of Object.entries(p)) { if (!/^[a-f0-9]{40}$/.test(rev)) throw Error(key); console.log(key+'='+rev) }" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v7
+      with:
+        repository: ganity/deckwise
+        ref: ${{ steps.pins.outputs.deckwiseCommit }}
+        path: .courseware-inputs/desktop
+        token: ${{ inputs.source-token }}
+        persist-credentials: false
+    - uses: actions/checkout@v7
+      with:
+        repository: ganity/document
+        ref: ${{ steps.pins.outputs.officeCommit }}
+        path: .courseware-inputs/document
+        token: ${{ inputs.source-token }}
+        persist-credentials: false
+    - uses: pnpm/action-setup@v6
+      with:
+        package_json_file: .courseware-inputs/desktop/package.json
+    - name: Install Linux desktop and verification tools
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev xvfb xdotool dbus-x11 ffmpeg poppler-utils libreoffice
+    - name: Install locked dependencies
+      shell: bash
+      run: |
+        npm ci
+        npm ci --prefix backend
+        npm ci --prefix renderer
+        pnpm --dir .courseware-inputs/desktop install --frozen-lockfile
+        pnpm --dir .courseware-inputs/document install --frozen-lockfile
+    - name: Prepare WiseOffice and courseware tools
+      shell: bash
+      run: |
+        set -euo pipefail
+        inputs="$GITHUB_WORKSPACE/.courseware-inputs"
+        pnpm --dir .courseware-inputs/document --recursive --filter '@ranuts/*' build
+        node .courseware-inputs/desktop/scripts/build-wiseoffice-maic.mjs "$inputs/document" "$inputs/editor"
+        node .courseware-inputs/desktop/scripts/stage-wiseoffice.mjs "$inputs/editor" "$inputs/staged-office"
+        npm run stage:office -- "$inputs/staged-office"
+        node .courseware-inputs/desktop/scripts/prepare-ppt-master.mjs --output "$inputs/ppt-master"
+        DECKWISE_PPT_MASTER_SOURCE="$inputs/ppt-master" npm run build:presentation
+        mkdir -p .tools/business
+        cp resources/plugin-market/*.json .tools/business/
+        cp -R renderer/vendor/apps/desktop/resources/plugins .tools/business/
+        pnpm --dir .courseware-inputs/desktop --filter '@pi-desktop/courseware-runtime' build
+        node .courseware-inputs/desktop/packages/courseware-runtime/scripts/stage-worker.mjs "$GITHUB_WORKSPACE/.tools/business/pptx-worker"
+        npm run setup:nsh
+        npm run build:ui
+        npm run build:domain
+        npm run build:courseware-worker
+        npm run build:classroom-preview
+    - name: Build the matching native Host
+      shell: bash
+      env:
+        BUILD_PROFILE: ${{ inputs.release == 'true' && 'release' || 'debug' }}
+      run: node scripts/build-host-core.mjs "$BUILD_PROFILE"

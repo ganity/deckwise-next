@@ -39,7 +39,8 @@
     "verify:presentation": "node scripts/verify-presentation.mjs",
     "build:host-core": "node scripts/build-host-core.mjs",
     "build:courseware-worker": "node scripts/build-courseware-worker.mjs",
-    "build:classroom-preview": "node scripts/build-classroom-preview.mjs"
+    "build:classroom-preview": "node scripts/build-classroom-preview.mjs",
+    "package:desktop": "node scripts/ci/package-desktop.mjs"
   },
   "dependencies": {
     "@earendil-works/chord": "1.7.0",

@@ -1,0 +1,91 @@
+// Package from explicit build inputs. A developer's data and settings stay outside the archive.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const root = resolve(import.meta.dirname, '../..');
+const platform = { linux: 'linux', darwin: 'macos', win32: 'windows' }[process.platform];
+const { version, name } = JSON.parse(await readFile(join(root, 'nsh.json'), 'utf8'));
+assert(platform && name === 'DeckWise Next' && /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version));
+const label = `DeckWise-Next-${version}-${platform}-${process.arch}`;
+const out = join(root, 'release');
+await mkdir(out, { recursive: true });
+const temp = await mkdtemp(join(out, '.stage-'));
+const unpacked = await mkdtemp(join(tmpdir(), 'deckwise-extracted-'));
+const dir = join(temp, label);
+const run = (exe, args, cwd, env = process.env) => execFileSync(exe, args, { cwd, env, stdio: 'inherit' });
+
+try {
+  const native = join(temp, 'native');
+  // Use the complete pinned runner. The optional link kit would fetch a separate toolchain.
+  const runtime = join(temp, 'runtime');
+  await cp(join(root, '.tools/nsh-v0.8.0/nsh/runtime', platform), join(runtime, platform),
+    { recursive: true, filter: path => !path.endsWith('.link') });
+  run(process.execPath, ['scripts/nsh.mjs', 'package', '--target', platform, '--out', native], root,
+    { ...process.env, NSH_RUNTIME: runtime });
+  const bundle = platform === 'macos' ? name + '.app' : name;
+  await cp(join(native, bundle), join(dir, 'desktop', ...(platform === 'macos' ? [bundle] : [])),
+    { recursive: true, verbatimSymlinks: true });
+
+  const inputs = [
+    'backend', 'native/origin', 'native/browser-url.mjs', 'renderer/vendor', 'fixtures/skills', 'fixtures/demo.pptx',
+    'resources/wiseoffice', 'resources/wiseoffice-source.json', '.tools/ppt-master',
+    ...['cache-meta.json', 'catalog.json', 'plugins', 'pptx-worker', 'presentation', 'classroom-preview',
+      'scene-preview', 'teaching-preview.mjs', platform === 'windows' ? 'pi-desktop-host-core.exe' : 'pi-desktop-host-core']
+      .map(file => join('.tools/business', file)),
+    'office.mjs', 'office-host.js', 'skills.mjs', 'model.mjs', 'media-probe.mjs', 'package.json', 'package-lock.json',
+  ];
+  for (const input of inputs) {
+    await cp(join(root, input), join(dir, input), { recursive: true, filter: path => input === 'resources/wiseoffice' ||
+      !['node_modules', 'host-core', '__pycache__'].includes(basename(path)) && !path.endsWith('.test.mjs') && !path.endsWith('.map') });
+  }
+  const worker = '.tools/business/pptx-worker';
+  const manifest = JSON.parse(await readFile(join(root, worker, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.platform, process.platform);
+  assert.equal(manifest.arch, process.arch);
+  for (const [name, version] of Object.entries(manifest.nativePackages)) {
+    assert(/^(?:@[a-z0-9-]+\/)?[a-z0-9-]+$/.test(name), 'Invalid native package name');
+    const pkg = JSON.parse(await readFile(join(root, worker, 'node_modules', name, 'package.json'), 'utf8'));
+    assert.equal(pkg.version, version, 'Restage the worker dependency ' + name);
+  }
+  for (const file of manifest.files) {
+    assert(!file.path.includes('\\') && !file.path.split('/').some(part => !part || part === '..' || part === '.'));
+    const dest = join(dir, worker, file.path);
+    if (file.path.startsWith('node_modules/')) {
+      await mkdir(dirname(dest), { recursive: true });
+      await copyFile(join(root, worker, file.path), dest);
+    }
+    assert.equal(createHash('sha256').update(await readFile(dest)).digest('hex'), file.sha256, file.path);
+  }
+
+  const npm = process.env.npm_execpath;
+  assert(npm, 'Run through npm run package:desktop');
+  for (const cwd of [dir, join(dir, 'backend')]) run(process.execPath, [npm, 'ci', '--omit=dev', '--no-audit', '--no-fund'], cwd);
+  const windows = platform === 'windows';
+  const node = windows ? 'node.exe' : 'node';
+  await mkdir(join(dir, 'bin'));
+  await copyFile(process.execPath, join(dir, 'bin', node));
+  await copyFile(join(root, 'scripts/ci/start-packaged.mjs'), join(dir, 'start.mjs'));
+  const launcher = join(dir, name + (windows ? '.cmd' : platform === 'macos' ? '.command' : '.sh'));
+  await writeFile(launcher, windows ? '@echo off\r\n"%~dp0bin\\node.exe" "%~dp0start.mjs" %*\r\n'
+    : '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./bin/node ./start.mjs "$@"\n');
+  await chmod(launcher, 0o755);
+
+  const archive = label + '.tar.gz';
+  run('tar', ['-czf', archive, label], temp);
+  run('tar', ['-xzf', join(temp, archive), '-C', unpacked], temp);
+  const installed = join(unpacked, label);
+  run(join(installed, 'bin', node), ['start.mjs', '--smoke'], installed);
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(join(temp, archive))) hash.update(chunk);
+  await rename(join(temp, archive), join(out, archive));
+  await writeFile(join(out, archive + '.sha256'), hash.digest('hex') + '  ' + archive + '\n');
+  console.log('Verified', archive);
+} finally {
+  await rm(temp, { recursive: true, force: true });
+  await rm(unpacked, { recursive: true, force: true });
+}
