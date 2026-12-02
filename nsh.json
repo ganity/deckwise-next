@@ -1,0 +1,42 @@
+{
+  "name": "DeckWise Next",
+  "id": "com.trainwise.deckwise.next",
+  "version": "0.1.0",
+  "singleInstance": true,
+  "application": {
+    "quitMode": "explicit"
+  },
+  "capabilities": {
+    "application": true,
+    "windows": true,
+    "webview": {
+      "hosts": [
+        "*"
+      ]
+    },
+    "network": {
+      "hosts": [
+        "127.0.0.1"
+      ],
+      "sockets": []
+    },
+    "openUrl": {
+      "schemes": [
+        "https",
+        "http"
+      ]
+    },
+    "clipboard": true,
+    "process": {
+      "execute": [
+        "/usr/bin/bwrap"
+      ]
+    },
+    "fs": {
+      "write": [
+        "${dataDir}"
+      ]
+    }
+  },
+  "theme": "native/origin/theme.json"
+}

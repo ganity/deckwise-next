@@ -1,0 +1,14 @@
+node_modules/
+data/
+.nsh/
+.tools/
+/renderer/dist/
+/resources/wiseoffice/
+/resources/.wiseoffice-stage-*/
+/backend/domain.mjs
+/backend/domain.mjs.map
+__pycache__/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example

@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,copyFile,mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {startServer} from './server.mjs';
+import {root} from './core.mjs';
+import {fauxAssistantMessage,fauxProvider} from '@earendil-works/pi-ai/providers/faux';
+import {BACKGROUND_CONTEXT as context} from '@earendil-works/chord/context';
+
+test('a clean editor can close while its chat runs so the task can continue in the background',async t=>{
+ process.env.DECKWISE_NEXT_MODEL_MODE='faux';t.after(()=>delete process.env.DECKWISE_NEXT_MODEL_MODE);
+ const directory=await mkdtemp(join(root,'.tools/results/editor-background-'));
+ const app=await startServer({port:0,directory});t.after(()=>app.close());
+ const {session}=await app.core.call('session.create',{projectPath:directory,mode:'agent',permissionMode:'auto'});
+ await mkdir(join(directory,'.deckwise-ppt/imports'),{recursive:true});
+ const path=join(directory,'.deckwise-ppt/imports/source.pptx');await copyFile(join(root,'fixtures/demo.pptx'),path);
+ await app.core.call('courseware.task.set',{sessionId:session.id,taskType:'import',educationContext:{}});
+ await app.core.call('courseware.task.attachImport',{sessionId:session.id,path});
+ const post=async(route,input)=>{const r=await fetch(app.url+route,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});return {status:r.status,body:await r.json()};};
+ assert.equal((await post('/api/editor/open',{sessionId:session.id})).status,200);
+ const state=await app.agents.get(session.id);
+ const faux=fauxProvider({provider:state.model.reference.provider,models:[{id:state.model.reference.modelId}],tokensPerSecond:100000});state.model.models.setProvider(faux.provider);
+ let release;const gate=new Promise(resolve=>release=resolve);t.after(()=>release());
+ faux.setResponses([async()=>{await gate;return fauxAssistantMessage('Done');}]);
+ const sent=await app.agents.submit(session.id,{text:'检查任务',requestId:'busy-test'});
+ for(let i=0;i<100&&!(await app.agents.state(session.id)).busy;i++)await delay(10);
+ assert.equal((await app.agents.state(session.id)).busy,true);
+ const closed=await post('/api/editor/close',{sessionId:session.id,save:true});
+ release();await (await state.harness.submission(sent.submissionId,context)).wait(context);
+ assert.equal(closed.status,200,JSON.stringify(closed.body));
+ assert.equal(closed.body.closed,true);
+});

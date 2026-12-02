@@ -1,0 +1,373 @@
+{
+  "source": "/home/jhz/code/train/deckwise-desktop/apps/.deckwise-ppt/revisions/3cedc49e186955b2befa755a8d89eebbc405732d-97b6abc30358/r0006/document.pptx",
+  "sourceModified": "2026-11-07T00:43:45.133846",
+  "copiedAt": "2026-11-07T00:46:15.760115",
+  "sha256": "88aca14a67529d4aff4ecebf79df882def3c123aaa66d414aa2f0fefdd988839",
+  "bytes": 23976777,
+  "slides": 12,
+  "media": [
+    {
+      "name": "ppt/media/image1.png",
+      "bytes": 1943725,
+      "sha256": "8e2600f18852f7da5e8e83d6cdf358dc03ab2f4a7cb9b8bc47e8b02bd7a84eab"
+    },
+    {
+      "name": "ppt/media/image2.png",
+      "bytes": 479309,
+      "sha256": "c565bd64c15abba8bb8a1e9e98b2a97f664f72157f3ec0329f2c8c11cb0935e7"
+    },
+    {
+      "name": "ppt/media/image3.png",
+      "bytes": 113841,
+      "sha256": "a87f1145129effb7ccc6f10a787dac53dfed5d9d321e64894bc3d2bb0039d0f2"
+    },
+    {
+      "name": "ppt/media/image4.png",
+      "bytes": 53273,
+      "sha256": "2413968c03b7d41ee1fa3aab27ee2684bd9fd945ed0fc3a83da1a3dcd8eb0d64"
+    },
+    {
+      "name": "ppt/media/image5.png",
+      "bytes": 25038,
+      "sha256": "9b24d52d8a2b04b88da0b391305737af9b354851ecfd428bb2c9db80726356ca"
+    },
+    {
+      "name": "ppt/media/image6.png",
+      "bytes": 295407,
+      "sha256": "af9de51c57c8fdd034ec51f9d594b87d1c015bac9cb821150ba5676ab4475e06"
+    },
+    {
+      "name": "ppt/media/image7.png",
+      "bytes": 91974,
+      "sha256": "83a7ff41a609c090630c9a4d1ddb785e4f934206588e17f67475283736a0d8fc"
+    },
+    {
+      "name": "ppt/media/image8.png",
+      "bytes": 91,
+      "sha256": "620bf838c1549915560452bdafb9f06487993765f7e08612626305c2b0804883"
+    },
+    {
+      "name": "ppt/media/image9.png",
+      "bytes": 2057541,
+      "sha256": "4d500c81fd332ae49cb78f5375cde74cb47b0b6373c91bc5779623f73b82d5b2"
+    },
+    {
+      "name": "ppt/media/image10.png",
+      "bytes": 18991,
+      "sha256": "fc4e929df06d1c23de33675ce3b3282b6aa2fa134f165694e9ea789585a3c7fd"
+    },
+    {
+      "name": "ppt/media/image11.png",
+      "bytes": 12973,
+      "sha256": "64d1b6d4b21a362a95594a0c14e4c7cc6f0e98e620b3c41465160fca6c91bd61"
+    },
+    {
+      "name": "ppt/media/image12.png",
+      "bytes": 28122,
+      "sha256": "b7e8bc46ca1bf854cc6de46d099763d73cad4359cac041b8a16e03711dddadf3"
+    },
+    {
+      "name": "ppt/media/image13.png",
+      "bytes": 134507,
+      "sha256": "95cf5d81beacaf144dd806dea6fac8f8663a5061426e3df5f49b740cdc68352b"
+    },
+    {
+      "name": "ppt/media/image14.png",
+      "bytes": 427559,
+      "sha256": "d02752016a4cb869402b64170591d61ec29c10cbc9ad0b0a550d96e88e29fdf0"
+    },
+    {
+      "name": "ppt/media/image15.png",
+      "bytes": 146639,
+      "sha256": "67a76813dc54a9f7a46be0da5ac3b075882a58eeb1030cad9b5fc0b4c4febbd9"
+    },
+    {
+      "name": "ppt/media/image16.png",
+      "bytes": 15155,
+      "sha256": "ef9a160f3f252756176bc01560f60bb7c30324473ae9cd147553942baf5e5939"
+    },
+    {
+      "name": "ppt/media/image17.png",
+      "bytes": 2020273,
+      "sha256": "5c34f5250853f911c3fb731714066618839e420e9eb32a987821936ddf4c7894"
+    },
+    {
+      "name": "ppt/media/image18.png",
+      "bytes": 36123,
+      "sha256": "fbf8fe641756ef49b67c4efa8a539a6bf73aeaba094943ca8b72755d13e0b105"
+    },
+    {
+      "name": "ppt/media/image19.png",
+      "bytes": 73299,
+      "sha256": "104eb6525aef7c23652df688e43f7b81d600177c7bab22110fca6ab9eeccf97d"
+    },
+    {
+      "name": "ppt/media/image20.png",
+      "bytes": 46159,
+      "sha256": "cdd662a8fb271d42a66953068d5e5b0f87e7635279322a8d518cf784f5efb5a7"
+    },
+    {
+      "name": "ppt/media/image21.png",
+      "bytes": 119762,
+      "sha256": "56e74a44ff66942d483c6ce8a8ddbc22e50c00a254d776613e80b1b75b4e8c34"
+    },
+    {
+      "name": "ppt/media/image22.png",
+      "bytes": 40815,
+      "sha256": "85698139d36ae78b7b215ef704ead064020a75f8059ff33fc81b4221172d92c8"
+    },
+    {
+      "name": "ppt/media/image23.png",
+      "bytes": 169952,
+      "sha256": "27e6b74a22d3729ca1fc3a8838c928b3428b20ec0350c9460db3ba402e6a5323"
+    },
+    {
+      "name": "ppt/media/image24.png",
+      "bytes": 15710,
+      "sha256": "b36c4c3a665de37a58fc8b90860223dec1ce94b39725e587b520cd29472b3af3"
+    },
+    {
+      "name": "ppt/media/image25.png",
+      "bytes": 5557,
+      "sha256": "8257f0eb061f26f6ae9a87207c0ad020668dec81079ba52bacf0db0fe0ed9f53"
+    },
+    {
+      "name": "ppt/media/image26.png",
+      "bytes": 346295,
+      "sha256": "52978acb652155b2b90b6a61d24b4e0e6f21877050e6f766dff02d8a4949fbec"
+    },
+    {
+      "name": "ppt/media/image27.png",
+      "bytes": 91,
+      "sha256": "620bf838c1549915560452bdafb9f06487993765f7e08612626305c2b0804883"
+    },
+    {
+      "name": "ppt/media/image28.png",
+      "bytes": 2056965,
+      "sha256": "489fd89eedd32d18fcdf42f4001fd1f5a0752fe7410b63107f295fe1e3cd1468"
+    },
+    {
+      "name": "ppt/media/image29.png",
+      "bytes": 37553,
+      "sha256": "c68ede623506c3d3245515b98dd6bccfea78f78bc7e7a43f0512c12e4f6ce932"
+    },
+    {
+      "name": "ppt/media/image30.png",
+      "bytes": 27012,
+      "sha256": "5f1cc99cadeb9422026aaa88481150919382221bc7437c5b147e847167c3e72a"
+    },
+    {
+      "name": "ppt/media/image31.png",
+      "bytes": 201296,
+      "sha256": "3c89fda2886b297384d826747618e98b6d11242044466285c988ecd4fea1c197"
+    },
+    {
+      "name": "ppt/media/image32.png",
+      "bytes": 420461,
+      "sha256": "0204e3fa9831de99a6f15bd202ea8aae78eb666443afe438eb5181c215a8f73e"
+    },
+    {
+      "name": "ppt/media/image33.png",
+      "bytes": 56052,
+      "sha256": "105076d68185716fe3ab5cab81989c1bcf91744537c42153e7af3a58b49ab2d7"
+    },
+    {
+      "name": "ppt/media/image34.png",
+      "bytes": 2160526,
+      "sha256": "7fd954d7459a049b21a75bf5acf5e5aa5e55548187ffb126ebbcefd45072bdfb"
+    },
+    {
+      "name": "ppt/media/image35.png",
+      "bytes": 20872,
+      "sha256": "bfccbdb10a59f3cba7b67a2a2eaaf3874bed8ae4193c9810d782e94499007902"
+    },
+    {
+      "name": "ppt/media/image36.png",
+      "bytes": 33075,
+      "sha256": "036e782da8891602ea66f8804c8e549348232259a8ac1e1178006e3ffaa93cea"
+    },
+    {
+      "name": "ppt/media/image37.png",
+      "bytes": 216616,
+      "sha256": "b876d01362510f29c75237fe811284c102cf7f9d7f260710e9942fb8ac4660e9"
+    },
+    {
+      "name": "ppt/media/image38.png",
+      "bytes": 523363,
+      "sha256": "b3ec21e7a96c2f1efe557d1578d2e3839de4b1b4b14af5b741a046b10eb8d5db"
+    },
+    {
+      "name": "ppt/media/image39.png",
+      "bytes": 82762,
+      "sha256": "71cf2b18ee7d04d82393ad737b5e1efb210b0cd6f9c9da00c3699723865001c7"
+    },
+    {
+      "name": "ppt/media/image40.png",
+      "bytes": 79868,
+      "sha256": "b15a374e3d0af249c955d7fc5a0e7b2659e614d41467848e2adcab4107d16859"
+    },
+    {
+      "name": "ppt/media/image41.png",
+      "bytes": 91,
+      "sha256": "620bf838c1549915560452bdafb9f06487993765f7e08612626305c2b0804883"
+    },
+    {
+      "name": "ppt/media/image42.png",
+      "bytes": 2055525,
+      "sha256": "0a009fe38926ea78333b80e8583d2af91867c1e89c5a8f13b27b163a0c26853b"
+    },
+    {
+      "name": "ppt/media/image43.png",
+      "bytes": 49543,
+      "sha256": "f75586bc6135411598a28df27005c4ed0e39dcdf706d5bdf733195989220b51b"
+    },
+    {
+      "name": "ppt/media/image44.png",
+      "bytes": 13282,
+      "sha256": "5676d17d48d0b53fa006c50c8b0289f34403e843c7d82cd7428e6705f89cd982"
+    },
+    {
+      "name": "ppt/media/image45.png",
+      "bytes": 9137,
+      "sha256": "be078356cee37cf0b4bebfde0a456fe3af2381b4ea034d4c8a8a4532b9c4028e"
+    },
+    {
+      "name": "ppt/media/image46.png",
+      "bytes": 126182,
+      "sha256": "3e0791cf4f3391b74456223b034b54213a8d23854f5a044f98e98aaa1d7cb446"
+    },
+    {
+      "name": "ppt/media/image47.png",
+      "bytes": 159840,
+      "sha256": "5f3ef6c68ebe3de44b33ac5d3d0aac68000213503de81923ffbf672f18ab9b8c"
+    },
+    {
+      "name": "ppt/media/image48.png",
+      "bytes": 81154,
+      "sha256": "1d193129a0f493cc9656100a801217f8668990c2887d578104475e1d473d2ff7"
+    },
+    {
+      "name": "ppt/media/image49.png",
+      "bytes": 2013365,
+      "sha256": "26d6a454484d049ab12d865ca3174750d305b25cfdee342bdd27c1615e03a26d"
+    },
+    {
+      "name": "ppt/media/image50.png",
+      "bytes": 59444,
+      "sha256": "c4ebe440b833b944209614b349df4d2cdad24ea0a7e821962d075077153eab17"
+    },
+    {
+      "name": "ppt/media/image51.png",
+      "bytes": 34899,
+      "sha256": "f7b8d96ad0755f447a28a1ba6fd05a46048e2cbd1c38fe0f78328f2c0746038c"
+    },
+    {
+      "name": "ppt/media/image52.png",
+      "bytes": 97536,
+      "sha256": "296ec34fa8742eda318210319e60339869ca5bb14f578e6045d316d01b9b12b1"
+    },
+    {
+      "name": "ppt/media/image53.png",
+      "bytes": 202083,
+      "sha256": "533f9596e8edac3e2ea0ef2d94f50ae902f6f5bd6e3580ddbe3cd6b058140736"
+    },
+    {
+      "name": "ppt/media/image54.png",
+      "bytes": 158128,
+      "sha256": "acf864dcd2f4c789e0d6e30846eb473f220b55cfe57fc22a5d6e5dc37776224a"
+    },
+    {
+      "name": "ppt/media/image55.png",
+      "bytes": 37534,
+      "sha256": "516da42945d12c3164a465b3c7ae33f9a4e5aa7499263888cffc00b7e62c514b"
+    },
+    {
+      "name": "ppt/media/image56.png",
+      "bytes": 21729,
+      "sha256": "472eb8ffab5c90335e8884b483905f9f752d0f376bbe758f6eebef3417228f47"
+    },
+    {
+      "name": "ppt/media/image57.png",
+      "bytes": 13531,
+      "sha256": "36c66d6f0d7d5e7f194f38dc70bc644827c2d5bdbee107f641786fe9fb28bc1a"
+    },
+    {
+      "name": "ppt/media/image58.png",
+      "bytes": 21504,
+      "sha256": "604236b36ed28b1226fa09af1b5f64b3c4a1fca352085a78de27e10baccb2b10"
+    },
+    {
+      "name": "ppt/media/image59.png",
+      "bytes": 197341,
+      "sha256": "f297e157176a52bd07033e0e7d4caa2c11c7410717cbd2d5c0c6f38b6c45f224"
+    },
+    {
+      "name": "ppt/media/image60.png",
+      "bytes": 97086,
+      "sha256": "318c5c6aa9173d4fc2f5ce2c45c52837a7a53eb32fbf95fa0dbe6df4af011427"
+    },
+    {
+      "name": "ppt/media/image61.png",
+      "bytes": 95699,
+      "sha256": "39e5c387e2f3b3bb1f4a28c438cf7d2f2586bd6e15a8c4c85024f186723556e9"
+    },
+    {
+      "name": "ppt/media/image62.png",
+      "bytes": 107912,
+      "sha256": "1498621ddc7262617d64a189e121d08ce7cb9c68766fad374e3335535fc145c2"
+    },
+    {
+      "name": "ppt/media/image63.png",
+      "bytes": 85035,
+      "sha256": "34bb939daa0c32d2f30af9c9d51381ece2af32418b7d5c509b57c05879fe7fe3"
+    },
+    {
+      "name": "ppt/media/image64.png",
+      "bytes": 2049555,
+      "sha256": "38a49594f089b5f2110fc88daa778f673ad0277fa5b3fed32a53d5d272ee8b8b"
+    },
+    {
+      "name": "ppt/media/image65.png",
+      "bytes": 1235707,
+      "sha256": "254e50040dadcef7fdaa57ba76a236bca9164af70a6181d5713199e2cddc6241"
+    },
+    {
+      "name": "ppt/media/image66.png",
+      "bytes": 153646,
+      "sha256": "26e40a4454c6afbb5ed7ecf715886a60ce2d41ca20e8524b2d5897067c043e7a"
+    },
+    {
+      "name": "ppt/media/image67.png",
+      "bytes": 22415,
+      "sha256": "305fa7146be435cc9af88784e19d3220d06b5c933ea6cdbee445a49c6a70bb00"
+    },
+    {
+      "name": "ppt/media/image68.png",
+      "bytes": 79459,
+      "sha256": "cd978d637806860e97c4fe13a70619656faf6106071ab297cbfea179a8826b69"
+    },
+    {
+      "name": "ppt/media/image69.png",
+      "bytes": 91,
+      "sha256": "620bf838c1549915560452bdafb9f06487993765f7e08612626305c2b0804883"
+    }
+  ],
+  "fonts": [
+    "Noto Sans SC"
+  ],
+  "customParts": [],
+  "slideText": [
+    "style.visibility\nstyle.visibility\nstyle.visibility",
+    "Quiz · 相册封面上的词\n相册的封面上写着哪个英文词？\nA  family\nB  father\nC  sister\n请选择最合适的答案",
+    "",
+    "",
+    "Quiz · 妈妈的蜂蜜小饼说的是哪句\n妈妈把蜂蜜小饼递给 Nini 时，说的是哪一句英文？\nA  Here you are.\nB  Sit down, please.\nC  Good night.\n请选择最合适的答案",
+    "",
+    "",
+    "Quiz · 奶奶的口令做什么动作\n听到 Grandmother 的口令，我们要做什么动作？\nA  轻轻拍一拍：pat, pat\nB  张开手臂抱一抱：big hug\nC  摇一摇：rock, rock\n请选择最合适的答案",
+    "",
+    "",
+    "",
+    "举起相册页说一说\n课堂互动问答\n举起你的相册页，说一句：This is my family! 再指着一位家人，说出他的英文名字。\n请思考后回答，课堂互动结束后将继续播放。"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "deckwise-next-host",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@napi-rs/canvas": "0.1.96",
+    "json5": "2.2.3",
+    "jszip": "3.10.1",
+    "qrcode": "1.5.4",
+    "saxes": "6.0.0",
+    "sharp": "0.34.5",
+    "typebox": "1.1.38",
+    "undici": "8.13.1",
+    "ws": "8.23.0",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.4"
+  }
+}

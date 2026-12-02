@@ -1,0 +1,5 @@
+{
+  "source": "/home/jhz/code/train/deckwise-desktop-worktrees/courseware-par-A/apps/desktop/src/lib/ppt-master-project.ts",
+  "sha256": "10a32bd61561e7b8df83dcd05cbeeb9e42443e63ee018eaeb2056a129023f3dc",
+  "adaptation": "Bind original inspection helpers to a per-session filesystem adapter; omit renderer type imports."
+}

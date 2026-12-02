@@ -1,0 +1,6 @@
+#reference-toolbar { height:40px; display:flex; align-items:center; gap:12px; padding:0 14px; background:#242429; border-bottom:1px solid #414149; color:#ddd; font:12px system-ui; position:relative; z-index:2147483647; }
+#reference-toolbar select,#reference-toolbar button { color:inherit; background:#303037; border:1px solid #53535d; border-radius:5px; padding:3px 8px; font:inherit; }
+#reference-toolbar small { margin-left:auto; color:#aeb0bd; }
+#root { height:calc(100dvh - 40px); }
+.reference-page { height:100%; overflow:auto; }
+.reference-error { padding:40px; white-space:pre-wrap; color:#f8b4b4; }

@@ -1,0 +1,9 @@
+{
+  "source": "deckwise-desktop-worktrees/courseware-par-A/scripts/e2e/fixtures/ordinary-courseware",
+  "files": {
+    "design_spec.md": "323783d38a335ad235284505ade3ed88856ed1b61d15adb6fde979c4066fd373",
+    "spec_lock.md": "917cdb9876321ffcb44c40d95f8bd6f0cc0c8b3033bbb0717b65a7b72f936907",
+    "notes/total.md": "2ba8dce7b5f73a505dbfa74978568a1cf8954ac69ca19f74c6895806a2edb845",
+    "svg_output/01_circle.svg": "12b4ed22eab534bd7d70ee3f34829c98cb106514e016a14214f5ec2a82ed0a27"
+  }
+}

@@ -1,0 +1,13 @@
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {createInstance} from 'i18next';
+import {I18nextProvider} from 'react-i18next';
+import {zhCN} from './vendor/packages/i18n/src/locales/zh-CN/index';
+import {SvgEditorTab} from './vendor/apps/desktop/src/components/workpanel/SvgEditorTab';
+import './vendor/apps/desktop/src/styles/svg-editor.css';
+const params=new URLSearchParams(location.search),i18n=createInstance();
+void i18n.init({lng:'zh-CN',initAsync:false,resources:{'zh-CN':{translation:zhCN}}});
+document.documentElement.dataset.theme=params.get('theme')==='dark'?'dark':'light';
+const root=createRoot(document.getElementById('root')!);
+window.addEventListener('presentation-closed',()=>root.render(<p>页面预览已关闭。点击“预览页面”可重新打开。</p>));
+root.render(<I18nextProvider i18n={i18n}><SvgEditorTab path={params.get('path')??''} sessionId={params.get('session')??''} tabId="presentation"/></I18nextProvider>);

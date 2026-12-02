@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "pi.web-search",
+  "name": "Web Search",
+  "version": "1.0.0",
+  "description": "DeckWise's built-in web search capability for courseware creation.",
+  "i18n": {
+    "en": {
+      "name": "Web Search",
+      "description": "DeckWise's built-in web search capability for courseware creation."
+    },
+    "zh-CN": {
+      "name": "联网搜索",
+      "description": "用于课件生成的 DeckWise 内置联网搜索能力。"
+    }
+  },
+  "author": "DeckWise",
+  "main": "main.js",
+  "permissions": ["agent.tool.register", "net.fetch"],
+  "net": {
+    "domains": ["duckduckgo.com", "html.duckduckgo.com", "www.so.com"]
+  },
+  "engines": {
+    "piDesktop": ">=0.15.0"
+  },
+  "activationEvents": ["onStartup"]
+}

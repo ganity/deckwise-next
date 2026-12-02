@@ -1,0 +1,8 @@
+{
+  "source": "/home/jhz/code/train/deckwise-desktop-worktrees/courseware-par-A",
+  "files": {
+    "apps/desktop/src/lib/tool-display.ts": "33af1e67aa137cf3de47c7451de47c35b863e932f8b0d727b697a80de86b1c53",
+    "apps/desktop/src/lib/assistant-turns.ts": "60690b2ae499395eedd07ec5e83ddbd582250ddea40c8a7f72b7a1444fa8f49d",
+    "apps/desktop/src/lib/turn-process.ts": "28474bb71fee96916ed60a9c9753de583df07fceb34bcf41791eb188019be8f8"
+  }
+}

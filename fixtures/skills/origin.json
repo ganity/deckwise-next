@@ -1,0 +1,22 @@
+{
+  "sourcePath": "apps/desktop/resources/skills",
+  "sourceCommit": "4cd3d2978c3fbf586261ea503e1a1e38b6ccd0f4",
+  "files": {
+    "ppt-edit/SKILL.md": {
+      "upstreamSha256": "82758d643200bda1b9e869e0d6243400dae5678ed3fca737c8e656774a0be268",
+      "sha256": "e4309cd9d92115d88d8ac9e77db403801d5f78b400984cc831e149afa070ee12"
+    },
+    "ppt-import/SKILL.md": {
+      "upstreamSha256": "6ff76120cb9810be6faf4fd0bcfe9f51ef4903172237eac70a682bde665babc3",
+      "sha256": "efdd924a7772c867962380c621133065097df708179ec5efff07ad1d210528c7"
+    },
+    "scene-courseware/SKILL.md": {
+      "upstreamSha256": "bc3c01bb068e5e932b7dcc82d8ab3c82c13f64c7a3d42e3f91fdb3d9d4c2d446",
+      "sha256": "8804dd3d3e897f1a4bf7e8dd9489b0ad26230a43ba7c3d017944cb9a9c07283e"
+    },
+    "plugin-development.md": {
+      "upstreamSha256": "7d3142edc4c681b44c96b8ab27dc4cc4e5b4642f62c2e4a8ae241b4b01fecb6c",
+      "sha256": "7d3142edc4c681b44c96b8ab27dc4cc4e5b4642f62c2e4a8ae241b4b01fecb6c"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "capabilities": {
+    "process": { "execute": ["/usr/bin/bwrap"] },
+    "fs": { "write": ["${dataDir}"] }
+  }
+}

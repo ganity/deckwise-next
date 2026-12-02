@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import {spawn,execFileSync} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtemp,stat} from 'node:fs/promises';
+import {join} from 'node:path';
+import {startServer} from '../backend/server.mjs';
+import {root} from '../backend/core.mjs';
+const directory=await mkdtemp(join(root,'.tools/results/scene-native-'));
+process.env.DECKWISE_NEXT_MODEL_MODE='faux';
+const app=await startServer({port:8795,directory});let child;
+const post=async(path,input)=>{const response=await fetch(app.url+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});const result=await response.json();assert.equal(response.status,200,JSON.stringify(result));return result;};
+try{
+ const {project}=await post('/api/project/create',{name:'互动预览测试'});
+ const {session}=await post('/api/session/create',{title:'预览原生验收',projectPath:project.path,taskType:'scene',educationContext:{bodyPageLimit:8}});
+ const plan={sha256:'preview-fixture',approvedSha256:'preview-fixture',title:'预览',pages:[{pageId:'quiz',title:'课堂测验',visibleText:[],quiz:{type:'quiz',interactionMode:'classroom_instant_feedback',questions:[{id:'q',type:'single',question:'一加一等于几？',options:[{value:'A',label:'二'},{value:'B',label:'三'}],answer:['A']}]}},{pageId:'checkpoint',title:'互动讨论',visibleText:[],teaching:{question:{text:'为什么要合作？'}}}]};
+ let progress=0;const original=app.agents.workflow.bind(app.agents);app.agents.workflow=async id=>id===session.id?{task:{taskType:'scene'},plan,compilation:{planSha256:plan.sha256,message:`进度 ${progress}`}}:original(id);
+ const answerPath=join(root,'.tools/results/scene-native-quiz-answer.png');const before=(await stat(answerPath).catch(()=>null))?.mtimeMs??0;
+ const progressTimer=setInterval(()=>{void stat(answerPath).then(value=>{if(value.mtimeMs>before)progress=1;}).catch(()=>{});},100);
+ const requests=[];app.server.on('request',req=>{if(req.url?.startsWith('/scene-preview')||req.headers.referer?.includes('/scene-preview'))requests.push(req.url);});
+ child=spawn('xvfb-run',['-a','-s','-screen 0 1440x1000x24','python3','scripts/scene-native-input.py'],{cwd:root,stdio:'inherit',env:{...process.env,GDK_BACKEND:'x11'}});
+ const [code]=await once(child,'exit');clearInterval(progressTimer);assert.equal(code,0,'NSH preview test failed');assert.equal(progress,1,'workflow update was not triggered');
+ assert.equal(requests.filter(url=>url.includes('page=quiz')).length,1,'Quiz WebView was not stable');
+ assert.equal(requests.filter(url=>url.includes('page=checkpoint')).length,1,'checkpoint WebView was not stable');
+ assert.ok(requests.includes('/scene-preview/preview.js'),'preview script was not loaded');
+ assert.ok(requests.some(url=>url.startsWith('/api/workflow?')),'preview script did not request workflow');
+ for(const image of ['scene-native-quiz.png','scene-native-checkpoint.png'])execFileSync('python3',['-c','from PIL import Image\nimport sys\nim=Image.open(sys.argv[1]).convert("RGB").crop((450,340,1160,650))\nassert sum(1 for r,g,b in im.getdata() if max(r,g,b)<180)>200, "preview is blank"',join(root,'.tools/results',image)]);
+ execFileSync('python3',['-c','from PIL import Image,ImageChops\nimport sys\na,b=[Image.open(p).convert("RGB").crop((485,500,590,640)) for p in sys.argv[1:]]\nassert ImageChops.difference(a,b).getbbox(), "answer selection did not change the quiz"',join(root,'.tools/results/scene-native-quiz.png'),join(root,'.tools/results/scene-native-quiz-answer.png')]);
+ execFileSync('python3',['-c','from PIL import Image\nimport sys\nim=Image.open(sys.argv[1]).convert("RGB").crop((485,500,590,640))\nassert sum(1 for r,g,b in im.getdata() if g>130 and g>r*1.4 and g>b*1.15)>100, "answer was lost after workflow update"',join(root,'.tools/results/scene-native-quiz-after-update.png')]);
+ console.log('PASS: sandboxed native WebView requested both previews and the original player bundle');
+}finally{if(child?.exitCode===null)child.kill('SIGTERM');await app.close();}

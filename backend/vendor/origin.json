@@ -1,0 +1,28 @@
+{
+  "source": "/home/jhz/code/train/deckwise-desktop-worktrees/courseware-par-A",
+  "copies": {
+    "apps/desktop/electron/main": {
+      "destination": "backend/vendor/main",
+      "bytes": 2757779
+    },
+    "target/debug/pi-desktop-host-core": {
+      "destination": ".tools/business/pi-desktop-host-core",
+      "bytes": 214046864
+    },
+    "apps/desktop/resources/pptx-worker": {
+      "destination": ".tools/business/pptx-worker",
+      "bytes": 3548230
+    },
+    "apps/desktop/resources/plugins": {
+      "destination": ".tools/business/plugins",
+      "bytes": 1476401
+    }
+  },
+  "adaptations": {
+    "main/auth-session.ts": "Data and managed runtime are confined to the independent dataDir; dispose clears timers without revoking login.",
+    "main/courseware-classroom-native.ts": "Explicit initialize creates a canonical classroom from actual PPTX slides without inferring Quiz answers.",
+    "main/courseware-classroom-save.ts": "Semantic as well as canvas changes trigger actual PPTX compilation and paired save.",
+    "agent-runtime/courseware-workflow-tools.ts": "Exports original tool definitions for the Pi Durable registration adapter."
+  },
+  "runtimeManifest": "backend/runtime-snapshot.json"
+}

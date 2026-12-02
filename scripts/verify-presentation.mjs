@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,writeFile,readFile,rm,copyFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {chromium} from 'playwright-core';
+import {startServer} from '../backend/server.mjs';
+import {root} from '../backend/core.mjs';
+process.env.DECKWISE_NEXT_MODEL_MODE='faux';
+const directory=await mkdtemp(join(root,'.tools/results/presentation-browser-')),path='.deckwise-ppt/projects/lesson',project=join(directory,path);
+for(const part of ['svg_output','images','notes','validation','exports'])await mkdir(join(project,part),{recursive:true});
+const slide=title=>`<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540"><rect width="960" height="540" fill="#fff"/><text id="lesson-heading" x="80" y="140" font-size="40">${title}</text></svg>`;
+await writeFile(join(project,'svg_output/slide_01.svg'),slide('认识分数'));await writeFile(join(project,'svg_output/slide_02.svg'),slide('课堂练习'));
+let app,browser,session;
+try{
+ app=await startServer({port:0,directory:join(directory,'data')});
+ session=(await app.core.call('session.create',{projectPath:directory,mode:'agent'})).session;
+ await app.core.call('courseware.task.set',{sessionId:session.id,taskType:'plain',educationContext:{}});
+ const state=await app.agents.get(session.id);const {BACKGROUND_CONTEXT}=await import('@earendil-works/chord/context');
+ await state.conversation.submit({type:'write',requestId:'project-path',entry:{kind:'deckwise.import',model:[{role:'user',content:'请继续 '+path,timestamp:Date.now()}]}},BACKGROUND_CONTEXT);
+ const post=async args=>{const response=await fetch(app.url+'/api/presentation',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId:session.id,path,...args})});const value=await response.json();assert.equal(response.status,200,JSON.stringify(value));return value;};
+ const preview=await post({action:'open'});
+ browser=await chromium.launch({executablePath:process.env.CHROME_BIN??'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ const page=await browser.newPage({viewport:{width:1250,height:850}}),errors=[];page.on('pageerror',error=>errors.push(error.message));page.on('dialog',dialog=>dialog.accept());
+ await page.goto(preview.url);await page.locator('.svg-editor-canvas #lesson-heading').waitFor({timeout:15000}).catch(async error=>{console.error('Browser errors:',errors,'Page:',await page.locator('body').innerText());throw error;});assert.equal(await page.locator('.svg-editor-canvas #lesson-heading').textContent(),'认识分数');
+ await page.locator('.svg-editor-canvas #lesson-heading').click();await page.locator('.svg-editor-properties textarea').waitFor({timeout:5000}).catch(async error=>{console.error('Selection:',await page.locator('body').innerText());throw error;});await page.locator('.svg-editor-properties textarea').fill('理解分数');await page.locator('.svg-editor-properties textarea').blur();
+ await page.waitForFunction(()=>document.querySelector('.svg-editor-canvas #lesson-heading')?.textContent==='理解分数');
+ assert.equal((await post({action:'status'})).dirty,true);
+ await page.getByLabel('AI 标注',{exact:true}).fill('突出分子与分母');await page.getByRole('button',{name:'添加标注',exact:true}).click();
+ await page.getByRole('button',{name:'保存修改',exact:true}).click();await page.getByRole('button',{name:'已保存',exact:true}).waitFor();
+ assert.match(await readFile(join(project,'svg_output/slide_01.svg'),'utf8'),/理解分数/);assert.match(await readFile(join(project,'svg_output/slide_01.svg'),'utf8'),/突出分子与分母/);assert.equal((await post({action:'status'})).dirty,false);
+ await page.getByRole('button',{name:'下一页',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.svg-editor-canvas #lesson-heading')?.textContent==='课堂练习');
+ await page.screenshot({path:join(root,'.tools/results/presentation-editor-light.png')});
+ await page.goto(preview.url.replace('theme=light','theme=dark'));await page.locator('.svg-editor-canvas #lesson-heading').waitFor();await page.screenshot({path:join(root,'.tools/results/presentation-editor-dark.png')});
+ const linked=await post({action:'open',slide:'slide_02.svg'});
+ await page.goto(linked.url);await page.waitForFunction(()=>document.querySelector('.svg-editor-canvas #lesson-heading')?.textContent==='课堂练习');
+ const badSlide=await fetch(app.url+'/api/presentation',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'open',sessionId:session.id,path,slide:'../slide_02.svg'})});
+ assert.equal(badSlide.status,400);
+ assert.deepEqual(errors,[]);
+ for(const [file,content] of [['notes/total.md','逐页讲解'],['design_spec.md','设计规范'],['spec_lock.md','锁定规范'],['validation/svg_quality_report.json',JSON.stringify({stage:'final',summary:{errors:0}})]])await writeFile(join(project,file),content);
+ await copyFile(join(root,'fixtures/demo.pptx'),join(project,'exports/lesson.pptx'));
+ const inspected=await post({action:'inspect'});assert.equal(inspected.project.qualityIssue,null);assert.equal(inspected.project.needsPptxRegeneration,false);
+ const editorResponse=await fetch(app.url+'/api/editor/open',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId:session.id})});const editor=await editorResponse.json();assert.equal(editorResponse.status,200,JSON.stringify(editor));assert.equal(editor.source,join(project,'exports/lesson.pptx'));
+ console.log('PASS: original SVG editor renders, selects text, stages edits/annotations, saves, navigates pages and renders both themes through the real Host and Python service; plain tasks recover exported PPTX and open Office.');
+ await post({action:'request',route:'/api/shutdown',method:'POST',body:{}});
+}finally{
+ await browser?.close();if(app&&session){await fetch(app.url+'/api/presentation',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId:session.id,path,action:'request',route:'/api/shutdown',method:'POST',body:{}})}).catch(()=>{});}await app?.close();await rm(directory,{recursive:true,force:true});
+}
