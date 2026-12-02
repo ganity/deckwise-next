@@ -342,7 +342,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     await pptPreview.open(session.projectPath,path);return {projectPath:path,ready:true,visualReview:'passed',reviewedPages:plan.pages.filter(p=>!p.quiz&&!p.teaching.question).map(p=>p.pageNumber)};
   };
   const presentationChecks=new WeakMap();
-  async function chatState(id) {
+  async function chatState(id, entriesVersion) {
     const chat=await agents.state(id);
     const latest=chat.entries.at(-1)?.id;
     const editor=officeSession===id?office.status():{ready:false,connected:false};
@@ -379,7 +379,13 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     }
     const hidden=backgroundCourseware.worker;
     const confirmedSaveId=editor.confirmedSaveId ?? (hidden?.sessionId===id ? hidden.editor.status().confirmedSaveId : undefined);
-    return {...chat,taskType:task?.taskType,workflowReview,editor,confirmedSaveId,stages:core.progress.activeStages(id)};
+    const snapshot={...chat,taskType:task?.taskType,workflowReview,editor,confirmedSaveId,stages:core.progress.activeStages(id)};
+    const liveEntry=latest==='live-answer'?chat.entries.at(-1):undefined;
+    const settled=liveEntry?chat.entries.slice(0,-1):chat.entries;
+    const version=createHash('sha256').update(JSON.stringify([chat.revisions.active,chat.before,settled,chat.usage.previousEntries])).digest('hex');
+    if(entriesVersion!==version)return {...snapshot,entriesVersion:version};
+    const {previousEntries,...usage}=snapshot.usage;
+    return {...snapshot,entries:undefined,usage,entriesVersion:version,liveEntry};
   }
   await agents.restoreSidebarOutcomes((await core.call('session.list')).sessions??[]);
   const scheduled=new ScheduledRunner(core,agents,directory);await scheduled.start();
@@ -556,7 +562,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         const bytes = await QRCode.toBuffer(state.qrCodeText,{width:256,margin:2}); response.writeHead(200,{'content-type':'image/png','cache-control':'no-store'}); response.end(bytes); return;
       }
       if (request.method === 'GET' && url.pathname === '/api/chat/sidebar-status') return send(response,200,await agents.sidebarStatus());
-      if (request.method === 'GET' && url.pathname === '/api/chat/state') return send(response,200,await chatState(url.searchParams.get('id')));
+      if (request.method === 'GET' && url.pathname === '/api/chat/state') return send(response,200,await chatState(url.searchParams.get('id'),url.searchParams.get('entriesVersion')));
       if (request.method === 'GET' && url.pathname === '/api/chat/history') return send(response,200,await agents.history(url.searchParams.get('id'),{...(url.searchParams.has('before')?{before:Number(url.searchParams.get('before'))}:{}),...(url.searchParams.has('query')?{query:url.searchParams.get('query')}:{}) ,...(url.searchParams.has('searchBefore')?{searchBefore:url.searchParams.get('searchBefore')}:{})}));
       if(request.method==='GET'&&url.pathname==='/presentation.html'){
         await sessionOf(url.searchParams.get('session'));

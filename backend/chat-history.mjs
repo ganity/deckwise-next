@@ -71,5 +71,6 @@ export async function history(state,{before,query,searchBefore,overrides}={}){
  }
  const page=await state.conversation.entries(options,50,undefined,context);
  const raw=page.items.slice().reverse();
- return {...projectChat({entries:raw,docs:{},overrides,attachmentRefs:state.attachmentRefs,compactionGenerations:await compactions(state)}),before:page.next?raw[0]?.id:null};
+ const compactionGenerations=raw.some(entry=>entry.kind==='pi.compaction')?await compactions(state):undefined;
+ return {...projectChat({entries:raw,docs:{},overrides,attachmentRefs:state.attachmentRefs,compactionGenerations}),before:page.next?raw[0]?.id:null};
 }

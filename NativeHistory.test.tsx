@@ -7,6 +7,50 @@ function fixture(){
  const network:any={[base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{path:session.projectPath,name:'历史项目'}],sessions:[session],providers:[],groups:[],auth:{status:'signedOut'}}},['POST '+base+'/api/rpc']:{body:{}},[base+'/api/chat/state?id=history']:()=>({body:state}),[base+'/api/chat/history?id=history&query='+encodeURIComponent('早期定位目标')]:{body:{hits:[{id:'1:0',text:'早期定位目标'}]}},[base+'/api/chat/history?id=history&before=51']:{body:{entries:[{id:'1:0',role:'user',text:'早期定位目标'}],before:null}}};
  return {network,state};
 }
+test('loading the final history page keeps the same reading position',async()=>{
+ const {state,network}=fixture();
+ state.entries=state.entries.map((entry:any)=>({...entry,role:'user'}));
+ const older=Array.from({length:50},(_,i)=>({id:`${i+1}:0`,role:i%2?'assistant':'user',text:'早期消息 '+(i+1)+(i%4===2?'\n\n'+('历史正文段落\n\n'.repeat(24)):'')}));
+ network[base+'/api/chat/history?id=history&before=51']={body:{entries:older,before:null}};
+ const app=await open('./App.tsx',{width:1200,height:800,network});
+ await app.waitFor('label:历史与修订');await app.press('label:历史与修订');
+ const anchor='text:最近消息 55';
+ await app.waitFor(anchor);await app.scroll('id:transcript-list',160);
+ const before=app.layout(anchor)!;
+ await app.press('label:加载更早消息');await app.waitFor('label:加载更早消息',{state:'gone'});
+ await app.waitFor(anchor);
+ expect(Math.abs(app.layout(anchor)!.y-before.y)<8).toBe(true);
+});
+test('loading history keeps the streaming reply visible before the next state poll',async()=>{
+ const {state,network}=fixture();state.busy=true;
+ state.entries=[{id:'51:0',role:'user',text:'当前消息'},{id:'live-answer',role:'assistant',text:'正在生成的回复'}];
+ let pausePolls=false;
+ network[base+'/api/chat/state?id=history']=()=>({body:state,delay:pausePolls?4000:0});
+ const app=await open('./App.tsx',{width:1200,height:800,network});
+ await app.waitFor('label:历史与修订');await app.press('label:历史与修订');
+ await app.waitFor('text:正在生成的回复');pausePolls=true;
+ await app.press('label:加载更早消息');await app.waitFor('text:早期定位目标');
+ expect(app.shows('text:正在生成的回复')).toBe(true);
+});
+test('incremental polls update the live reply and keep loaded history when it settles',async()=>{
+ const {state,network}=fixture();
+ const message={id:'51:0',role:'user',text:'当前消息'};
+ const liveEntry={id:'live-answer',role:'assistant',text:'正在生成的回复',generationId:7};
+ const final={...liveEntry,id:'52:0',text:'最终回复'};
+ state.entries=[message,liveEntry];state.busy=true;state.entriesVersion='a';
+ let finish=false;
+ network[base+'/api/chat/state?id=history&entriesVersion=a']=()=>({body:finish?
+  {...state,busy:false,entriesVersion:'b',entries:[message,final]}:
+  {...state,entries:undefined,liveEntry:{...liveEntry,text:'更新后的回复'}}});
+ network[base+'/api/chat/state?id=history&entriesVersion=b']={body:{...state,busy:false,entriesVersion:'b',entries:undefined}};
+ const app=await open('./App.tsx',{width:1200,height:800,network});
+ await app.waitFor('label:历史与修订');await app.press('label:历史与修订');
+ await app.waitFor('text:更新后的回复');
+ await app.press('label:加载更早消息');await app.waitFor('text:早期定位目标');
+ finish=true;await app.waitFor('text:最终回复');
+ expect(app.shows('text:更新后的回复')).toBe(false);
+ expect(app.shows('text:早期定位目标')).toBe(true);
+});
 test('a small upward scroll pauses live follow until jumping back to latest',async()=>{
  const {state,network}=fixture();
  state.before=null;

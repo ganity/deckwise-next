@@ -918,9 +918,12 @@ export class Agents {
   }
   async sidebarStatus() {
     const results=await Promise.all([...this.sessions].map(async([id,state])=>{
-      const watch=await state.conversation.watch(context);
-      try{state.busy=Boolean(watch.value.docs['pi.live']?.run);const latest=state.storage?await latestSessionOutcome(state.storage,state.conversation.id,context):null;return [id,{running:state.busy,permission:this.permissions.list(id).length>0,...(latest?{latest:{...latest,conversationId:state.conversation.id}}: {})}];}
-      finally{await watch.stop();}
+      const conversationId=state.conversation.id;
+      const live=await state.harness.snapshot(LiveDoc,conversationId,context);
+      const running=Boolean(live?.run);
+      if(state.conversation.id===conversationId)state.busy=running;
+      const latest=state.storage?await latestSessionOutcome(state.storage,conversationId,context):null;
+      return [id,{running,permission:this.permissions.list(id).length>0,...(latest?{latest:{...latest,conversationId}}: {})}];
     }));
     return {...Object.fromEntries([...this.restoredOutcomes].filter(([id])=>!this.sessions.has(id)).map(([id,latest])=>[id,{running:false,permission:false,latest}])),...Object.fromEntries(results)};
   }

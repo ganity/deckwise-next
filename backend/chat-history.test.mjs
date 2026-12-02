@@ -4,8 +4,53 @@ import {mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {BACKGROUND_CONTEXT as context} from '@earendil-works/chord/context';
+import {LiveDoc} from '@earendil-works/pi-durable';
 import {startServer} from './server.mjs';import {root} from './core.mjs';
 import {history,deliveredReviewEvidence} from './chat-history.mjs';
+
+test('history pages without compactions do not scan other pages for numbering',async()=>{
+ const state={conversation:{entries:async(options)=>{
+  assert.deepEqual(options,{maxEntryId:50});
+  return {items:[{id:1,model:[{role:'assistant',content:'旧答复'}]}]};
+ }}};
+ const result=await history(state,{before:51});
+ assert.equal(result.entries[0].text,'旧答复');assert.equal(result.before,null);
+});
+
+test('state polls return live changes without resending identical settled entries',async t=>{
+ process.env.DECKWISE_NEXT_MODEL_MODE='faux';t.after(()=>delete process.env.DECKWISE_NEXT_MODEL_MODE);
+ const directory=await mkdtemp(join(root,'.tools/results/history-state-poll-'));
+ const app=await startServer({port:0,directory});t.after(()=>app.close());
+ const post=async(path,input)=>{
+  const result=await fetch(app.url+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});
+  assert.equal(result.status,200);return result.json();
+ };
+ const {project}=await post('/api/project/create',{name:'状态轮询'});
+ const {session}=await post('/api/session/create',{projectPath:project.path,conversationOnly:true});
+ const state=await app.agents.get(session.id);
+ const write=async text=>{const submission=await state.conversation.submit({type:'write',entry:{kind:'deckwise.user',data:{text},model:[{role:'user',content:text}]}},context);await submission.wait(context);};
+ const poll=async(version='')=>{
+  const response=await fetch(app.url+'/api/chat/state?id='+session.id+(version?'&entriesVersion='+version:''));
+  assert.equal(response.status,200);return response.json();
+ };
+ await write('原始要求');
+ const first=await poll();assert.equal(first.entries[0].text,'原始要求');assert.match(first.entriesVersion,/^[a-f0-9]{64}$/);
+ const update=async text=>state.conversation.commit(async tx=>{
+  const live=await tx.doc(LiveDoc,state.conversation.id);
+  if(text)live.generation={message:{role:'assistant',content:[{type:'text',text}]}};
+  else delete live.generation;
+ },context);
+ await update('实时回复');
+ const streaming=await poll(first.entriesVersion);
+ assert.equal(streaming.entriesVersion,first.entriesVersion);assert.equal(streaming.entries,undefined);
+ assert.equal(streaming.liveEntry.text,'实时回复');assert.equal(streaming.liveEntry.id,'live-answer');
+ assert.equal((await poll()).entries.at(-1).text,'实时回复');
+ await update();
+ const finished=await poll(first.entriesVersion);assert.equal(finished.entries,undefined);assert.equal(finished.liveEntry,undefined);
+ await write('新要求');
+ const changed=await poll(first.entriesVersion);assert.notEqual(changed.entriesVersion,first.entriesVersion);
+ assert.deepEqual(changed.entries.map(entry=>entry.text),['原始要求','新要求']);
+});
 
 test('search bounds matches within one multi-message entry and preserves order',async()=>{
  const state={conversation:{entries:async()=>({items:[{id:1,model:Array.from({length:205},(_,index)=>({role:'assistant',content:`匹配 ${index}`}))}]})}};
