@@ -1,3 +1,4 @@
+import {authenticated} from '../fixtures/desktop-auth.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -8,6 +9,7 @@ import {root} from '../backend/core.mjs';
 
 const directory=await mkdtemp(join(root,'.tools/results/native-import-'));
 const app=await startServer({port:8795,directory,pickFiles:async()=>[join(root,'fixtures/real-courseware/source.pptx')]});
+app.agents.auth.setState(authenticated);
 let child;
 try {
  const response=await fetch(app.url+'/api/project/create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'导入验证'})});

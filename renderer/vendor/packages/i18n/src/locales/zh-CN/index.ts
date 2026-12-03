@@ -53,6 +53,17 @@ export const zhCN = {
     "audioRequired": "请先生成完整讲解音频，再同步平台。",
     "unsupported": "课件中有无法完整转换的教学步骤，请先在预览中检查并修复。"
 },
+  coursewareScript: {
+    startPrompt: "请根据已上传的逐页讲解词生成完整课件。保留原文和顺序，每页讲解词对应一页正文，按教学需要另加交互页。画面确认后完成配音、聚光等教学效果。",
+    mode: "按讲解词生成",
+    hint: "上传逐页讲解词，生成对应页面、配音和教学效果。",
+    upload: "上传讲解词（TXT / Markdown）",
+    format: "使用 UTF-8 文本，以 P1、P2… 或第 1 页、第 2 页… 分页，支持 1～30 页正文。交互页另外添加。",
+    count: "{{name}} · {{count}} 页正文，交互页另计。",
+    page: "讲解词第 {{number}} 页",
+    required: "请先上传逐页讲解词。",
+    invalid: "请使用 2 MiB 以内的 UTF-8 TXT 或 Markdown 文件，从 P1 开始连续分页，支持 1～30 页正文，每页都需要讲解内容。",
+  },
   coursewareStory: {
     creationMode: "创作方式",
     direct: "直接生成课件",
@@ -281,6 +292,8 @@ export const zhCN = {
     qrAlt: "DeckWise 微信登录二维码",
     scanPrompt: "请使用手机微信扫一扫",
     waiting: "等待手机确认…",
+    qrCountdown: "剩余 {{time}}",
+    qrExpired: "二维码已过期，请刷新",
     refreshQr: "刷新二维码",
   },
   common: {

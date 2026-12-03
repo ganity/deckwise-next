@@ -1,9 +1,10 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795';
 function fixture(){
  const project={name:'教学项目',path:'/isolated/project'},session={id:'lesson',title:'教学任务',projectPath:project.path,mode:'agent'};
  const provider={id:'local',name:'本地模型服务',type:'openai_compatible',protocol:'openai_compatible',authKind:'api_key_and_base_url',enabled:true,hasSecret:true,baseUrl:'https://example.com/v1',apiStyle:'responses',defaultModelId:'first',models:[{id:'first',alias:'主模型',contextWindow:128000,maxTokens:8192,thinkingLevels:['off','high'],defaultThinkingLevel:'high',supportsImages:false},{id:'second',contextWindow:200000,maxTokens:16000,thinkingLevels:['medium'],defaultThinkingLevel:'medium'}]};
- const boot:any={settings:{theme:'dark',defaultProviderId:'local',defaultModelId:'first'},projects:[project],sessions:[session],groups:[],providers:[provider],auth:{status:'signedOut'}};
+ const boot:any={settings:{theme:'dark',defaultProviderId:'local',defaultModelId:'first'},projects:[project],sessions:[session],groups:[],providers:[provider],auth:authenticated};
  const state:any={session,entries:[],busy:false,model:{mode:'custom',modelId:'first'},editor:{}};
  const calls:any[]=[];
  const network:any={

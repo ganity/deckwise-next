@@ -1,9 +1,10 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795',project={path:'/isolated/project',name:'附件项目'},session={id:'attachments-one',projectPath:project.path,title:'附件会话',mode:'agent'};
 const image={kind:'image',name:'插图.png',ref:'attachments/'+'a'.repeat(64),mimeType:'image/png'},text={kind:'file',name:'教学说明.md',ref:'/scratch/one/教学说明.md'};
 const dataUrl='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAPAAAACMCAIAAADN17N/AAABoklEQVR4nO3csQmAUBAFQauxLKu0KyMzQ4tQ+McyMAVcsOm77bofyNiWXwA/EjQpgiZF0KQImhRBkyJoUgRNiqBJETQpgiZF0KQImhRBkyJoUgRNiqBJETQpgiZF0KQImhRBkyJoUgRNiqBJ+Rr0fpzwL0GTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCkrg4ZRBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KV2CMI2hSBE2KoEkRNCmCJkXQpAiaFEGTsjJoGEXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSrL4ZR9CkCJoUQZMiaFIETYqgSRE0KYImZWXQMIqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KS9QzDvmR4IpdAAAAABJRU5ErkJggg==';
 function fixture(){
- const bootstrap={settings:{theme:'dark'},projects:[project],sessions:[session],providers:[],groups:[],auth:{status:'signedOut'}};
+ const bootstrap={settings:{theme:'dark'},projects:[project],sessions:[session],providers:[],groups:[],auth:authenticated};
  const state:any={session,busy:false,entries:[{id:'u',role:'user',text:'请参考这些资料。',attachments:[image,text]}],model:{mode:'managed',modelId:'test'},editor:{}};
  const network:any={['POST '+base+'/api/composer/classify']:(request:any)=>({body:{items:JSON.parse(request.body).uris.map((uri:string)=>({uri,path:uri.replace('file://',''),isDirectory:false}))}}),[base+'/api/bootstrap']:{body:bootstrap},[base+'/api/fonts']:{body:[]},[base+'/api/chat/state?id='+session.id]:()=>({body:state}),['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/attachments/preview']:(request:any)=>{const input=JSON.parse(request.body);return {body:input.path===image.ref?{kind:'image',dataUrl,size:475}:{kind:'text',content:'八页正文，互动额外增加。',size:42}};}};
  return {bootstrap,state,network};

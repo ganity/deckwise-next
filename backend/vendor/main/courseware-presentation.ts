@@ -32,15 +32,14 @@ export async function adoptPresentation(input: {
     } finally { await file.close(); }
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   if (!isCoursewarePresentationPages(pages)) throw new Error("No saved presentation-plan.json; supply the original teaching pages");
-  if (pages.some(page => page.quiz || page.teaching.pageType === "quiz")) throw new Error("New courseware cannot generate quiz pages");
   await host.call("courseware.presentation.validate", { sessionId, path, sourceSha256: args.sourceSha256, pages: pages.length });
   const presentation = { path, sourceSha256: args.sourceSha256, pages };
   check();
   return publishNativeGeneratedCourse({ host, workspace, sessionId,
     title: basename(path, ".pptx"), pptx: bytes,
     pages: pages.map((page, index) => ({ pageId: `page-${index + 1}`, title: page.teaching.objective,
-      teaching: page.teaching })),
-    requirePlaybackTiming: args.continueTeaching !== false,
+      teaching: page.teaching, ...(page.quiz ? { quiz: page.quiz } : {}) })),
+    requirePlaybackTiming: args.continueTeaching === true,
     presentation,
     assertCurrent: async () => {
       check();

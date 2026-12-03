@@ -483,3 +483,26 @@ fn completion_counts_and_action_identity_match_the_saved_project() {
     assert_eq!(completion["counts"]["audioMissing"], 1);
     assert_eq!(completion["issues"][0]["actionId"], "speech-210");
 }
+
+#[test]
+fn missing_effect_identifies_the_page_requirement_and_observed_cues() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let db = Database::open_in_dir(dir.path()).unwrap();
+    let mut project = fixture(&db, root);
+    project.task_type = "plain".into();
+    let teaching = serde_json::from_value(json!({"pageType":"slide","phase":"explore","objective":"Observe",
+        "durationSeconds":30,"requiredObjects":[],"requiredEffects":["spotlight","animation"]})).unwrap();
+    db.register_presentation_teaching_requirements(root, &project, &[teaching]).unwrap();
+    project.pages[0].actions = vec![json!({"id":"speech","type":"speech","text":"Observe","source":"generated",
+        "audioAssetId":"tts-fixture","visualCues":[{"effect":{"type":"spotlight"}}]})];
+    let report = db.courseware_completion(root, &project).unwrap();
+    let issues = report["issues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["pageNumber"], 1);
+    assert_eq!(issues[0]["requiredEffect"], "animation");
+    assert_eq!(issues[0]["observedEffects"], json!(["spotlight"]));
+    assert!(issues[0]["message"].as_str().unwrap().contains("第 1 页缺少要求的动画"));
+    project.pages[0].actions[0]["visualCues"].as_array_mut().unwrap().push(json!({"effect":{"type":"element_animation"}}));
+    assert_eq!(db.courseware_completion(root, &project).unwrap()["ready"], true);
+}

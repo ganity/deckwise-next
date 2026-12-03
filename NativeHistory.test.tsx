@@ -1,55 +1,70 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795';
 function fixture(){
  const session={id:'history',title:'历史与修订',projectPath:'/isolated/project',mode:'agent'};
  const entries=Array.from({length:50},(_,i)=>({id:`${i+51}:0`,role:i%2?'assistant':'user',text:'最近消息 '+(i+51)}));
  const state:any={session,entries,busy:false,before:51,revisions:{active:1,families:{}},model:{mode:'managed',modelId:'test'},editor:{}};
- const network:any={[base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{path:session.projectPath,name:'历史项目'}],sessions:[session],providers:[],groups:[],auth:{status:'signedOut'}}},['POST '+base+'/api/rpc']:{body:{}},[base+'/api/chat/state?id=history']:()=>({body:state}),[base+'/api/chat/history?id=history&query='+encodeURIComponent('早期定位目标')]:{body:{hits:[{id:'1:0',text:'早期定位目标'}]}},[base+'/api/chat/history?id=history&before=51']:{body:{entries:[{id:'1:0',role:'user',text:'早期定位目标'}],before:null}}};
+ const network:any={[base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{path:session.projectPath,name:'历史项目'}],sessions:[session],providers:[],groups:[],auth:authenticated}},['POST '+base+'/api/rpc']:{body:{}},[base+'/api/chat/state?id=history']:()=>({body:state}),[base+'/api/chat/history?id=history&query='+encodeURIComponent('早期定位目标')]:{body:{hits:[{id:'1:0',text:'早期定位目标'}]}},[base+'/api/chat/history?id=history&before=51']:{body:{entries:[{id:'1:0',role:'user',text:'早期定位目标'}],before:null}}};
  return {network,state};
 }
-test('loading the final history page keeps the same reading position',async()=>{
+test('scrolling to the top loads older messages once and keeps the reading position',async()=>{
  const {state,network}=fixture();
  state.entries=state.entries.map((entry:any)=>({...entry,role:'user'}));
  const older=Array.from({length:50},(_,i)=>({id:`${i+1}:0`,role:i%2?'assistant':'user',text:'早期消息 '+(i+1)+(i%4===2?'\n\n'+('历史正文段落\n\n'.repeat(24)):'')}));
- network[base+'/api/chat/history?id=history&before=51']={body:{entries:older,before:null}};
+ let loads=0;
+ network[base+'/api/chat/history?id=history&before=51']=()=>{loads++;return {delay:800,body:{entries:older,before:null}};};
  const app=await open('./App.tsx',{width:1200,height:800,network});
  await app.waitFor('label:历史与修订');await app.press('label:历史与修订');
- const anchor='text:最近消息 55';
- await app.waitFor(anchor);await app.scroll('id:transcript-list',160);
+ const anchor='text:最近消息 52';
+ await app.waitFor(anchor);await app.scroll('id:transcript-list',200);
+ expect(loads).toBe(0);
+ await app.scroll('id:transcript-list',-200);await app.waitFor('text:加载历史中…');
  const before=app.layout(anchor)!;
- await app.press('label:加载更早消息');await app.waitFor('label:加载更早消息',{state:'gone'});
+ await app.waitFor('text:加载历史中…',{state:'gone'});
  await app.waitFor(anchor);
+ expect(loads).toBe(1);
  expect(Math.abs(app.layout(anchor)!.y-before.y)<8).toBe(true);
+ await app.scroll('id:transcript-list',-200);
+ expect(loads).toBe(1);
 });
 test('loading history keeps the streaming reply visible before the next state poll',async()=>{
  const {state,network}=fixture();state.busy=true;
- state.entries=[{id:'51:0',role:'user',text:'当前消息'},{id:'live-answer',role:'assistant',text:'正在生成的回复'}];
+ state.entries=[...state.entries.slice(0,8).map((entry:any)=>({...entry,role:'user'})),{id:'live-answer',role:'assistant',text:'正在生成的回复'}];
  let pausePolls=false;
  network[base+'/api/chat/state?id=history']=()=>({body:state,delay:pausePolls?4000:0});
  const app=await open('./App.tsx',{width:1200,height:800,network});
  await app.waitFor('label:历史与修订');await app.press('label:历史与修订');
  await app.waitFor('text:正在生成的回复');pausePolls=true;
- await app.press('label:加载更早消息');await app.waitFor('text:早期定位目标');
- expect(app.shows('text:正在生成的回复')).toBe(true);
+ await app.scroll('id:transcript-list',200);await app.scroll('id:transcript-list',-2000);
+ await app.waitUntil(()=>app.requests().some(request=>request.url.endsWith('/api/chat/history?id=history&before=51')));
+ await app.waitFor('text:加载历史中…',{state:'gone'});
+ await app.press('label:回到最新消息');await app.waitFor('text:正在生成的回复');
 });
 test('incremental polls update the live reply and keep loaded history when it settles',async()=>{
  const {state,network}=fixture();
- const message={id:'51:0',role:'user',text:'当前消息'};
  const liveEntry={id:'live-answer',role:'assistant',text:'正在生成的回复',generationId:7};
- const final={...liveEntry,id:'52:0',text:'最终回复'};
- state.entries=[message,liveEntry];state.busy=true;state.entriesVersion='a';
+ const final={...liveEntry,id:'59:0',text:'最终回复'};
+ const recent=state.entries.slice(0,8).map((entry:any)=>({...entry,role:'user'}));
+ state.entries=[...recent,liveEntry];state.busy=true;state.entriesVersion='a';
  let finish=false;
  network[base+'/api/chat/state?id=history&entriesVersion=a']=()=>({body:finish?
-  {...state,busy:false,entriesVersion:'b',entries:[message,final]}:
+  {...state,busy:false,entriesVersion:'b',entries:[...recent,final]}:
   {...state,entries:undefined,liveEntry:{...liveEntry,text:'更新后的回复'}}});
  network[base+'/api/chat/state?id=history&entriesVersion=b']={body:{...state,busy:false,entriesVersion:'b',entries:undefined}};
  const app=await open('./App.tsx',{width:1200,height:800,network});
  await app.waitFor('label:历史与修订');await app.press('label:历史与修订');
  await app.waitFor('text:更新后的回复');
- await app.press('label:加载更早消息');await app.waitFor('text:早期定位目标');
- finish=true;await app.waitFor('text:最终回复');
+ await app.scroll('id:transcript-list',200);await app.scroll('id:transcript-list',-2000);
+ await app.waitUntil(()=>app.requests().some(request=>request.url.endsWith('/api/chat/history?id=history&before=51')));
+ await app.waitFor('text:加载历史中…',{state:'gone'});
+ if(!app.shows('text:早期定位目标'))await app.scroll('id:transcript-list',-2000);
+ await app.waitFor('text:早期定位目标');
+ finish=true;await app.waitUntil(()=>app.requests().some(request=>request.url.endsWith('entriesVersion=b')));
+ await app.press('label:回到最新消息');await app.waitFor('text:最终回复');
  expect(app.shows('text:更新后的回复')).toBe(false);
- expect(app.shows('text:早期定位目标')).toBe(true);
+ if(!app.shows('text:早期定位目标'))await app.scroll('id:transcript-list',-2000);
+ await app.waitFor('text:早期定位目标');
 });
 test('a small upward scroll pauses live follow until jumping back to latest',async()=>{
  const {state,network}=fixture();
@@ -85,9 +100,9 @@ test('a small upward scroll pauses live follow until jumping back to latest',asy
 });
 test('search loads older durable history and scrolls to the actual message without hiding the rest',async()=>{
  const {network}=fixture();const app=await open('./App.tsx',{width:1200,height:800,network});
- await app.waitFor('label:历史与修订');await app.press('label:历史与修订');await app.waitFor('label:加载更早消息');expect(app.shows('label:查找当前对话')).toBe(false);
+ await app.waitFor('label:历史与修订');await app.press('label:历史与修订');await app.waitFor('id:transcript-list');expect(app.shows('label:查找当前对话')).toBe(false);
  await app.keyboard.press('mod+f');await app.type('label:查找当前对话','早期定位目标');await app.press('label:查找历史');await app.waitFor('text:早期定位目标');
- expect(app.shows('label:加载更早消息')).toBe(false);expect(app.shows('text:1 / 1')).toBe(true);await app.waitFor('label:回到最新消息');
+ expect(app.shows('text:1 / 1')).toBe(true);await app.waitFor('label:回到最新消息');
  await app.press('label:关闭当前对话搜索');expect(app.shows('label:查找当前对话')).toBe(false);await app.press('label:回到最新消息');await app.waitFor('text:最近消息 100');await app.screenshot('.tools/results/native-history.png');
 });
 test('a delayed search response cannot replace a newer query',async()=>{
@@ -126,9 +141,13 @@ test('a delayed search response is discarded after switching message versions',a
  expect(app.shows('text:1 / 1')).toBe(false);expect(app.shows('text:消息未找到，可能属于另一修订版本')).toBe(false);
 });
 test('a delayed history page from another version is not merged after a remote switch',async()=>{
- const {state,network}=fixture();state.entries=[{id:'51:0',role:'user',text:'旧版本当前消息'}];state.before=51;state.revisions={active:1,families:{}};
+ const {state,network}=fixture();state.before=51;state.revisions={active:1,families:{}};
  network[base+'/api/chat/history?id=history&before=51']={delay:2500,body:{entries:[{id:'1:0',role:'user',text:'旧版本更早消息'}],before:null}};
- const app=await open('./App.tsx',{width:1200,height:800,network});await app.waitFor('label:历史与修订');await app.press('label:历史与修订');await app.waitFor('label:加载更早消息');await app.press('label:加载更早消息');state.entries=[{id:'52:0',role:'user',text:'新版本当前消息'}];state.before=null;state.revisions.active=2;await app.waitFor('text:新版本当前消息');const start=Date.now();await app.waitUntil(()=>Date.now()-start>2800);expect(app.shows('text:旧版本更早消息')).toBe(false);
+ const app=await open('./App.tsx',{width:1200,height:800,network});await app.waitFor('label:历史与修订');await app.press('label:历史与修订');await app.waitFor('id:transcript-list');
+ await app.scroll('id:transcript-list',200);await app.scroll('id:transcript-list',-200);await app.waitFor('text:加载历史中…');
+ state.entries=[{id:'52:0',role:'user',text:'新版本当前消息'}];state.before=null;state.revisions.active=2;
+ await app.waitFor('text:新版本当前消息');await app.waitFor('text:加载历史中…',{state:'gone'});
+ expect(app.shows('text:旧版本更早消息')).toBe(false);
 });
 test('editing a sent user message calls durable revision and original version can be selected',async()=>{
  const {state,network}=fixture();state.entries=[{id:'1:0',role:'user',text:'原始教学要求'},{id:'2:0',role:'assistant',text:'原始回答'}];state.before=null;let edited:any;
@@ -198,7 +217,7 @@ test('restores a paginated reading position after switching conversations',async
  network[base+'/api/chat/history?id=history&before=51']=()=>{loads++;return {delay,body:{before:null,entries:older}};};
  network[base+'/api/chat/history?id=history&query='+encodeURIComponent('早期定位目标')]={body:{hits:[{id:'20:0',text:'早期消息 20'}]}};
  const app=await open('./App.tsx',{width:1200,height:800,network});
- await app.waitFor('label:历史与修订');await app.press('label:历史与修订');await app.waitFor('label:加载更早消息');
+ await app.waitFor('label:历史与修订');await app.press('label:历史与修订');await app.waitFor('id:transcript-list');
  await app.keyboard.press('mod+f');await app.type('label:查找当前对话','早期定位目标');await app.press('label:查找历史');
  await app.waitFor('text:早期消息 20');await app.press('label:关闭当前对话搜索');
  await app.waitFor('label:回到最新消息');
@@ -211,7 +230,7 @@ test('restores a paginated reading position after switching conversations',async
  await app.waitUntil(()=>loads===3);
  await app.scroll('id:transcript-list',330);await app.wait(2200);
  expect(app.shows('text:早期消息 20')).toBe(false);
- expect(app.shows('label:加载更早消息')).toBe(true);
+ expect(loads).toBe(3);
  await app.press('label:回到最新消息');await app.waitFor('text:最近消息 100');
  await app.press('label:另一段历史');await app.waitFor('text:另一段历史内容');
  await app.press('label:历史与修订');await app.waitFor('text:最近消息 100');

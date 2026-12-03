@@ -283,6 +283,23 @@ pub(super) async fn handle(
             return Err(invalid(format!("Plan bodyPageLimit must match the saved body-page requirement {limit}; Quiz and checkpoint pages are additional, not deducted")));
         }
     }
+    if task["scriptPages"].as_array().is_some_and(|pages| {
+        plan.pages
+            .iter()
+            .filter(|page| {
+                page.quiz.is_none()
+                    && !page
+                        .teaching
+                        .as_ref()
+                        .is_some_and(|teaching| teaching.question.is_some())
+            })
+            .count()
+            != pages.len()
+    }) {
+        return Err(invalid(
+            "Body pages must match the supplied narration script; assessments are additional",
+        ));
+    }
     let tx = state
         .db
         .conn()

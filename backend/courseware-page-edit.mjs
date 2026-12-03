@@ -79,16 +79,26 @@ export function editTeachingPage(page, objects, edit) {
   return actions;
 }
 
+const objectBindings = objects => objects.map(o => [o.objectId, o.importElementId]);
+
+function tokenForPage(project, page, objects) {
+  return progressHash([project.projectId, page.pageId, project.source.sha256, page.actions, objectBindings(objects)]);
+}
+
 export async function applyTeachingEdit(args, current, write, journal) {
   const {project,page,objects} = current;
   const binding = {projectId:project.projectId,pageId:page.pageId,sourceSha256:project.source.sha256,teachingRevision:project.teachingRevision};
-  const pageToken = progressHash([project.projectId, page.pageId, binding.sourceSha256, page.actions, objects.map(o => [o.objectId, o.importElementId])]);
+  const pageToken = tokenForPage(project,page,objects);
   if (!args.kind) {
     current.progress?.saveReviewed(current.sessionId,project.projectId,pageToken,'edit-page',page.pageId,binding.sourceSha256);
     const facts = {projectId:project.projectId,pageId:page.pageId,text:current.text,notes:current.notes,width:current.width,height:current.height,actions:page.actions,objects};
     return {...facts,...binding,pageToken,pageCount:project.pages?.length,pageNumber:args.pageNumber,draftContextHash:progressHash(facts)};
   }
   const receipt = {saved:true,projectId:project.projectId,operationId:args.operationId,pageId:binding.pageId,pageNumber:args.pageNumber};
+  const cueEdit = args.kind === 'cue' || args.kind === 'addCue';
+  const cueContinuation = token => !cueEdit ? {} : token
+    ? {pageToken:token,next:'For another effect on this page, use this returned pageToken and a new operationId. Wait for each save before submitting the next edit.'}
+    : {next:'Read this page again before making another effect edit.'};
   if (args.kind === 'sentence') receipt.actionIds = [args.actionId];
   if (args.kind === 'draft' && Array.isArray(args.segments)) {
     const next = project.pages?.[args.pageNumber];
@@ -101,7 +111,7 @@ export async function applyTeachingEdit(args, current, write, journal) {
   const prior = journal?.read(key);
   if (prior?.result) return prior.result;
   if (prior?.actionsHash === progressHash(page.actions)) {
-    const result={...receipt,...binding};
+    const result={...receipt,...binding,...cueContinuation(pageToken)};
     journal.finish(key,result);
     return result;
   }
@@ -114,11 +124,19 @@ export async function applyTeachingEdit(args, current, write, journal) {
     : tokenSource !== undefined && (!args.attention || tokenSource === binding.sourceSha256));
   const currentVersion = args.pageToken !== undefined ? args.pageToken === pageToken :
     args.sourceSha256 === binding.sourceSha256 && args.teachingRevision === binding.teachingRevision;
-  if (!currentVersion && !sentenceBound) throw Error('课件或讲稿版本已改变，请读取目标页');
+  if (!currentVersion && !sentenceBound) {
+    throw Error('课件或讲稿版本已改变，请读取目标页。确认对象和语音时长后再提交一次，若再次冲突则报告受影响的页和效果。');
+  }
   const actions = editTeachingPage(page,objects,args);
   journal?.prepare(key,progressHash(actions),args.kind === 'sentence' ? prior?.actionsHash : undefined);
-  const saved = isDeepStrictEqual(actions,page.actions) ? project : await write(actions);
-  const result = {...receipt,sourceSha256:saved.source.sha256,teachingRevision:saved.teachingRevision};
+  const changed = !isDeepStrictEqual(actions,page.actions);
+  const saved = changed ? await write(actions) : {project,objects};
+  const savedProject = saved.project;
+  const savedPage = changed ? savedProject.pages?.[args.pageNumber-1] : page;
+  const savedToken = cueEdit && savedProject.projectId === project.projectId && savedPage?.pageId === page.pageId &&
+    isDeepStrictEqual(savedPage.actions,actions) && isDeepStrictEqual(objectBindings(saved.objects),objectBindings(objects))
+    ? tokenForPage(savedProject,savedPage,saved.objects) : undefined;
+  const result = {...receipt,sourceSha256:savedProject.source.sha256,teachingRevision:savedProject.teachingRevision,...cueContinuation(savedToken)};
   journal?.finish(key,result);
   return result;
 }

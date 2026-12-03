@@ -192,4 +192,16 @@ test('unfinished course reports persisted drafts and suppresses an invented succ
  assert.equal(view.failure,null);
  const answer=view.entries.filter(e=>e.role==='assistant').at(-1).text;
  assert.match(answer,/已保存正文讲稿：0 页/);assert.match(answer,/仅保存待审草稿：第 1、2 页/);assert.match(answer,/配齐正文语音：0 页/);
+ state.workflow.execute=async()=>({projectId:'course',sourceSha256,teachingRevision:'rev',nativeTeaching:true,jobs:[],pages,
+   completion:{ready:false,issues:[{code:'SAVED_ACCEPTANCE_UNVERIFIED',message:'未验证'}, {code:'EFFECT_MISSING',pageNumber:1}]}});
+ faux.setResponses([
+   fauxAssistantMessage(fauxToolCall('courseware_teaching_resume',{}),{stopReason:'toolUse'}),
+   fauxAssistantMessage('第 1 页缺少动画，需要重做。'),
+ ]);
+ const second=await app.agents.submit(session.id,{text:'再次核验课件',requestId:'inconclusive-reporting'});
+ await (await state.harness.submission(second.submissionId,context)).wait(context);
+ await state.conversation.waitForIdle(context);
+ const checked=await app.agents.state(session.id);
+ assert.equal(checked.failure,null);
+ assert.equal(checked.entries.filter(e=>e.role==='assistant').at(-1).text,'课件完成检查待核验。当前检查没有发现可定位的课件问题。');
 });

@@ -11,7 +11,7 @@ const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '
 
 /** Package a newly generated lesson before publication; existing native documents are never reinitialized. */
 export async function packNativeTeachingPptx(input: {
-  source: Uint8Array; title: string; pages: Page[]; generation: unknown;
+  source: Uint8Array; title: string; pages: Page[]; generation: unknown; enrichment?: unknown;
 }) {
   const zip = await pkg.load(input.source), { slideParts } = await pkg.presentationSlides(zip);
   if (!input.title.trim() || input.title.length > 500 || !input.pages.length || input.pages.length > 100 ||
@@ -84,11 +84,11 @@ export async function packNativeTeachingPptx(input: {
     if (narration.trim()) actions.unshift({ id: `${page.pageId}-speech`, type: 'speech', text: narration.trim(), source: 'generated' });
     pages.push({ pageId: page.pageId, locked: false, reviewState: 'review', actions });
   }
-  const revision = 'revision-' + hash(JSON.stringify([sourceHash, input.title, pages, input.generation])).slice(0, 40);
+  const revision = 'revision-' + hash(JSON.stringify(input.enrichment ? [sourceHash, input.title, pages, input.generation, input.enrichment] : [sourceHash, input.title, pages, input.generation])).slice(0, 40);
   const generated = input.generation as { pages?: Array<{ pageId: string; quiz?: unknown }> } | undefined;
   const assessments = Object.fromEntries((generated?.pages ?? []).filter(p => p.quiz !== undefined && pages.some(page => page.pageId === p.pageId)).map(p => [p.pageId, maicQuizSchema.parse(p.quiz)]));
   const teaching = { ...(Object.keys(assessments).length ? { assessments } : {}), schemaVersion: 'deckwise-native-teaching/1', documentId: 'native-' + hash(revision).slice(0, 40),
-    revision, title: input.title, pages, identity, media: [], generation: input.generation };
+    revision, title: input.title, pages, identity, media: [], ...(input.enrichment ? { enrichment: input.enrichment } : {}), generation: input.generation };
   const part = 'customXml/deckwise-native.xml';
   if (zip.file(part)) throw new Error('Generated native teaching part is occupied');
   zip.file(part, `<teaching xmlns="${namespace}">${escape(JSON.stringify(teaching))}</teaching>`);

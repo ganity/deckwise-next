@@ -207,11 +207,13 @@ function session(value: unknown, projectId: string): CoursewareOnlineSession {
   return structuredClone(value) as unknown as CoursewareOnlineSession;
 }
 
-function launch(value: unknown, expected: CoursewareOnlineSession, principal: Principal, clientId?: string): CoursewareOnlineLaunch {
+function launch(value: unknown, projectId: string, principal: Principal, clientId?: string, expected?: CoursewareOnlineSession): CoursewareOnlineLaunch {
   if (!record(value) || !exact(value, ["projectId", "sessionEpoch", "source", "documentKey", "docsUserId", "configJson", "expiresAtEpochMillis",
         ...(Object.hasOwn(value, "clientId") ? ["clientId"] : [])]) ||
       value.clientId !== undefined && value.clientId !== clientId ||
-      value.projectId !== expected.projectId || value.sessionEpoch !== expected.epoch || value.documentKey !== expected.sessionId ||
+      value.projectId !== projectId || !epoch(value.sessionEpoch) || value.sessionEpoch < 1 ||
+      typeof value.documentKey !== "string" || !key.test(value.documentKey) ||
+      expected !== undefined && (value.sessionEpoch !== expected.epoch || value.documentKey !== expected.sessionId) ||
       value.docsUserId !== `tenant-${principal.tenantId}-user-${principal.userId}${value.clientId === undefined ? "" : `-client-${clientId}`}` ||
       !exact(value.source, ["revision", "sha256"]) || typeof value.source.revision !== "string" || !uuid.test(value.source.revision) ||
       typeof value.source.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(value.source.sha256) ||
@@ -225,13 +227,14 @@ function launch(value: unknown, expected: CoursewareOnlineSession, principal: Pr
     claims = JSON.parse(Buffer.from(config.token.split(".")[1], "base64url").toString("utf8"));
   } catch { throw invalid(); }
   if (!record(config) || !record(claims) || config.documentType !== "slide" || !record(config.document) ||
-      config.document.key !== expected.sessionId || config.document.fileType !== "pptx" || !record(config.editorConfig) ||
+      config.document.key !== value.documentKey || config.document.fileType !== "pptx" || !record(config.editorConfig) ||
       !record(config.editorConfig.user) || config.editorConfig.user.id !== value.docsUserId ||
       claims.documentType !== config.documentType || !isDeepStrictEqual(claims.document, config.document) ||
       !isDeepStrictEqual(claims.editorConfig, config.editorConfig) || claims.exp !== value.expiresAtEpochMillis / 1000) throw invalid();
   // This is binding/payload consistency only. Docs must verify the native browser JWT.
-  if (!record(config.document.permissions) || config.document.permissions.edit !== true || config.editorConfig.mode !== "edit")
-    throw new Error("COURSEWARE_ONLINE_READ_ONLY");
+  if (!record(config.document.permissions) || typeof config.document.permissions.edit !== "boolean" ||
+      config.editorConfig.mode !== (config.document.permissions.edit ? "edit" : "view")) throw invalid();
+  if (expected && !config.document.permissions.edit) throw new Error("COURSEWARE_ONLINE_READ_ONLY");
   return structuredClone(value) as unknown as CoursewareOnlineLaunch;
 }
 
@@ -572,7 +575,14 @@ export class CoursewareOnlineEditingClient {
     const current = session(await this.request(this.path(projectId), principal, signal), projectId);
     if (!current.active) throw new Error("COURSEWARE_ONLINE_SESSION_INACTIVE");
     const value = await this.request(`${this.path(projectId)}/${current.epoch}/editor-config`, principal, signal, clientId === undefined ? {} : { clientId });
-    return launch(value, current, principal, clientId);
+    return launch(value, projectId, principal, clientId, current);
+  }
+
+  async open(projectId: string, signal?: AbortSignal, clientId?: string): Promise<CoursewareOnlineLaunch> {
+    if (clientId !== undefined && !uuid.test(clientId)) throw invalidRequest();
+    const principal = this.principal();
+    const value = await this.request(`${this.path(projectId)}/open`, principal, signal, clientId === undefined ? {} : { clientId });
+    return launch(value, projectId, principal, clientId);
   }
 
   async currentNativeBarrier(projectId: string, sessionEpoch: number, signal?: AbortSignal): Promise<CoursewareOnlineNativeBarrier | null> {

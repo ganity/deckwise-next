@@ -58,7 +58,7 @@ function teamPlayback(value: unknown, projectId: string, channel: string): Cours
       typeof value.fixedBuild.manifestSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(value.fixedBuild.manifestSha256) || !Array.isArray(value.fixedBuild.files) ||
       value.fixedBuild.files.length < 4 || value.fixedBuild.files.length > 4097 || typeof value.fixedBuild.expiresAt !== "string" ||
       !Number.isFinite(Date.parse(value.fixedBuild.expiresAt)) || Date.parse(value.fixedBuild.expiresAt) <= Date.now() ||
-      Date.parse(value.fixedBuild.expiresAt) > Date.now() + 5 * 60_000) throw invalid();
+      Date.parse(value.fixedBuild.expiresAt) > Date.now() + 60 * 60_000 + 10_000) throw invalid();
   const files = value.fixedBuild.files;
   const paths = new Set<string>();
   for (const entry of files) {
@@ -360,14 +360,22 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
     return structuredClone(value);
   }
 
-  async getTeamProjects(signal?: AbortSignal): Promise<CoursewareTeamProject[]> {
-    const value = await this.json("/courseware/team/projects", this.principal(), signal);
-    if (!Array.isArray(value) || value.length > 1000 || !value.every(isCoursewareTeamProject)) throw invalid();
+  async getTeamProjects(signal?: AbortSignal): Promise<Array<CoursewareTeamProject & { teachingReady?: boolean }>> {
+    const value = await this.json("/courseware/team/projects?includeTitle=true&includeGroups=true&includeTeachingReady=true", this.principal(), signal);
+    const valid = (item: unknown) => {
+      if (!record(item)) return false;
+      const { teachingReady, ...project } = item;
+      return (teachingReady === undefined || typeof teachingReady === "boolean") && isCoursewareTeamProject(project);
+    };
+    if (!boundedArray<CoursewareTeamProject & { teachingReady?: boolean }>(value, 1000, valid)) throw invalid();
     return structuredClone(value);
   }
 
   async coursewareGroups(input: unknown): Promise<unknown> {
     const root = "/courseware/team/groups";
+    const invitePage = this.baseUrl + root + "/invite";
+    const validInviteToken = (token: unknown): token is string =>
+      typeof token === "string" && /^[A-Za-z0-9_-]{43}$/u.test(token);
     const invalidRequest = () => new Error("COURSEWARE_INVALID_GROUP_REQUEST");
     if (!record(input)) throw invalidRequest();
     const principal = this.principal();
@@ -395,11 +403,36 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
       if (!uuid(input.groupId)) throw invalidRequest();
       return write(`${root}/${input.groupId}/name`, "PUT", { name });
     }
+    if (input.action === "previewInvitation" || input.action === "acceptInvitation") {
+      const link = typeof input.link === "string" ? input.link.trim() : "";
+      if (!link.startsWith(invitePage + "#")) throw new Error("GROUP_INVITATION_INVALID");
+      const token = link.slice(invitePage.length + 1);
+      if (!validInviteToken(token)) throw new Error("GROUP_INVITATION_INVALID");
+      const action = input.action === "previewInvitation" ? "preview" : "accept";
+      try {
+        return await send(`${root}/invitations/${action}`, (value) =>
+          exact(value, ["groupId", "name"]) && uuid(value.groupId) &&
+          typeof value.name === "string" && value.name.length > 0 && value.name.length <= 120,
+        { method: "POST", body: JSON.stringify({ token }) });
+      } catch (error) {
+        if (error instanceof Error && error.message === "COURSEWARE_MEDIA_PLATFORM_46109") {
+          throw new Error("GROUP_INVITATION_INVALID");
+        }
+        throw error;
+      }
+    }
     if (!uuid(input.groupId)) throw invalidRequest();
     const group = `${root}/${input.groupId}`;
     switch (input.action) {
       case "members":
         return send(`${group}/members`, (value) => boundedArray(value, 1000, namedGroupMember));
+      case "createInvitation": {
+        const value = await send(`${group}/invitation`, (value) => exact(value, ["token"]) && validInviteToken(value.token),
+          { method: "POST" }) as { token: string };
+        return { link: invitePage + "#" + value.token };
+      }
+      case "revokeInvitation":
+        return write(`${group}/invitation`, "DELETE");
       case "search": {
         const query = typeof input.query === "string" ? input.query.trim() : "";
         if (!query || query.length > 80) throw invalidRequest();
@@ -448,8 +481,17 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
   async getTeamMembers(projectId: string, signal?: AbortSignal): Promise<CoursewareTeamMember[]> {
     if (!teamProjectId.test(projectId)) throw new Error("COURSEWARE_MEDIA_INVALID_TEAM_PROJECT");
     const principal = this.principal();
-    const value = await this.json("/courseware/team/projects/" + projectId + "/members", principal, signal);
+    const value = await this.json(`/courseware/team/projects/${projectId}/members?includeNames=true`, principal, signal);
     if (!Array.isArray(value) || value.length > 1000 || !value.every(isCoursewareTeamMember)) throw invalid();
+    this.assertPrincipal(principal);
+    return structuredClone(value);
+  }
+
+  async searchTeamMember(projectId: string, query: string, signal?: AbortSignal): Promise<import("@pi-desktop/shared").CoursewareTeamMemberCandidate[]> {
+    if (!teamProjectId.test(projectId) || !query.trim() || query.trim().length > 80) throw invalid();
+    const principal = this.principal();
+    const value = await this.json(`/courseware/team/projects/${projectId}/members/search?${new URLSearchParams({ query: query.trim() })}`, principal, signal);
+    if (!boundedArray<import("@pi-desktop/shared").CoursewareTeamMemberCandidate>(value, 20, staffCandidate)) throw invalid();
     this.assertPrincipal(principal);
     return structuredClone(value);
   }

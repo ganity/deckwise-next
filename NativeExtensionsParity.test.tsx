@@ -1,7 +1,8 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795';
 const project={name:'课件项目',path:'/isolated/project'};
-const bootstrap={settings:{theme:'dark'},projects:[project],groups:[],sessions:[],providers:[],auth:{status:'signedOut'},workspace:{path:project.path}};
+const bootstrap={settings:{theme:'dark'},projects:[project],groups:[],sessions:[],providers:[],auth:authenticated,workspace:{path:project.path}};
 test('a superseded market search cannot replace newer results',async()=>{
  const calls:string[]=[];
  const app=await open('./App.tsx',{width:1440,height:960,network:{

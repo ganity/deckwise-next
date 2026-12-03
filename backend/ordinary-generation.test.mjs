@@ -97,6 +97,18 @@ test('story mode requires a real user request and preserves direct generation on
  await begin.execute({requestEvidence:'请先设计教学故事'});
  assert.equal((await app.core.call('courseware.task.get',{sessionId:session.id})).task.storyFirst,true);
  await begin.execute({});
+ const objective='Identify a circle';
+ const beat={id:'circle',title:'A circle',event:'The class spots a round sign.',objective,activity:'Trace a circle.'};
+ const assessments=[
+  {kind:'quiz',question:'Which shape has no corners?',referenceAnswer:'Circle'},
+  {kind:'checkpoint',question:'Where can you find a circle?',referenceAnswer:'A clock face is one example.'},
+ ];
+ await tool('courseware_story_save').execute({expectedRevision:0,story:{
+  title:'Circles',summary:'Look for circles in everyday objects.',setting:'Classroom',objectives:[objective],characters:[],assumptions:[],
+  beats:assessments.map((assessment,index)=>({...beat,id:beat.id+'-'+index,assessment})),
+ }});
+ const {story}=await app.core.call('courseware.story.get',{sessionId:session.id});
+ assert.deepEqual(story.draft.beats.map(item=>item.assessment),assessments);
 });
 
 test('ordinary image scripts use the refreshed app login configuration without searching for keys',async t=>{
@@ -312,7 +324,7 @@ test('transient model failures resume after committed tools without replaying th
  assert.equal(model.getPendingResponseCount(),0);
 });
 
-test('ordinary PPTX rejects quiz generation and still generates, reviews and saves body narration',async t=>{
+test('ordinary PPTX generates, reviews and saves body narration',async t=>{
  const {app,directory,session,state,tool}=await setup(t);
  const projectPath='.deckwise-ppt/projects/circle',project=join(directory,projectPath),sessionId=session.id;
  for(const file of ['design_spec.md','spec_lock.md','notes/total.md','svg_output/01_circle.svg']){
@@ -322,12 +334,8 @@ test('ordinary PPTX rejects quiz generation and still generates, reviews and sav
  }
  const pages=[
   {pageNumber:1,teaching:{pageType:'slide',phase:'explore',objective:'Distinguish a circle from shapes with corners',durationSeconds:30,requiredObjects:[]}},
-  {pageNumber:2,teaching:{pageType:'quiz',phase:'review',objective:'Identify a shape with no corners',durationSeconds:30,requiredObjects:[]},
-   quiz:{type:'quiz',questions:[{id:'corners',type:'single',question:'Which shape has no corners?',options:[{value:'A',label:'Circle'},{value:'B',label:'Triangle'}],answer:['A'],analysis:'A circle has no corners.'}]}},
  ];
  const workflow=(name,args)=>state.workflow.execute(sessionId,'courseware_'+name,args,()=>true);
- await assert.rejects(workflow('presentation_prepare',{projectPath,canvas:{width:1280,height:720},pages}),/cannot generate quiz/);
- pages.pop();
  await workflow('presentation_prepare',{projectPath,canvas:{width:1280,height:720},pages});
  const scripts=join(root,'.tools/ppt-master/scripts');
  for(const [script,args] of [['svg_quality_checker.py',['--canonical-authoring','--stage','final','--json']],['total_md_split.py',[]],['finalize_svg.py',[]],['svg_to_pptx.py',[]]]){
@@ -500,7 +508,10 @@ test('ordinary generation uses official skill, Host scripts, quality gates, prev
    {pageNumber:1,teaching:{pageType:'slide',phase:'explore',objective:'Distinguish a circle from shapes with corners',durationSeconds:30,requiredObjects:[]}},
  ]})).output[0].text);
  assert.equal(adopted.generated,true);
- await assert.rejects(()=>tool('Bash').execute({command:'true'}),/已采用.*原生 PPT/);
+ assert.equal(adopted.teachingStart,undefined);
+ const bash=tool('Bash');
+ assert.match(bash.description,/采用后.*courseware_content_review.*ppt_get_presentation_text.*courseware_page_teaching_edit/);
+ await assert.rejects(()=>bash.execute({command:'true'}),/已采用.*未执行.*重试也会被拦截.*courseware_content_review.*原生 PPT/);
  app.agents.auth.getCoursewarePrincipal=()=>({key:'a'.repeat(64),assertCurrent(){}});
  const pending=await post('/api/teaching',{sessionId:session.id,action:'narration-context',args:{pageNumbers:[1]}});
  assert.equal(pending.pages[0].teaching.objective,'Distinguish a circle from shapes with corners');

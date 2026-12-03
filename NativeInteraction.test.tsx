@@ -1,8 +1,9 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 
 const base='http://127.0.0.1:8795';
 const sessions=[{id:'one',title:'正在编写的课件',projectPath:'/isolated/project',mode:'agent'},{id:'two',title:'另一份课件',projectPath:'/isolated/project',mode:'agent'}];
-const bootstrap={settings:{theme:'light'},projects:[{name:'教学项目',path:'/isolated/project'}],sessions,groups:[],providers:[],auth:{status:'signedOut'}};
+const bootstrap={settings:{theme:'light'},projects:[{name:'教学项目',path:'/isolated/project'}],sessions,groups:[],providers:[],auth:authenticated};
 const network:any={
  [base+'/api/bootstrap']:{body:bootstrap},
  ['POST '+base+'/api/editor/close']:{body:{closed:true}},

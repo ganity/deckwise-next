@@ -48,13 +48,15 @@ Next 使用 NSH、Pi Durable 和应用内的新版 WiseOffice。业务逻辑通�
 
 ## 启动
 
-发行包内置 Bun 1.4.5、CPython 3.14.7 和 PPT Master 的 SVG 转 PPTX 依赖。解压后运行顶层的 DeckWise Next 启动文件，生成普通 PPT 无需安装 Node.js、npm 或 Python。Linux x64、Windows x64、macOS Intel 和 macOS Apple Silicon 分别内置与操作系统及 CPU 架构匹配的解释器和 Python 依赖。
+发行包内置 Bun 1.4.5、CPython 3.14.7 和 PPT Master 的 SVG 转 PPTX 依赖，生成普通 PPT 无需安装 Node.js、npm 或 Python。配音和视频检查使用随包分发的 `ffprobe`。macOS 打开对应架构的 DMG 后将应用拖入「应用程序」，Windows 运行安装 EXE 后从开始菜单启动，Linux 解压后运行 `DeckWise Next.sh`。各平台的产物和下载方式见 [GitHub Actions](docs/github-actions.md)。
 
 运行 `npm run package:desktop` 时，默认使用 CI 检出的 `.courseware-inputs/desktop/apps/desktop/runtime/python/build-runtime.mjs` 为当前平台组装 Python。已有同平台参考构建的本地开发者，可将 `DECKWISE_PYTHON_RUNTIME_SOURCE` 设为该构建的 `apps/desktop/dist/runtime/current` 目录。打包会从解压后的发行包实际导出并导入一份 PPTX。
 
+本地打包前运行 `bash scripts/ci/build-ffprobe.sh`，需要 C 编译器和 GNU Make。Windows 使用装有 `curl make mingw-w64-ucrt-x86_64-gcc xz` 的 MSYS2 UCRT64 环境。发行包的 `runtime/ffprobe` 目录附带对应的 FFmpeg 源码、构建脚本和 LGPL 2.1 许可证。
+
 从源码开发和打包时使用 Node.js 24.14+ 安装依赖和生成构建产物。在 macOS 或 Windows 上准备开发环境时，运行 `npm ci`、`npm ci --prefix backend`、`npm run setup:nsh` 和 `npm run build:host-core`，安装与本机系统和架构匹配的依赖。编译 Host Core 需要 Rust，课件功能还需要随工作区准备的 WiseOffice 和业务资源。
 
-Windows 内嵌编辑需要 WebView2 Runtime，Linux 内嵌编辑需要 GTK4 和 WebKitGTK。文件选择使用各系统的原生对话框，Linux 需要 zenity。媒体检查需要 PATH 中的 `ffprobe`。PDF 文档预览需要 PATH 中的 Poppler，Office 文档预览还需要安装 LibreOffice。
+Windows 内嵌编辑需要 WebView2 Runtime，Linux 内嵌编辑需要 GTK4 和 WebKitGTK。文件选择使用各系统的原生对话框，Linux 需要 zenity。从源码启动时，媒体检查使用 PATH 中的 `ffprobe`。PDF 文档预览需要 PATH 中的 Poppler，Office 文档预览还需要安装 LibreOffice。
 
 ```sh
 cd /home/jhz/code/train/deckwise-next

@@ -94,7 +94,9 @@ try {
    await route.continue();
  });
  page.on('request',request=>{if(new URL(request.url()).pathname==='/api/editor/event'){try{const message=request.postDataJSON()?.message;if(message?.type==='document:teaching-request'){requests.set(message.id,message.payload.operation);contexts.set(message.id,message.payload.context);}}catch{}}});
- page.on('response',response=>{if(new URL(response.url()).pathname==='/api/editor/next')void response.json().then(({command})=>{if(command?.type==='document:teaching-response')replies.push(command);}).catch(()=>{});});
+ page.on('response',response=>{if(new URL(response.url()).pathname==='/api/editor/next')void response.json().then(({command,catalogCommand})=>{
+   for(const reply of [command,catalogCommand])if(reply?.type==='document:teaching-response')replies.push(reply);
+ }).catch(()=>{});});
  await page.goto(editor.url,{waitUntil:'domcontentloaded'});
  const office=app.agents.editor(session.id),deadline=Date.now()+120000;
  while(!office.status().nativeTeaching&&Date.now()<deadline){

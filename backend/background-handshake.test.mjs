@@ -22,7 +22,8 @@ test('hidden Office completes its real HTTP teaching handshake', {timeout:90000}
  const source=join(directory,'source.pptx');
  await writeFile(source,original);
  const target={sessionId:'handshake',source,workspace:root,imported:true};
- const background=new BackgroundCourseware({domain:runtime,core:{call:async()=>({})},directory,browser:async()=>browser,visible:()=>undefined,readonlyOrigin:()=>undefined,createHandler:({editor})=>({readText:()=>editor.readText()})});
+ const mount=async url=>{const page=await browser.newPage();try{await page.goto(url);return ()=>page.close();}catch(error){await page.close();throw error;}};
+ const background=new BackgroundCourseware({domain:runtime,core:{call:async()=>({})},directory,mount,visible:()=>undefined,readonlyOrigin:()=>undefined,createHandler:({editor})=>({readText:()=>editor.readText()})});
  t.after(()=>background.release());
  const sha=domain.sourceHash(await domain.readLiveSource(root,source));
  background.target=async()=>target;

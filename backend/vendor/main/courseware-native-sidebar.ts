@@ -79,15 +79,23 @@ export function createNativeTeachingHandler(input: {
   };
   // A media read waits for earlier saves without holding up the next page or draft.
   const independentReads = new Set(["tts:models", "tts:list", "tts:preview", "media:list", "media:preview"]);
+  const activeReads = new Set<Promise<void>>();
   let reads = 0;
   let queue: Promise<unknown> = Promise.resolve();
   return (payload: unknown): Promise<unknown> => {
     if (payload && typeof payload === "object" && !Array.isArray(payload)) {
       const { operation, context, args } = payload as Record<string, unknown>;
       if (typeof operation === "string" && independentReads.has(operation)) {
-        if (reads >= 4) return Promise.reject(new Error("COURSEWARE_TEACHING_READ_BUSY: retry after pending reads finish"));
+        if (reads >= 32) return Promise.reject(new Error("COURSEWARE_TEACHING_READ_BUSY: retry after pending reads finish"));
         reads++;
-        return queue.then(() => execute(payload)).finally(() => { reads--; });
+        return queue.then(async () => {
+          while (activeReads.size >= 4) await Promise.race(activeReads);
+          const result = execute(payload);
+          const settled = result.then(() => {}, () => {});
+          activeReads.add(settled);
+          try { return await result; }
+          finally { activeReads.delete(settled); }
+        }).finally(() => { reads--; });
       }
       if (input.editorImages && typeof operation === "string" && operation.startsWith("editor-image:")) {
         if (!context || typeof context !== "object" || Array.isArray(context) || !args ||

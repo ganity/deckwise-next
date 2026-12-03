@@ -41,11 +41,10 @@ export function CoursewareImportStart(props: {
   const editorReady=computed(()=>{
     const editor=props.s.editorStatus();
     const workspace=props.s.boot().sessions.find((session:{id:string})=>session.id===props.id)?.projectPath;
-    return editor.ready===true&&!editor.readOnly&&!editor.dirty&&!editor.saving&&
+    return editor.ready===true&&editor.nativeTeaching===true&&!editor.readOnly&&!editor.dirty&&!editor.saving&&
       !!props.task.sourcePath&&matchesImportedPath(props.task.sourcePath,editor.sourcePath,workspace);
   });
   const savedRevision=computed(()=>props.s.editorStatus().savedRevision);
-  const nativeTeaching=computed(()=>props.s.editorStatus().nativeTeaching);
   const blocked=()=>busy()||props.blocked||props.readOnly;
   const editingBlocked=()=>blocked()||previewActive();
   const readingReady=()=>!loading()&&editorReady();
@@ -57,7 +56,7 @@ export function CoursewareImportStart(props: {
   const canPlay=()=>narrated().length>0&&narrated().every(audioComplete);
   let readKey='',readGeneration=0;
   effect(()=>{
-    const next=JSON.stringify([props.task.sourcePath,savedRevision(),nativeTeaching(),refresh(),editorReady(),props.readOnly]);
+    const next=JSON.stringify([props.task.sourcePath,savedRevision(),refresh(),editorReady(),props.readOnly]);
     if(next===readKey)return;
     readKey=next;
     const generation=++readGeneration;

@@ -1,4 +1,4 @@
-import type { EnglishCatalog } from "../en/index.js";
+import { en, type EnglishCatalog } from "../en/index.js";
 
 export const ko = {
   importCourseware: {
@@ -53,6 +53,7 @@ export const ko = {
     "audioRequired": "Generate all narration audio before synchronizing.",
     "unsupported": "Some teaching steps cannot be converted completely. Review and fix them in playback first."
 },
+  coursewareScript: en.coursewareScript,
   coursewareStory: {
     creationMode: "제작 방식",
     direct: "바로 수업 자료 생성",
@@ -282,6 +283,8 @@ export const ko = {
     qrAlt: "DeckWise WeChat sign-in QR code",
     scanPrompt: "Scan with WeChat",
     waiting: "Waiting for confirmation on your phone…",
+    qrCountdown: "{{time}} 남음",
+    qrExpired: "QR 코드가 만료되었습니다. 새로고침해 주세요.",
     refreshQr: "Refresh QR code",
   },
   common: {

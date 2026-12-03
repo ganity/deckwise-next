@@ -61,6 +61,33 @@ test('a pending media read waits for the preceding save without blocking the nex
  }finally{save.resolve();media.resolve();await Promise.all([saving,reading,opening]);}
 });
 
+test('the current slide can load media catalogs while earlier reads finish',async()=>{
+ const context={projectId:'project',documentId:'ppt',sessionId:'editor',page:1,editGeneration:1};
+ const held=Promise.withResolvers();
+ const operations=['tts:models','tts:list','media:list'];
+ let active=0,peak=0;
+ const catalog=operation=>async({viewId})=>{
+  peak=Math.max(peak,++active);
+  try{if(viewId!=='current')await held.promise;return operation;}
+  finally{active--;}
+ };
+ const handle=createNativeTeachingHandler({
+  sessionId:()=> 's',context:async()=>({...context}),teaching:{open:()=> 'next page'},
+  tts:{models:catalog(operations[0]),list:catalog(operations[1])},media:{list:catalog(operations[2])},
+ });
+ const request=(operation,viewId)=>handle({operation,context:{...context},args:{viewId}});
+ const earlier=Promise.all([...operations,'tts:list'].map(operation=>request(operation,'previous')));
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));
+ await tick();
+ assert.equal(active,4);
+ context.page=2;
+ const current=Promise.allSettled(operations.map(operation=>request(operation,'current')));
+ try{assert.equal(await request('open','current'),'next page');}
+ finally{held.resolve();await earlier;}
+ assert.deepEqual(await current,operations.map(value=>({status:'fulfilled',value})));
+ assert.equal(peak,4);
+});
+
 test('original teaching handler prepares the saved source for Chat writes and rejects editor changes',async()=>{
  let active=true,options;const seen=[],writes=[];
  class Coordinator {constructor(...args){this.args=args;}}
@@ -96,6 +123,42 @@ test('original teaching handler prepares the saved source for Chat writes and re
  active=false;await assert.rejects(handler({operation:'write'}),/教学会话已改变/);
  await assert.rejects(handler.writeClassroom({sessionId:'s'}),/教学会话已改变/);
  assert.equal(options.sessionId(),null);assert.equal(seen.length,1);
+});
+
+test('continuous lesson validates the saved package and falls back for a later assessment or draft',async()=>{
+ class Coordinator {}
+ const sourceSha256='a'.repeat(64);
+ const project={projectId:'project',source:{sha256:sourceSha256},pages:[
+  {pageId:'page-1',actions:[]},{pageId:'page-2',actions:[]},
+ ]};
+ let assessmentPageIds=new Set(),draft=null;
+ const reads=[];
+ const domain={CoursewareTeachingCoordinator:Coordinator,CoursewareImageReview:Coordinator,
+  CoursewareNativeFadeCoordinator:Coordinator,CoursewareSourceAdoption:Coordinator,CoursewarePortableMedia:Coordinator,
+  CoursewareTtsCoordinator:Coordinator,CoursewareNativeAudio:Coordinator,CoursewareCanvasMusic:Coordinator,
+  CoursewareNativeMedia:Coordinator,CoursewareOnlinePreparation:Coordinator,
+  createClassroomNativeWriter:()=>()=>{},isCoursewareProject:value=>value===project,assessmentPageIds:()=>assessmentPageIds,
+  createNativeTeachingHandler:()=>async({operation})=>{
+   assert.equal(operation,'open');
+   return {project,nativeDraft:{draft:null}};
+  }};
+ const core={call:async(method,{pageId})=>{
+  if(method==='courseware.project.context')return {project};
+  assert.equal(method,'courseware.teachingDraft.get');
+  reads.push(pageId);
+  return {draft:pageId==='page-2'?draft:null};
+ }};
+ const editor={status:()=>({nativeTeaching:true}),sourceHash:()=>sourceSha256,usesEmbeddedTeaching:()=>true};
+ const handler=createTeachingHandler({domain,core,auth:{},agents:{},sessionId:'s',editor,isCurrent:()=>true});
+ const prepare=(hash=sourceSha256)=>handler({operation:'lesson:prepare',args:{sourceSha256:hash}});
+ assert.deepEqual(await prepare('stale'),{continuous:false});
+ assert.deepEqual(await prepare(),{continuous:true});
+ assert.deepEqual(reads,['page-1','page-2']);
+ assessmentPageIds.add('page-2');
+ assert.deepEqual(await prepare(),{continuous:false});
+ assessmentPageIds.clear();
+ draft={revision:'1'};
+ assert.deepEqual(await prepare(),{continuous:false});
 });
 
 for (const committed of [true,false]) test(`narration accepts a changed package only when committed by its editor (${committed})`,async()=>{

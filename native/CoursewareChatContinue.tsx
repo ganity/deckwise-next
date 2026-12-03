@@ -1,4 +1,5 @@
 import {effect,signal,View} from 'nsh';
+import {isLocatedCoursewareIssue} from '../renderer/vendor/packages/shared/src/courseware-teaching-quality';
 import type {ChatEntry} from '../ChatMessage';
 import {request} from './api';
 import {Text} from './Typography';
@@ -7,7 +8,7 @@ import {labels} from './origin/labels';
 
 const issueLabels:Record<string,string>={
   AUDIO_MISSING:'补齐配音',NARRATION_MISSING:'补齐讲解',NARRATION_INCOMPLETE:'讲解未覆盖教学目标',EFFECT_MISSING:'修复同步效果',
-  EFFECT_TARGET_MISSING:'修复效果对象',ANIMATION_TARGET_CONFLICT:'修复动画冲突',ATTENTION_PENDING:'补齐聚光或高亮',
+  EFFECT_TARGET_MISSING:'修复效果对象',ATTENTION_BEFORE_ENTRANCE:'调整提示与入场时间',ANIMATION_TARGET_CONFLICT:'修复动画冲突',ATTENTION_PENDING:'补齐聚光或高亮',
   NARRATION_REPAIR_UNRESOLVED:'教学修复待验证',
   SCRIPT_UNMATCHED:'讲稿段落未匹配',SCRIPT_CHANGED:'讲稿与原文不一致',SCRIPT_PAGE_MISSING:'缺少对应页讲稿',
   SCRIPT_COPY_UNBOUND:'讲稿副本未关联',SILENCE_CHANGED:'静音页设置有冲突',PLAN_UNMATCHED:'教案内容未匹配',
@@ -19,7 +20,7 @@ type Issue={code:string;pageNumber?:number;segmentNumber?:number;actionId?:strin
 type StatusReceipt={projectId?:unknown;teachingRevision?:unknown;sourceSha256?:unknown;
   completion?:{ready?:boolean;issues?:unknown;teachingRevision?:unknown;sourceSha256?:unknown};
   assessmentMedia?:{projectId?:unknown;ready?:boolean;targets?:unknown}};
-type ActionInfo={kind:'export';path:string}|{kind:'repair';projectId:string;revision:string|number;source:string;issues:string[];label:string};
+type ActionInfo={kind:'export';path:string}|{kind:'repair';projectId:string;revision:string|number;source:string;issues:string[];diagnostics:string;label:string};
 type NextAction={receiptId:string;action:ActionInfo};
 
 export type CoursewareRunFailure={reason:string;taskId:number;first?:number};
@@ -74,7 +75,7 @@ async function nextAction(id:string,entries:ChatEntry[]):Promise<NextAction|unde
       }
       return;
     }
-    if(entry.toolName==='courseware_media_context'||entry.toolName==='courseware_narration_context'){
+    if(entry.toolName==='courseware_media_context'||entry.toolName==='courseware_narration_context'||entry.toolName==='courseware_content_review'){
       let status:StatusReceipt|null;
       try{status=JSON.parse(entry.text);}catch{continue;}
       if(typeof status?.completion?.ready!=='boolean')continue;
@@ -91,16 +92,16 @@ function repairAction(receiptData:StatusReceipt):ActionInfo|undefined {
   const source=completion?.sourceSha256??receiptData?.sourceSha256;
   if(completion?.ready!==false||!Array.isArray(completion.issues)||typeof projectId!=='string'||
     typeof revision!=='string'&&typeof revision!=='number'||typeof source!=='string')return;
-  const findings=completion.issues.filter((issue:Issue)=>typeof issue?.code==='string'&&issue.code).map((issue:Issue)=>{
+  const findings=completion.issues.filter(isLocatedCoursewareIssue).map((issue:Issue)=>{
     const page=Number.isSafeInteger(issue.pageNumber)&&issue.pageNumber!>0?`第 ${issue.pageNumber} 页`:'';
     const segment=Number.isSafeInteger(issue.segmentNumber)&&issue.segmentNumber!>0?`第 ${issue.segmentNumber} 段`:'';
     const label=Object.hasOwn(issueLabels,issue.code)?issueLabels[issue.code]:issue.code;
     const summary=[page,segment,issue.repairable===false?`查明阻塞原因（${label}）`:label].filter(Boolean).join(' · ');
     const detail=[summary,!segment&&issue.actionId,issue.sourceId,typeof issue.quote==='string'&&JSON.stringify(issue.quote.slice(0,4000)),typeof issue.message==='string'&&JSON.stringify(issue.message.slice(0,4000))].filter(Boolean).join(' · ');
-    return {summary,detail};
-  }) as {summary:string;detail:string}[];
+    return {summary,detail,diagnostic:typeof issue.message==='string'&&issue.message.trim()||summary};
+  }) as {summary:string;detail:string;diagnostic:string}[];
   const issues=[...new Set(findings.map(item=>item.detail))];
-  if(issues.length)return {kind:'repair',projectId,revision,source,issues,label:issues.length===1?findings[0].summary:'继续处理未完成项'};
+  if(issues.length)return {kind:'repair',projectId,revision,source,issues,diagnostics:[...new Set(findings.map(item=>item.diagnostic))].join('\n'),label:issues.length===1?findings[0].summary:'继续处理未完成项'};
 }
 
 export function CoursewareChatContinue(props:{
@@ -147,12 +148,14 @@ export function CoursewareChatContinue(props:{
     }catch(cause){if(stillCurrent())failure.set(cause instanceof Error?cause.message:String(cause));}
     finally{if(props.isCurrent())sending.set(false);}
   };
+  const diagnostics=()=>{const action=next()?.action;return action?.kind==='repair'?action.diagnostics:'';};
   const label=()=>{
     const action=next()?.action;
     return action?.kind==='repair'?action.label:'确认并导出 PPTX';
   };
   return <If when={!!next()&&dismissed()!==next()?.receiptId&&!props.blocked}>
     <View testID="courseware-chat-continue" class="items-start gap-1">
+      <If when={!!diagnostics()&&diagnostics()!==label()}><Text class="text-sm">{diagnostics()}</Text></If>
       <Action label={label()} primary disabled={sending()} onPress={()=>void send()}/>
       <If when={!!failure()}><Text class="text-xs text-destructive">{failure()}</Text></If>
     </View>

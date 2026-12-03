@@ -1,10 +1,11 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795',project={path:'/isolated/turn-project',name:'教学项目'},session={id:'turn-chat',projectPath:project.path,title:'回复分组',mode:'agent'};
 const first={id:'a',role:'assistant',text:'先检查资料。',thinking:'必须保持八页正文。',calls:[{id:'read',name:'Read',arguments:{path:'lesson.md'},status:'done'}],usage:{input:10,output:2},durationMs:1000};
 const result={id:'r',role:'toolResult',text:'正文页数：8',toolName:'Read',callId:'read',durationMs:4000};
 const answer={id:'b',role:'assistant',modelId:'example-model',text:'已经保留 **八页正文**。',usage:{input:20,output:4},durationMs:2000};
 function fixture(mode='detailed'){
- const bootstrap={settings:{theme:'dark',thinkingDisplayMode:mode},projects:[project],sessions:[session],providers:[],groups:[],auth:{status:'signedOut'}};
+ const bootstrap={settings:{theme:'dark',thinkingDisplayMode:mode},projects:[project],sessions:[session],providers:[],groups:[],auth:authenticated};
  const state:any={session,busy:false,entries:[{id:'u',role:'user',text:'请保留八页正文'},first,result,answer],model:{mode:'managed',modelId:'test'},editor:{}};
  const network:any={[base+'/api/bootstrap']:{body:bootstrap},[base+'/api/fonts']:{body:[]},[base+'/api/chat/state?id='+session.id]:()=>({body:state}),['POST '+base+'/api/rpc']:{body:{}}};
  return {state,network};
@@ -88,7 +89,7 @@ test('a completed tool-only turn explains why no assistant text is shown',async(
 
 test('forking a response opens the returned branch',async()=>{
  const {state,network}=fixture();const child={...session,id:'branch-chat',title:'回复分组（分支）'};let submitted:any;
- network['POST '+base+'/api/chat/fork']=(request:any)=>{submitted=JSON.parse(request.body);network[base+'/api/bootstrap']={body:{settings:{theme:'dark'},projects:[project],sessions:[session,child],providers:[],groups:[],auth:{status:'signedOut'}}};return {body:{session:child}};};
+ network['POST '+base+'/api/chat/fork']=(request:any)=>{submitted=JSON.parse(request.body);network[base+'/api/bootstrap']={body:{settings:{theme:'dark'},projects:[project],sessions:[session,child],providers:[],groups:[],auth:authenticated}};return {body:{session:child}};};
  network[base+'/api/chat/state?id='+child.id]={body:{...state,session:child,entries:[{id:'branch-answer',role:'assistant',text:'分支历史'}]}};
  const app=await enter(network);await app.press('label:从此回复创建分支 b');await app.waitFor('text:分支历史');expect(submitted.sessionId).toBe(session.id);expect(submitted.entryId).toBe('b');
 });

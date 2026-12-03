@@ -11,15 +11,15 @@ import type { CoursewareSceneCompleteInput } from "./courseware-scene-context";
 import { objectsForTeaching } from "./courseware-scene-object-view";
 import type { NarrationEvidence } from "./courseware-narration-visuals";
 import { hasDetailedCoursewareNarration, inspectCoursewareEnrichment, inspectCoursewareTeaching, isCoursewareAttentionCue, isCoursewareAttentionIntent, isCoursewareEnrichment, isCoursewareProject, isTeachingWrite, resolveCoursewareRequiredObjects, type CoursewareProject, type CoursewareNarrationReview } from "@pi-desktop/shared";
-import { validSpeechAnimationSequence } from "@pi-desktop/courseware-runtime/node";
+import { speechAnimationConflict } from "@pi-desktop/courseware-runtime/node";
 import { adoptionRevision, readLiveSource, sourceHash } from "./courseware-source-files";
 import { jobIdFor } from "./ppt-editor-files";
 import type { NarrationComplete, CandidateModelResolver } from "./courseware-candidates";
 
 type Host = { progress?: import("../../courseware-progress.mjs").CoursewareProgress; call<T>(method: string, params: unknown): Promise<T> };
-type Task = { task?: { taskType?: string; importPath?: string; generatedPath?: string; importAudienceUpdated?: boolean; educationContext?: CoursewareProject["educationContext"] } };
+type Task = { task?: { taskType?: string; scriptPages?: import("@pi-desktop/shared").CoursewareScriptPage[]; importPath?: string; generatedPath?: string; importAudienceUpdated?: boolean; educationContext?: CoursewareProject["educationContext"] } };
 const importAudience = (task: Task["task"]) => task?.taskType === "import" && task.importPath && task.importAudienceUpdated ? task.educationContext : undefined;
-export type SavedCourseware = { host: Host; jobId: string; path: string; project: CoursewareProject; generationEducation?: CoursewareProject["educationContext"]; bytes: Uint8Array; check(expectedSha256?: string): Promise<void>; release(): Promise<void>; releaseForGeneration(): Promise<void>;
+export type SavedCourseware = { host: Host; jobId: string; path: string; project: CoursewareProject; scriptPackage?: import("./courseware-native-package").NativeTeachingPackage; generationEducation?: CoursewareProject["educationContext"]; bytes: Uint8Array; check(expectedSha256?: string): Promise<void>; release(): Promise<void>; releaseForGeneration(): Promise<void>;
   commitSpeechAnimations?(source: { workspace: string; path: string; sha256: string; outputSha256: string }, commit: () => Promise<void>): Promise<void>;
 };
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -100,6 +100,13 @@ export class CoursewareSavedNarration {
       const { project } = await host.call<{ project: unknown }>("courseware.project.openSaved", { sessionId, jobId });
       if (!isCoursewareProject(project) || project.source.sha256 !== sha256 || project.projectId !== `office-${jobIdFor(workspace, path)}`)
         throw new Error("Invalid saved courseware project");
+      const scriptPackage = task?.scriptPages ? await readNativeTeachingPackage(bytes) : undefined;
+      if (task?.scriptPages) {
+        if (!scriptPackage?.enrichment?.script || scriptPackage.pages.length !== project.pages.length)
+          throw new Error("Saved courseware is missing its original script bindings");
+        // The Host owns mapping and revision IDs; the portable PPTX owns script speech, audio and cues.
+        project.pages = project.pages.map((page,index)=>({...page,actions:scriptPackage.pages[index].actions,locked:page.locked || scriptPackage.pages[index].locked}));
+      }
       await check();
       const releaseParse = async () => {
         if (!jobId) return;
@@ -107,7 +114,7 @@ export class CoursewareSavedNarration {
         jobId = undefined;
       };
       return await operation({
-        host, jobId, path, project, generationEducation, bytes, check, release: releaseParse, commitSpeechAnimations: this.commitSpeechAnimations,
+        host, jobId, path, project, scriptPackage, generationEducation, bytes, check, release: releaseParse, commitSpeechAnimations: this.commitSpeechAnimations,
         releaseForGeneration: async () => { await releaseParse(); release(); } });
     } finally {
       try {
@@ -139,7 +146,7 @@ export class CoursewareSavedNarration {
     if ((propose || numbers !== undefined) && (!Array.isArray(numbers) || !numbers.length || numbers.length > (propose ? 5 : 100) ||
         new Set(numbers).size !== numbers.length || numbers.some(n => !Number.isInteger(n) || n < 1 || n > 100)))
       throw new Error(propose ? "Select one to five unique saved page numbers per narration batch" : "Invalid saved page numbers");
-    return this.withSaved(sessionId, canDispatch, async ({ host, jobId, path, project, generationEducation, bytes, check, releaseForGeneration }) => {
+    return this.withSaved(sessionId, canDispatch, async ({ host, jobId, path, project, scriptPackage, generationEducation, bytes, check, releaseForGeneration }) => {
       if (Array.isArray(numbers) && numbers.some(n => n > project.pages.length)) throw new Error("Selected page is not in the saved courseware");
       if (propose && project.source.sha256 !== input.sourceSha256) throw new Error("Saved source changed; read narration context again");
       const selected: number[] = Array.isArray(numbers) ? numbers : project.pages.map((_, i) => i + 1);
@@ -147,7 +154,7 @@ export class CoursewareSavedNarration {
       const approvedPlan = approval?.approval ? parseSceneCoursePlan(JSON.stringify(approval.approval.plan)) : undefined;
       await check();
       const raw = await host.call("courseware.project.context", { sessionId, projectId: project.projectId });
-      const embedded = project.taskType === "import" ? await readNativeTeachingPackage(bytes) : undefined;
+      const embedded = scriptPackage ?? (project.taskType === "import" ? await readNativeTeachingPackage(bytes) : undefined);
       if (embedded && embedded.pages.length !== project.pages.length &&
           (hasEmbeddedTeaching(embedded) || embedded.media.length || embedded.enrichment))
         throw new Error("Native teaching page order differs from saved source");
@@ -213,7 +220,7 @@ export class CoursewareSavedNarration {
           }
         }
         const teachingProject = { ...project, pages: project.pages.map((page, index) =>
-          ({ ...(keepEmbedded ? embedded.pages[index] : page), pageId: page.pageId,
+          ({ ...(keepEmbedded ? embedded.pages[index] : page), pageId: page.pageId, locked: page.locked || !!(keepEmbedded && embedded.pages[index].locked),
             ...(assessments.has(page.pageId) ? { actions: assessmentPages.get(page.pageId) ?? [] } : {}) })) };
         const teachingByPage = new Map(project.pages.flatMap(page => {
           const teaching = sceneTeachingForPage(raw, project, page.pageId);
@@ -255,9 +262,10 @@ export class CoursewareSavedNarration {
           const addEffectIssue = (code: string, message: string, actionId?: string) => effectIssues.push({
             code, pageNumber, pageId: page.pageId, ...(actionId ? { actionId } : {}), message, repair: "narration", repairable: !page.locked,
           });
-          if (!validSpeechAnimationSequence(page.actions.map(action => ({ type: String(action.type),
-            visualCues: Array.isArray(action.visualCues) ? action.visualCues.filter(isCoursewareAttentionCue) : undefined }))))
-            addEffectIssue("ANIMATION_TARGET_CONFLICT", `第 ${pageNumber} 页有顺序冲突的讲解动画。`);
+          const conflict = speechAnimationConflict(page.actions.map(action => ({ id: String(action.id), type: String(action.type),
+            visualCues: Array.isArray(action.visualCues) ? action.visualCues.filter(isCoursewareAttentionCue) : undefined })));
+          if (conflict) addEffectIssue("ANIMATION_TARGET_CONFLICT",
+            `第 ${pageNumber} 页讲解 ${conflict.actionId} 的动画 ${conflict.cueId} 在对象 ${conflict.elementId} 上发生顺序冲突。`, conflict.actionId);
           const effects = { highlight: new Set<string>(), spotlight: new Set<string>(), animation: new Set<string>() };
           for (const action of savedSpeech) {
             const targets = new Set<string>();
@@ -312,27 +320,31 @@ export class CoursewareSavedNarration {
         }
         const materials = await host.call("courseware.material.list", { sessionId });
         await check();
+        const quality = inspectCoursewareTeaching(teachingProject, teachingByPage, new Set([...assessments, ...silent]), nativeSaved || !!keepEmbedded);
         let completion = record(raw) && record(raw.completion) ? raw.completion : undefined;
         if (keepEmbedded && completion && Array.isArray(completion.issues)) {
-          const nativeCodes = new Set(["NARRATION_MISSING", "AUDIO_MISSING", "ATTENTION_PENDING", "MUSIC_PENDING", "VIDEO_PENDING"]);
+          const nativeCodes = new Set(["NARRATION_MISSING", "AUDIO_MISSING", "ATTENTION_PENDING", "MUSIC_PENDING", "VIDEO_PENDING", "EFFECT_MISSING"]);
           const issues = completion.issues.filter(issue => !record(issue) || !nativeCodes.has(String(issue.code)));
+          const requirementsUnknown = completion.issues.some(issue => record(issue) && issue.code === "EFFECT_MISSING" &&
+            typeof issue.pageId === "string" && !teachingByPage.has(issue.pageId) && !assessments.has(issue.pageId) && !silent.has(issue.pageId));
+          issues.push(...quality.issues.filter(issue => issue.code === "EFFECT_MISSING"));
           for (const [index, page] of teachingProject.pages.entries()) {
             if (assessments.has(page.pageId)) continue;
             const add = (code: string, message: string, actionId?: unknown) => issues.push({ code, pageId: page.pageId, pageNumber: index + 1,
-              repair: "source", repairable: false, message, ...(actionId ? { actionId } : {}) });
+              repair: "source", repairable: false, message: `第 ${index + 1} 页${actionId ? "的 " + actionId : ""}：${message}`, ...(actionId ? { actionId } : {}) });
             if (!silent.has(page.pageId) && !hasDetailedNarration(page, true))
-              add("NARRATION_MISSING", "打开课件编辑后，使用逐页讲解工具补齐缺页，或导入自定义讲解词。");
+              add("NARRATION_MISSING", "尚未保存完整讲解文字。");
             for (const action of page.actions) {
-              if (action.type === "speech" && !action.audioAssetId) add("AUDIO_MISSING", "在课件编辑的教学流程中为这段讲解生成语音。", action.id);
-              else if (action.type === "music_slot") add("MUSIC_PENDING", "在课件编辑中检查待采用的音乐。", action.id);
-              else if (action.type === "video_slot") add("VIDEO_PENDING", "在课件编辑中检查待采用的视频。", action.id);
-              else if (action.attention !== undefined) add("ATTENTION_PENDING", "采用语音后，在教学流程中核对聚光、高亮和动画。", action.id);
+              if (action.type === "speech" && !action.audioAssetId) add("AUDIO_MISSING", "这段讲解尚未绑定配音。", action.id);
+              else if (action.type === "music_slot") add("MUSIC_PENDING", "该音乐位置尚未绑定音乐。", action.id);
+              else if (action.type === "video_slot") add("VIDEO_PENDING", "该视频位置尚未绑定视频。", action.id);
+              else if (action.attention !== undefined) add("ATTENTION_PENDING", "该讲解的效果仍待同步。", action.id);
             }
           }
           const actions = teachingProject.pages.filter(page => !assessments.has(page.pageId)).flatMap(page => page.actions);
           const speeches = actions.filter(action => action.type === "speech");
           const audioReady = speeches.filter(action => action.audioAssetId).length;
-          completion = { ...completion, ready: issues.length === 0, issues, counts: { pages: project.pages.length,
+          completion = { ...completion, ready: !requirementsUnknown && issues.length === 0 && (completion.ready === true || completion.issues.length > 0), issues, counts: { pages: project.pages.length,
             speeches: speeches.length, audioReady, audioMissing: speeches.length - audioReady,
             musicClips: actions.filter(action => action.type === "audio_clip").length,
             musicPending: actions.filter(action => action.type === "music_slot").length,
@@ -349,7 +361,6 @@ export class CoursewareSavedNarration {
         if (completion) completion = { ...completion, ready: completion.ready === true && !effectIssues.length && !repairIssues.length && materialCoverage.ready,
           issues: [...(Array.isArray(completion.issues) ? completion.issues : []), ...effectIssues, ...repairIssues, ...materialIssues],
           warnings: [...(Array.isArray(completion.warnings) ? completion.warnings : []), ...objectWarnings] };
-        const quality = inspectCoursewareTeaching(teachingProject, teachingByPage, new Set([...assessments, ...silent]), nativeSaved || !!keepEmbedded);
         return { projectId: project.projectId, sourceRevision: project.source.revision,
           teachingRevision: project.teachingRevision, sourceSha256: project.source.sha256,
           ...(keepEmbedded ? { embeddedTeaching: true } : {}),

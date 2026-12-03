@@ -1,5 +1,7 @@
+import {OriginalIcon} from '../DeckWiseIcon';
+import type {DesktopAuthState} from '../renderer/vendor/packages/shared/src/protocol';
 import {Text,fieldSurface} from './Typography';
-import { cleanup, effect, Image, Scroll, signal, View, setColorScheme, openUrl } from 'nsh';
+import { effect, Image, Scroll, signal, View, setColorScheme, platform } from 'nsh';
 import {Input} from 'nsh/base';
 import {Button,Dialog,Slider} from 'nsh/base';
 import {labels,languageOptions} from './origin/labels';
@@ -8,9 +10,13 @@ import {buildFontOptions,loadSystemFonts} from './origin/fonts';
 import {FONT_SCALE_PRESETS,MIN_FONT_SCALE,MAX_FONT_SCALE,FONT_SCALE_STEP,resolveFontScale} from './origin/font-size';
 import type { Store } from './Desktop';
 import { Toggle, For, Action, Choose, Empty, dialogStyle } from './ui';
-import { host, request, rpc } from './api';
+import { request, rpc } from './api';
 import {ProviderSettings} from './ProviderSettings';
+import {ProviderImport} from './ProviderImport';
+import {HistoryImport} from './HistoryImport';
 import {ShortcutSettings} from './ShortcutSettings';
+import {Projects} from './Projects';
+import {AboutSettings,CommandShellSettings,NetworkSettings} from './SettingsSystem';
 import {localeInfo,resolveLocale} from '../renderer/vendor/packages/i18n/src/index';
 
 function Row(props:{title:string;description?:string;children?:any}) {
@@ -45,33 +51,28 @@ function ManagedContextWindow(props:{s:Store}) {
 }
 export function Settings({s,tab}:{s:Store;tab:string}) {
   const save=(patch:any)=>void s.run(async()=>{await rpc('settings.set',patch);await s.reload();s.notice.set('设置已保存');});
+  const showProviderImport=signal(false);
   const systemFonts=signal<string[]>([]);void loadSystemFonts().then(systemFonts.set).catch(()=>{});
   const settings=()=>s.boot().settings;
   const pageTitle=()=>{const key=SETTINGS_NAV.find(entry=>entry.id===tab)?.titleKey.split('.').pop();return key?(labels.settings as any)[key]:'';};
   return <Scroll class="flex-1"><View class="w-full px-10 pt-14 pb-8 gap-2"><Text class="text-2xl font-semibold text-foreground pb-7">{pageTitle()}</Text>
     <If when={tab==='general'}><Section title={labels.settings.appearance}>
       <Row title={labels.settings.theme} description={labels.settings.themeDesc}><Choose label={labels.settings.theme} value={settings().theme??'system'} options={ [['system',labels.settings.themeSystem],['light',labels.settings.themeLight],['dark',labels.settings.themeDark]] } onChange={value=>{setColorScheme(value as 'system'|'light'|'dark');save({theme:value});}}/></Row>
-      <Row title={labels.settings.language}><LanguagePicker value={settings().language??'zh-CN'} system={s.boot().systemLanguage} onChange={value=>save({language:value})}/></Row>
+      <Row title={labels.settings.language}><LanguagePicker value={settings().language??'zh-CN'} system={s.boot().systemLanguage} onChange={value=>void s.run(()=>s.setLanguage(value))}/></Row>
       <Row title={labels.settings.font}><Choose label={labels.settings.font} value={settings().fontFamily??''} options={buildFontOptions(systemFonts(),settings().fontFamily).map(font=>[font.value,font.label])} onChange={value=>save({fontFamily:value})}/></Row>
       <Row title={labels.settings.fontSize} description={labels.settings.fontSizeDesc}><View class="gap-2"><View class="flex-row rounded-full bg-secondary p-1 gap-1">{Object.entries(FONT_SCALE_PRESETS).map(([key,value])=><Action label={(labels.settings as any)[{small:'fontSizeSmall',default:'fontSizeDefault',large:'fontSizeLarge',xl:'fontSizeXl'}[key]!]} primary={resolveFontScale(settings())===value} onPress={()=>save({fontScale:value})}/>)}</View><View class="flex-row items-center gap-3"><Slider accessibilityLabel={labels.settings.fontSizeScale} value={resolveFontScale(settings())} min={MIN_FONT_SCALE} max={MAX_FONT_SCALE} step={FONT_SCALE_STEP} onChangeEnd={event=>save({fontScale:event.value})} class="w-[200px]" trackClass="h-5 justify-center" indicatorClass="h-1 rounded-full bg-border" rangeClass="bg-foreground" thumbClass="h-3 w-3 rounded-full bg-foreground"/><Text class="text-xs text-muted-foreground">{Math.round(resolveFontScale(settings())*100)}%</Text></View></View></Row>
-    </Section></If>
-    <If when={tab==='ai'}><Section title="默认值">
-      <Row title={labels.settings.enterToSend} description={labels.settings.enterToSendDesc}><Toggle label="回车发送消息" checked={settings().enterToSend!==false} onChange={value=>save({enterToSend:value})}/></Row>
-      <Row title={labels.settings.largePasteThreshold} description={labels.settings.largePasteThresholdDesc}><Action label={String(Number.isInteger(settings().largePasteThreshold)&&settings().largePasteThreshold>=1&&settings().largePasteThreshold<=1000000?settings().largePasteThreshold:600)} onPress={()=>s.edit(labels.settings.largePasteThreshold,[{id:'threshold',label:labels.settings.largePasteThreshold,value:String(settings().largePasteThreshold??600),required:true}],async values=>{const value=Number(values.threshold);if(!Number.isInteger(value)||value<1||value>1000000)throw Error('请输入 1 到 1000000 之间的整数');await rpc('settings.set',{largePasteThreshold:value});await s.reload();})}/></Row>
-      <Row title={labels.settings.thinkingDisplayMode} description={labels.settings.thinkingDisplayModeDesc}><Choose label={labels.settings.thinkingDisplayMode} value={settings().thinkingDisplayMode==='compact'?'compact':'detailed'} options={ [['detailed','详细'],['compact','精简']] } onChange={value=>save({thinkingDisplayMode:value})}/></Row>
-      <Row title={labels.settings.contextUsageDisplay}><Choose label={labels.settings.contextUsageDisplay} value={settings().contextUsageDisplay==='used'?'used':'remaining'} options={ [['remaining',labels.settings.contextUsageDisplayRemaining],['used',labels.settings.contextUsageDisplayUsed]] } onChange={value=>save({contextUsageDisplay:value})}/></Row>
-      <Row title="默认对话模式"><Choose label="默认对话模式" value={settings().defaultMode??'agent'} options={ [['agent','Agent'],['plan','Plan'],['goal','Goal'],['chat','只读对话']] } onChange={value=>save({defaultMode:value})}/></Row>
-      <Row title="默认权限策略"><Choose label="默认权限策略" value={settings().defaultPermissionMode??'auto'} options={ [['auto','自动'],['ask','手动确认']] } onChange={value=>save({defaultPermissionMode:value})}/></Row>
-
-      <Row title="上下文压缩"><Toggle label="上下文压缩" checked={settings().contextCompaction?.enabled!==false} onChange={value=>save({contextCompaction:{...settings().contextCompaction,enabled:value}})}/></Row>
-      <Row title="保留最近上下文" description={String(settings().contextCompaction?.keepRecentTokens??20000)+' tokens'}><Action label="调整上下文" onPress={()=>s.edit('上下文压缩',[{id:'keepRecentTokens',label:'保留 Token 数',value:settings().contextCompaction?.keepRecentTokens??20000},{id:'reserveTokens',label:'预留 Token 数',value:settings().contextCompaction?.reserveTokens??16384}],async v=>{await rpc('settings.set',{contextCompaction:{...settings().contextCompaction,keepRecentTokens:Number(v.keepRecentTokens),reserveTokens:Number(v.reserveTokens)}});await s.reload();})}/></Row>
-      <Row title="语音与图片" description="报价、生成结果和重试状态与具体课件绑定。"><Action label="打开教学面板" onPress={()=>s.go('teaching')}/></Row>
-    </Section></If>
-    <If when={tab==='shortcuts'}><ShortcutSettings s={s}/></If>
-    <If when={tab==='agent'}><Section title="模型与服务商" description="密钥保存在独立业务内核，不返回给界面。">
-      <ProviderSettings s={s} managedContext={<ManagedContextWindow s={s}/>}/>
+    </Section><NetworkSettings s={s}/>
+      <If when={platform.os!=='macos'}>
+        <Section title={labels.settings.closeBehaviorTitle}>
+          <Row title={labels.settings.closeBehaviorTitle} description={labels.settings.closeBehaviorDesc}>
+            <Choose label={labels.settings.closeBehaviorTitle} value={settings().closeBehavior??'tray'} options={ [['tray',labels.settings.closeBehaviorTray],['quit',labels.settings.closeBehaviorQuit]] } onChange={value=>save({closeBehavior:value})}/>
+          </Row>
+        </Section>
+      </If>
+    </If>
+    <If when={tab==='ai'}><Section title={labels.settings.speechTitle}>
       <For each={['transcribe','synthesize'] as const}>{role=>{
-        const synthesize=role==='synthesize', title=synthesize?'语音合成':'音频转写';
+        const synthesize=role==='synthesize', title=synthesize?labels.settings.speechSynthesize:labels.settings.speechTranscribe;
         const binding=()=>settings().speech?.[role];
         return <Row title={title} description={binding()?.modelId||(synthesize?'使用服务商的语音模型朗读文字。':'将 Chat 中的音频附件转成草稿文字。')}>
           <Action label={'配置'+title} onPress={()=>s.edit('配置'+title,[
@@ -93,20 +94,79 @@ export function Settings({s,tab}:{s:Store;tab:string}) {
           })}/></If>
         </Row>;
       }}</For>
+    </Section><Section title={labels.settings.defaultsTitle}>
+      <CommandShellSettings s={s}/>
+      <Row title={labels.settings.linkOpenTarget}><Choose label={labels.settings.linkOpenTarget} value={settings().linkOpenTarget??'workpanel'} options={ [['workpanel',labels.settings.linkOpenTargetWorkpanel],['external',labels.settings.linkOpenTargetExternal]] } onChange={value=>save({linkOpenTarget:value})}/></Row>
+      <Row title={labels.settings.enterToSend} description={labels.settings.enterToSendDesc}><Toggle label="回车发送消息" checked={settings().enterToSend!==false} onChange={value=>save({enterToSend:value})}/></Row>
+      <Row title={labels.settings.largePasteThreshold} description={labels.settings.largePasteThresholdDesc}><Action label={String(Number.isInteger(settings().largePasteThreshold)&&settings().largePasteThreshold>=1&&settings().largePasteThreshold<=1000000?settings().largePasteThreshold:600)} onPress={()=>s.edit(labels.settings.largePasteThreshold,[{id:'threshold',label:labels.settings.largePasteThreshold,value:String(settings().largePasteThreshold??600),required:true}],async values=>{const value=Number(values.threshold);if(!Number.isInteger(value)||value<1||value>1000000)throw Error('请输入 1 到 1000000 之间的整数');await rpc('settings.set',{largePasteThreshold:value});await s.reload();})}/></Row>
+      <Row title={labels.settings.thinkingDisplayMode} description={labels.settings.thinkingDisplayModeDesc}><Choose label={labels.settings.thinkingDisplayMode} value={settings().thinkingDisplayMode==='compact'?'compact':'detailed'} options={ [['detailed','详细'],['compact','精简']] } onChange={value=>save({thinkingDisplayMode:value})}/></Row>
+      <Row title={labels.settings.contextUsageDisplay}><Choose label={labels.settings.contextUsageDisplay} value={settings().contextUsageDisplay==='used'?'used':'remaining'} options={ [['remaining',labels.settings.contextUsageDisplayRemaining],['used',labels.settings.contextUsageDisplayUsed]] } onChange={value=>save({contextUsageDisplay:value})}/></Row>
+      <Row title="默认对话模式"><Choose label="默认对话模式" value={settings().defaultMode??'agent'} options={ [['agent','Agent'],['plan','Plan'],['goal','Goal'],['chat','只读对话']] } onChange={value=>save({defaultMode:value})}/></Row>
+      <Row title="默认权限策略"><Choose label="默认权限策略" value={settings().defaultPermissionMode??'auto'} options={ [['auto','自动'],['ask','手动确认']] } onChange={value=>save({defaultPermissionMode:value})}/></Row>
+
+      <Row title="上下文压缩"><Toggle label="上下文压缩" checked={settings().contextCompaction?.enabled!==false} onChange={value=>save({contextCompaction:{...settings().contextCompaction,enabled:value}})}/></Row>
+      <Row title="保留最近上下文" description={String(settings().contextCompaction?.keepRecentTokens??20000)+' tokens'}><Action label="调整上下文" onPress={()=>s.edit('上下文压缩',[{id:'keepRecentTokens',label:'保留 Token 数',value:settings().contextCompaction?.keepRecentTokens??20000},{id:'reserveTokens',label:'预留 Token 数',value:settings().contextCompaction?.reserveTokens??16384}],async v=>{await rpc('settings.set',{contextCompaction:{...settings().contextCompaction,keepRecentTokens:Number(v.keepRecentTokens),reserveTokens:Number(v.reserveTokens)}});await s.reload();})}/></Row>
+      <Row title="语音与图片" description="报价、生成结果和重试状态与具体课件绑定。"><Action label="打开教学面板" onPress={()=>s.go('teaching')}/></Row>
     </Section></If>
-    <If when={tab==='import'}><Section title="导入" description="导入到独立项目后，原始文件不会被编辑。"><Row title="PPTX 课件" description="使用任务导入已有课件，保留图片与教学信息。"><Action label="新建导入任务" onPress={()=>s.newTask(undefined,'import')}/></Row><Row title="其他 Agent 会话" description="导入已复制到 deckwise-next 的会话文件，历史工具调用只作为记录保留。"><Action label="导入历史对话" onPress={()=>s.edit('导入历史对话',[{id:'source',label:'来源',value:'pi',options:[['pi','Pi Agent'],['codex','Codex'],['claude-code','Claude Code'],['opencode','OpenCode']]},{id:'path',label:'会话文件路径',required:true},{id:'title',label:'对话标题'},{id:'projectPath',label:'导入到项目',value:s.boot().projects[0]?.path,options:s.boot().projects.map((project:any)=>[project.path,project.name])}],async value=>{const result=await request('/api/import/session',value);await s.reload();await s.select(result.sessionId);})}/></Row></Section></If>
-    <If when={tab==='projects'}><Section title="项目"><Row title="项目与任务" description={`${s.boot().projects.length} 个独立项目`}><Action label="管理项目" onPress={()=>s.go('projects')}/></Row><Row title="存储位置" description="所有项目、SQLite 和扩展文档都保存在 deckwise-next/data/native。"/></Section></If>
+    <If when={tab==='shortcuts'}><ShortcutSettings s={s}/></If>
+    <If when={tab==='agent'}><Section title="模型与服务商" description="密钥保存在独立业务内核，不返回给界面。">
+      <ProviderSettings s={s} managedContext={<ManagedContextWindow s={s}/>}/>
+
+    </Section></If>
+    <If when={tab==='import'}>
+      <Section title={labels.settings.importTitle}><HistoryImport s={s}/></Section>
+      <Section title={labels.settings.importModelsTitle}>
+        <Row title="模型配置"><Action label="导入模型配置" onPress={()=>showProviderImport.set(true)}/></Row>
+        <If when={showProviderImport()}><ProviderImport onClose={()=>showProviderImport.set(false)} onImported={s.reload}/></If>
+      </Section>
+<Section title="导入" description="导入到独立项目后，原始文件不会被编辑。"><Row title="PPTX 课件" description="使用任务导入已有课件，保留图片与教学信息。"><Action label="新建导入任务" onPress={()=>s.newTask(undefined,'import')}/></Row><Row title="其他 Agent 会话" description="导入已复制到 deckwise-next 的会话文件，历史工具调用只作为记录保留。"><Action label="导入历史对话" onPress={()=>s.edit('导入历史对话',[{id:'source',label:'来源',value:'pi',options:[['pi','Pi Agent'],['codex','Codex'],['claude-code','Claude Code'],['opencode','OpenCode']]},{id:'path',label:'会话文件路径',required:true},{id:'title',label:'对话标题'},{id:'projectPath',label:'导入到项目',value:s.boot().projects[0]?.path,options:s.boot().projects.map((project:any)=>[project.path,project.name])}],async value=>{const result=await request('/api/import/session',value);await s.reload();await s.select(result.sessionId);})}/></Row></Section>
+    </If>
+    <If when={tab==='projects'}><Projects s={s} inSettings/></If>
     <If when={tab==='account'}><Account s={s}/></If>
-    <If when={tab==='about'}><Section title="DeckWise Next" description="NSH 原生界面 · Pi Durable Agent · WiseOffice 编辑器"><Row title="业务内核" description={s.boot().hostVersion?"Host Core "+s.boot().hostVersion:"Host Core"}/><Row title="页面参照" description="原版页面代码保存在独立 renderer 快照中，用于逐项比对。"/><Row title="版本更新" description="本地开发版本，无自动发布通道。"><Action label="版本说明" onPress={()=>s.edit('版本说明',[{id:'notes',label:'0.1.0',value:'NSH 原生工作区、Pi Durable 会话、WiseOffice 与真实 Host 业务接入。\n详细验收状态见 docs/native-migration-status.md。',multiline:true}],async()=>{})}/></Row></Section></If>
+    <If when={tab==='about'}><AboutSettings s={s}/></If>
   </View></Scroll>;
 }
 function Account({s}:{s:Store}) {
-  const qrRevision=signal(0),busy=signal(false);let stopped=false;let timer:ReturnType<typeof setTimeout>;
-  const refresh=async()=>{const state=s.boot().auth;if(state.status!=='waitingForScan'||stopped)return;try{const auth=await request('/api/auth/poll',{ticket:state.ticket});if(!stopped){s.boot.set({...s.boot(),auth});if(auth.status==='authenticated')await s.reload();}}catch(cause){if(!stopped)s.error.set(String(cause));}if(!stopped)timer=setTimeout(()=>void refresh(),2000);};
-  const start=async()=>{busy.set(true);try{const auth=await request('/api/auth/start',{});s.boot.set({...s.boot(),auth});qrRevision.set(qrRevision()+1);clearTimeout(timer);void refresh();}finally{busy.set(false);}};
-  cleanup(()=>{stopped=true;clearTimeout(timer);});
-  return <Section title="账户" description="本应用独立登录，不刷新或修改原 DeckWise 的登录会话。">
-    <If when={s.boot().auth.status==='authenticated'}><Row title={s.boot().auth.profile?.nickname??s.boot().auth.profile?.name??'已登录'} description="账户已连接"><Action label="退出登录" onPress={()=>void s.run(async()=>{await request('/api/auth/logout',{});await s.reload();})}/></Row></If>
-    <If when={s.boot().auth.status!=='authenticated'}><View class="items-center gap-4 py-8"><If when={s.boot().auth.status==='waitingForScan'}><Image src={`${host}/api/auth/qr.png?v=${qrRevision()}`} class="h-[256px] w-[256px]" accessibilityLabel="微信登录二维码"/><Text class="text-sm text-muted-foreground">使用微信扫码登录</Text></If><Action label={busy()?'获取中…':'获取登录二维码'} disabled={busy()} primary onPress={()=>void s.run(start)}/><If when={!!s.boot().auth.message}><Text class="text-xs text-destructive">{s.boot().auth.message}</Text></If></View></If>
-  </Section>;
+  const auth = ():DesktopAuthState => s.boot().auth;
+  const profile = () => {const current=auth();return current.status==='authenticated'?current.profile:undefined;};
+  const busy = signal(false), error = signal(''), brokenAvatar = signal('');
+  const copy = labels.settings;
+  const logout = async () => {
+    if (busy()) return;
+    busy.set(true);
+    error.set('');
+    try {
+      await s.logout();
+    } catch (cause) {
+      error.set(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      busy.set(false);
+    }
+  };
+  const avatar = () => {
+    try {
+      const url=new URL(profile()?.avatarUrl??'');
+      return url.protocol==='https:'&&!url.username&&!url.password&&url.hostname==='trainwise.oss-cn-beijing.aliyuncs.com'&&url.href!==brokenAvatar()?url.href:'';
+    }catch{return '';}
+  };
+  const role = () => profile()?.role==='SUPER_ADMIN'?copy.accountRoleSuperAdmin:profile()?.role==='ADMIN'?copy.accountRoleAdmin:profile()?.role||copy.accountUnknown;
+  const edition = () => profile()?.edition==='EDUCATION'?copy.accountEducationEdition:profile()?.edition||copy.accountUnknown;
+
+  return <View class="gap-3">
+    <If when={!!profile()}>
+      <View class="flex-row items-center gap-4 rounded-2xl bg-muted px-4 py-4">
+        <View class="h-12 w-12 rounded-full bg-secondary items-center justify-center overflow-hidden">
+          <If when={!!avatar()}><Image src={avatar()} accessibilityLabel="账户头像" onError={()=>brokenAvatar.set(avatar())} class="h-12 w-12 rounded-full"/></If>
+          <If when={!avatar()}><OriginalIcon name="IconUser" size={24}/></If>
+        </View>
+        <View class="flex-1 gap-1"><Text class="text-base font-semibold text-foreground">{profile()?.userName||copy.accountUnknown}</Text><Text class="text-sm text-muted-foreground">{profile()?.tenantName||copy.accountUnknown}</Text></View>
+      </View>
+      <Row title={copy.accountName}><Text class="text-sm text-foreground">{profile()?.userName||copy.accountUnknown}</Text></Row>
+      <Row title={copy.accountSchool}><Text class="text-sm text-foreground">{profile()?.tenantName||copy.accountUnknown}</Text></Row>
+      <Row title={copy.accountRole}><Text class="text-sm text-foreground">{role()}</Text></Row>
+      <Row title={copy.accountEdition}><Text class="text-sm text-foreground">{edition()}</Text></Row>
+      <View class="items-start"><Action label={busy()?copy.accountLoggingOut:copy.accountLogout} disabled={busy()} onPress={()=>void logout()}/></View>
+    </If>
+    <If when={!!error()}><Text class="text-sm text-destructive" role="alert">{error()}</Text></If>
+  </View>;
 }

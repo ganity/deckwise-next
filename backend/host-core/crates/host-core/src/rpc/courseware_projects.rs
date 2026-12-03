@@ -29,6 +29,18 @@ mod workflow;
 mod params;
 use params::*;
 
+pub(super) fn list_task_types(
+    db: &crate::db::Database,
+) -> anyhow::Result<std::collections::HashMap<String, String>> {
+    let mut stmt = db.conn().prepare_cached(
+        "SELECT kv.key, json_extract(kv.value_json, '$.taskType')
+         FROM kv JOIN sessions ON sessions.id = kv.key
+         WHERE kv.ns = ?1 AND json_extract(kv.value_json, '$.taskType') IN ('plain', 'scene', 'import')",
+    )?;
+    let rows = stmt.query_map([TASK_NAMESPACE], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn error(error: anyhow::Error) -> JsonRpcError {
     let message = error.to_string();
     let kind = message.split(':').next().unwrap_or("INTERNAL");
@@ -203,9 +215,68 @@ pub(super) async fn handle(
                 }
                 task["storyFirst"] = json!(true);
             }
+            if let Some(pages) = &p.script_pages {
+                if p.story_first
+                    || p.task_type == "import"
+                    || pages.is_empty()
+                    || pages.len() > 30
+                    || pages.iter().map(|page| page.segments.len()).sum::<usize>() > 1000
+                    || serde_json::to_vec(pages).map_err(invalid)?.len() > 2 * 1024 * 1024
+                    || pages.iter().enumerate().any(|(index, page)| {
+                        page.page_number != index + 1
+                            || page.segments.is_empty()
+                            || page.segments.len() > 1000
+                            || page.segments.iter().any(|text| {
+                                text.trim().is_empty()
+                                    || text.encode_utf16().count() > 4000
+                                    || text.contains('\0')
+                            })
+                    })
+                {
+                    return Err(rpc_err(
+                        1002,
+                        "Invalid paginated narration script",
+                        "COURSEWARE_INVALID",
+                    ));
+                }
+                task["scriptPages"] = json!(pages);
+                task["educationContext"]["bodyPageLimit"] = json!(pages.len());
+            }
             let session = crate::sessions::get_session(&state.db, &p.session_id)
                 .map_err(error)?
                 .ok_or_else(|| rpc_err(1007, "session not found", "SESSION_NOT_FOUND"))?;
+            if let Some(creation) = p.creation {
+                if creation.brief.encode_utf16().count() > 4000
+                    || creation.script_name.as_ref().is_some_and(|name| {
+                        p.script_pages.is_none()
+                            || name.contains(['/', '\\', '\0'])
+                            || name.encode_utf16().count() > 255
+                    })
+                {
+                    return Err(rpc_err(
+                        1002,
+                        "Invalid task creation details",
+                        "COURSEWARE_INVALID",
+                    ));
+                }
+                let mode = if p.task_type == "import" {
+                    "import"
+                } else if p.script_pages.is_some() {
+                    "script"
+                } else if p.story_first {
+                    "story"
+                } else {
+                    "direct"
+                };
+                task["creation"] = json!({
+                    "mode": mode,
+                    "brief": creation.brief,
+                    "scriptName": creation.script_name,
+                    "usesDefaultModel": creation.uses_default_model,
+                    "providerId": session.summary.provider_id,
+                    "modelId": session.summary.model_id,
+                });
+            }
             let current = state
                 .db
                 .kv_get(TASK_NAMESPACE, &p.session_id)
@@ -300,6 +371,12 @@ pub(super) async fn handle(
                     "COURSEWARE_CONFLICT",
                 ));
             }
+            if task["scriptPages"]
+                .as_array()
+                .is_some_and(|pages| p.education_context.body_page_limit != Some(pages.len() as u8))
+            {
+                return Err(rpc_err(1002, "Body pages must match the supplied narration script; assessments are additional", "COURSEWARE_INVALID"));
+            }
             if current.body_page_limit.is_some() && p.education_context.body_page_limit.is_none() {
                 return Err(rpc_err(
                     1002,
@@ -342,17 +419,17 @@ pub(super) async fn handle(
                     "COURSEWARE_INVALID",
                 ));
             }
-            task["educationContext"] =
-                serde_json::to_value(p.education_context).map_err(invalid)?;
-            if editing_import_audience {
-                task["importAudienceUpdated"] = json!(true);
-            }
-            if serde_json::to_vec(&task).map_err(invalid)?.len() > 4096 {
+            let education_context = serde_json::to_value(p.education_context).map_err(invalid)?;
+            if serde_json::to_vec(&education_context).map_err(invalid)?.len() > 4096 {
                 return Err(rpc_err(
                     1002,
                     "Teaching requirements exceed limits",
                     "COURSEWARE_INVALID",
                 ));
+            }
+            task["educationContext"] = education_context;
+            if editing_import_audience {
+                task["importAudienceUpdated"] = json!(true);
             }
             state
                 .db

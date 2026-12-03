@@ -26,9 +26,13 @@ import {reduceTranscriptScroll,TRANSCRIPT_REPIN_THRESHOLD_PX} from './renderer/v
 
 const followLatest = { autoscrollToBottomThreshold: TRANSCRIPT_REPIN_THRESHOLD_PX };
 const keepReadingPosition = {};
+const HISTORY_LOAD_THRESHOLD_PX = 64;
 const rowContainsEntry=(row:ChatRow,id:string)=>row.kind==='message'
   ? row.entry.id===id
   : row.responses.some(entry=>entry.id===id)||row.process.some(step=>step.entry.id===id);
+const anchorEntry=(row:ChatRow)=>row.kind==='message'
+  ? row.entry.id
+  : row.responses.find(entry=>entry.id!=='live-answer')?.id??row.process[0]?.entry.id;
 function sameChatValue(left:unknown,right:unknown):boolean {
   if(left===right)return true;
   if(!left||!right||typeof left!=='object'||typeof right!=='object'||Array.isArray(left)!==Array.isArray(right))return false;
@@ -131,7 +135,8 @@ export function NativeChat(props: { sessionId: string; s?:Store; enterToSend?: b
     }}catch{if(!canceled)retry=setTimeout(()=>void check(),5000);}};
     void check();return()=>{canceled=true;if(retry)clearTimeout(retry);};
   });
-  const earlier=signal<number|null>(null),historySlot=signal(false),historyLoading=signal(false),searchTruncated=signal(false),searchCursor=signal(""),searchMorePending=signal(false),hits=signal<{id:string;text:string}[]>([]),hitIndex=signal(-1),located=signal(''),branches=signal<any>({families:{}});
+  const earlier=signal<number|null>(null),historyLoading=signal(false),searchTruncated=signal(false),searchCursor=signal(""),searchMorePending=signal(false),hits=signal<{id:string;text:string}[]>([]),hitIndex=signal(-1),located=signal(''),branches=signal<any>({families:{}});
+  const loadingOlderMessages=signal(false);
   const reveal=signal<{id:string;request:number}|null>(null);let revealRequest=0;
   const clearLocation=()=>{searchGeneration++;located.set('');reveal.set(null);};
   let list:ListRef|undefined,initialized=false;
@@ -176,6 +181,7 @@ export function NativeChat(props: { sessionId: string; s?:Store; enterToSend?: b
       wasPinned:followingLatest(),
     });
     followingLatest.set(pinned);
+    if(event.offset.y<=HISTORY_LOAD_THRESHOLD_PX&&event.offset.y<previous.offset.y)void loadOlderMessages();
   };
   const pauseTranscriptFollow=()=>{
     pendingPosition=undefined;
@@ -211,18 +217,46 @@ export function NativeChat(props: { sessionId: string; s?:Store; enterToSend?: b
     if(live)next.push(live);
     entries.set(next);
   };
-  const loadEarlier=async(isCurrent=()=>true)=>{
+  const loadEarlier=async(isCurrent=()=>true,preserveReading=false)=>{
     const before=earlier();
     if(before===null)return;
     const startedRevision=revision,active=branches().active;
     const result=await request('/api/chat/history?id='+props.sessionId+'&before='+before);
+    const viewport=preserveReading&&!followingLatest()&&isCurrent()&&result.entries.length?list:undefined;
+    const position=viewport?await viewport.measureScrollPosition().catch(()=>null):null;
     if(stopped||!isCurrent())return;
     if(startedRevision!==revision||active!==branches().active)throw Error('历史版本已改变，请重新操作');
     if(before!==earlier())return;
     const current=entries(),known=new Set(current.map(entry=>entry.id));
     const older=(result.entries as ChatEntry[]).filter(entry=>!known.has(entry.id));
-    if(older.length)entries.set([...older,...current]);
+    if(older.length){
+      const row=position&&transcript()[position.index];
+      entries.set([...older,...current]);
+      if(row&&position&&viewport===list&&!followingLatest()){
+        const entry=anchorEntry(row);
+        const index=transcript().findIndex(next=>entry?rowContainsEntry(next,entry):next.id===row.id);
+        if(index>=0){
+          // At offset zero the native list can stay at the newly prepended first row.
+          previousScroll=undefined;
+          viewport?.scrollToIndex({index,viewOffset:-position.offset,animated:false});
+        }
+      }
+    }
     earlier.set(result.before??null);
+  };
+  const loadOlderMessages=async()=>{
+    if(stopped||!initialized||pendingPosition||earlier()===null||historyLoading()||queuePending())return;
+    const startedRevision=revision;
+    const current=()=>!stopped&&revision===startedRevision;
+    followingLatest.set(false);
+    historyLoading.set(true);
+    loadingOlderMessages.set(true);
+    try{await loadEarlier(current,true);}
+    catch(cause){if(current())error.set(cause instanceof Error?cause.message:String(cause));}
+    finally{
+      historyLoading.set(false);
+      loadingOlderMessages.set(false);
+    }
   };
   const restorePosition=async(position:TranscriptPosition)=>{
     const startedRevision=revision;
@@ -364,7 +398,7 @@ export function NativeChat(props: { sessionId: string; s?:Store; enterToSend?: b
       const live=nextEntries?liveReply(nextEntries):state.liveEntry;
       runId.set(state.runId??null);mergeSnapshot(live&&nextEntries?nextEntries.slice(0,-1):nextEntries,live);
       const nextBranches=state.revisions??{families:{}};if(!sameChatValue(branches(),nextBranches))branches.set(nextBranches);
-      if(firstState){earlier.set(state.before??null);historySlot.set(earlier()!==null);initialized=true;}
+      if(firstState){earlier.set(state.before??null);initialized=true;}
       if(props.s&&entries()!==checkedNarrationEntries){
         checkedNarrationEntries=entries();
         const savedKey=savedNarrationKey(checkedNarrationEntries);
@@ -528,7 +562,7 @@ export function NativeChat(props: { sessionId: string; s?:Store; enterToSend?: b
       let anchor:TranscriptPosition['anchor'];
       if(firstVisible){
         const row=firstVisible.item;
-        const entryId=row.kind==='message'?row.entry.id:row.responses.find(entry=>entry.id!=='live-answer')?.id??row.process[0]?.entry.id;
+        const entryId=anchorEntry(row);
         const inset=measuredAnchor?.rowId===firstVisible.key?measuredAnchor.top+measuredAnchor.offset-offset:0;
         anchor={rowId:firstVisible.key,entryId:entryId==='live-answer'?undefined:entryId,inset};
       }
@@ -541,14 +575,28 @@ export function NativeChat(props: { sessionId: string; s?:Store; enterToSend?: b
     controller.abort();
   });
 
+  const openChatLink = (url:string) => {
+    const store=props.s;
+    const target=chatLinkTarget(url,session()?.projectPath);
+    if(target?.kind==='url'){
+      if(!store||store.boot().settings.linkOpenTarget==='external')void openUrl(target.url);
+      else void store.run(()=>store.openBrowser(target.url,props.sessionId));
+    }else if(target?.kind==='file'&&store)void store.run(()=>store.openChatFileRef(target,props.sessionId));
+  };
+
   return <View testID="chat-surface" class="flex-1 flex-col min-w-0 min-h-0 bg-white dark:bg-[#181818]">
                   <If when={!entries().length&&!importTask()}><View class="flex-1 justify-center pb-8"><HomeHero s={props.s} onChoose={prompt=>{draft.set(prompt);setTimeout(()=>{if(!stopped){composerInput?.focus();composerInput?.setSelection(prompt.length);}},0);}}/></View></If>
                   <If when={!!props.s&&!!importTask()?.sourcePath&&awaitingFirstTurn()}><CoursewareImportStart s={props.s!} id={props.sessionId} task={importTask()!} blocked={coursewareBlocked()} readOnly={session()?.mode==='chat'} onSend={sendCourseware}/></If>
                   <If when={entries().length > 0&&(!importTask()||!awaitingFirstTurn())}>
                     <If when={searchOpen()}><View class="px-6 py-1 flex-row gap-2 items-center"><Input autoFocus accessibilityLabel="查找当前对话" placeholder="查找全部历史消息…" value={search()} onChange={event=>{searchGeneration++;search.set(event.value);clearLocation();hits.set([]);searchTruncated.set(false);searchCursor.set("");hitIndex.set(-1);}} onSubmit={()=>void find()} class="h-7 flex-1 text-xs text-muted-foreground"/><Action label="查找历史" disabled={historyLoading()||!search().trim()} onPress={()=>void find()}/><If when={hits().length>0}><Text class="text-xs text-muted-foreground">{hitIndex()+1} / {hits().length}{searchTruncated()?"（仅显示最近匹配）":""}</Text><Action label="上个匹配" disabled={historyLoading()} onPress={()=>void stepHit(-1)}/><Action label="下个匹配" disabled={historyLoading()} onPress={()=>void stepHit(1)}/></If><If when={!!searchCursor()}><Action label="加载更早匹配" disabled={searchMorePending()} onPress={()=>void loadMoreHits()}/></If><Action label="回到最新" onPress={()=>jumpToLatest(false)}/><Button accessibilityLabel="关闭当前对话搜索" onPress={()=>{clearLocation();searchOpen.set(false);}} class="h-7 w-7 items-center justify-center"><OriginalIcon name="IconClose" size={14}/></Button></View></If>
-                    <If when={historySlot()}><View class="h-8 self-center"><If when={earlier()!==null}><Action label={historyLoading()?'加载历史中…':'加载更早消息'} disabled={historyLoading()} onPress={()=>{pendingPosition=undefined;historyLoading.set(true);void loadEarlier().catch(cause=>error.set(cause.message)).finally(()=>historyLoading.set(false));}}/></If></View></If>
-                    <View selectable onSelectionChange={event=>{if(event.text&&busy()&&followingLatest())pauseTranscriptFollow();}} class="flex-1 min-h-0"><List testID="transcript-list" onScroll={onTranscriptScroll} onViewableItemsChange={trackVisible} ref={setTranscriptList} each={transcript()} keyExtractor={(row) => row.id} estimatedItemSize={100} maintainVisibleContentPosition={followingLatest()?followLatest:keepReadingPosition} class="flex-1 min-h-0 py-4">
-                      {(row) => <View ref={ref=>{if(ref)rowRefs.set(row().id,ref);else rowRefs.delete(row().id);}} class={located()&&rowContainsEntry(row(),located())?'bg-secondary/60 rounded-lg':''}><If when={row().kind==='assistant-turn'}><AssistantTurn workspacePath={session()?.projectPath} onLinkPress={url=>{const target=chatLinkTarget(url,session()?.projectPath);if(target?.kind==='url')props.s?void props.s.run(()=>props.s!.openBrowser(target.url,props.sessionId)):void openUrl(target.url);else if(target?.kind==='file'&&props.s)void props.s.run(()=>props.s!.openChatFileRef(target,props.sessionId));}} onManualDisclosure={pauseTranscriptFollow} turn={()=>row() as ChatTurn} disclosures={turnDisclosures} reveal={()=>reveal()} onFork={props.s?id=>void props.s!.run(async()=>{const result=await request('/api/chat/fork',{sessionId:props.sessionId,entryId:id});await props.s!.reload();await props.s!.select(result.session.id);}):undefined} onRetry={id=>void retryResponse(id).catch(cause=>error.set(cause instanceof Error?cause.message:String(cause)))} retryDisabled={busy()||sending()||!!compacting()||queuePending()||historyLoading()}/></If><If when={row().kind==='message'}><ChatMessage entry={()=>(row() as {entry:ChatEntry}).entry} sessionId={props.sessionId} workspacePath={session()?.projectPath} onLinkPress={url=>{const target=chatLinkTarget(url,session()?.projectPath);if(target?.kind==='url')props.s?void props.s.run(()=>props.s!.openBrowser(target.url,props.sessionId)):void openUrl(target.url);}} onRevise={props.s?editMessage:undefined} onEditingChange={active=>editingMessage.set(active?(row() as {entry:ChatEntry}).entry.id:'')} revisions={branches().families?.[(row() as {entry:ChatEntry}).entry.id]??[]} activeConversation={branches().active} activeRevision={branches().activeVersions?.[(row() as {entry:ChatEntry}).entry.id]} revisionDisabled={busy()||sending()||!!compacting()||queuePending()||(!!editingMessage()&&editingMessage()!==(row() as {entry:ChatEntry}).entry.id)} onActivateRevision={index=>void props.s?.run(()=>revise({action:'activate',entryId:(row() as {entry:ChatEntry}).entry.id,index}))} onOpenFileRef={props.s?file=>void props.s!.run(()=>props.s!.openChatFileRef(file,props.sessionId)):undefined} onOpenAttachment={props.s?file=>void props.s!.run(()=>props.s!.openAttachment(file,props.sessionId)):undefined} located={located()===(row() as {entry:ChatEntry}).entry.id} disclosures={disclosures}/></If></View>}
+                    <View selectable onSelectionChange={event=>{if(event.text&&busy()&&followingLatest())pauseTranscriptFollow();}}
+                      onWheel={event=>{if(event.delta.y<0&&!event.modifiers.control&&(previousScroll?.offset.y??0)<=0)void loadOlderMessages();}}
+                      class="flex-1 min-h-0">
+                      <If when={loadingOlderMessages()}><View style={{position:'absolute',top:4,zIndex:1,pointerEvents:'none'}} class="self-center rounded-md bg-background px-3 py-1">
+                        <Text accessibilityLiveRegion="polite" class="text-xs text-muted-foreground">加载历史中…</Text>
+                      </View></If>
+                      <List testID="transcript-list" onScroll={onTranscriptScroll} onViewableItemsChange={trackVisible} ref={setTranscriptList} each={transcript()} keyExtractor={(row) => row.id} estimatedItemSize={100} maintainVisibleContentPosition={followingLatest()?followLatest:keepReadingPosition} class="flex-1 min-h-0 py-4">
+                      {(row) => <View ref={ref=>{if(ref)rowRefs.set(row().id,ref);else rowRefs.delete(row().id);}} class={located()&&rowContainsEntry(row(),located())?'bg-secondary/60 rounded-lg':''}><If when={row().kind==='assistant-turn'}><AssistantTurn workspacePath={session()?.projectPath} onLinkPress={openChatLink} onManualDisclosure={pauseTranscriptFollow} turn={()=>row() as ChatTurn} disclosures={turnDisclosures} reveal={()=>reveal()} onFork={props.s?id=>void props.s!.run(async()=>{const result=await request('/api/chat/fork',{sessionId:props.sessionId,entryId:id});await props.s!.reload();await props.s!.select(result.session.id);}):undefined} onRetry={id=>void retryResponse(id).catch(cause=>error.set(cause instanceof Error?cause.message:String(cause)))} retryDisabled={busy()||sending()||!!compacting()||queuePending()||historyLoading()}/></If><If when={row().kind==='message'}><ChatMessage entry={()=>(row() as {entry:ChatEntry}).entry} sessionId={props.sessionId} workspacePath={session()?.projectPath} onLinkPress={openChatLink} onRevise={props.s?editMessage:undefined} onEditingChange={active=>editingMessage.set(active?(row() as {entry:ChatEntry}).entry.id:'')} revisions={branches().families?.[(row() as {entry:ChatEntry}).entry.id]??[]} activeConversation={branches().active} activeRevision={branches().activeVersions?.[(row() as {entry:ChatEntry}).entry.id]} revisionDisabled={busy()||sending()||!!compacting()||queuePending()||(!!editingMessage()&&editingMessage()!==(row() as {entry:ChatEntry}).entry.id)} onActivateRevision={index=>void props.s?.run(()=>revise({action:'activate',entryId:(row() as {entry:ChatEntry}).entry.id,index}))} onOpenFileRef={props.s?file=>void props.s!.run(()=>props.s!.openChatFileRef(file,props.sessionId)):undefined} onOpenAttachment={props.s?file=>void props.s!.run(()=>props.s!.openAttachment(file,props.sessionId)):undefined} located={located()===(row() as {entry:ChatEntry}).entry.id} disclosures={disclosures}/></If></View>}
                     </List><If when={!followingLatest()}><Button accessibilityLabel="回到最新消息" onPress={()=>jumpToLatest(true)} style={{position:'absolute',right:24,bottom:12}} class="h-8 w-8 items-center justify-center rounded-full border border-border bg-background"><OriginalIcon name="IconArrowDown" size={14}/></Button></If></View>
                   </If>
                   <View class="w-full max-w-[816px] self-center px-6 pb-4 pt-2 gap-2">

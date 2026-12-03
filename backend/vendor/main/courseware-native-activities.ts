@@ -1,8 +1,24 @@
 import { createHash } from "node:crypto";
-import { isCoursewareQuestionResponse, isCoursewareInteractionCheckpoint, type CoursewareTeachingView } from "@pi-desktop/shared";
+import { isCoursewareQuestionResponse, isCoursewareInteractionCheckpoint, type CoursewareQuestionResponse, type CoursewareTeachingView } from "@pi-desktop/shared";
 import { parseMaicClassroom } from "@pi-desktop/courseware-runtime/node";
 import { coursewareAuthoringUrl } from "./courseware-runtime";
 import type { CoursewareTeachingCoordinator } from "./courseware-teaching";
+
+export function mappedQuiz(kind: "quiz" | "checkpoint", id: string, question: string,
+  response: CoursewareQuestionResponse, referenceAnswer: { summary: string; keyPoints: string[] }) {
+  const objective = ["single", "multiple", "judge"].includes(response.kind);
+  if (kind === "checkpoint") {
+    if (objective) throw new Error("Objective questions require an independent Quiz page");
+    return undefined;
+  }
+  if (!objective && response.kind !== "short_answer") throw new Error("Teacher-led activities require a checkpoint page");
+  if (response.options.length > 4) throw new Error("Quiz supports at most four answer options");
+  const keys = response.kind === "judge" ? ["T", "F"] : ["A", "B", "C", "D"];
+  return { type: "quiz" as const, interactionMode: "classroom_instant_feedback" as const,
+    questions: [{ id, type: response.kind, question, options: response.options.map((label, index) => ({ value: keys[index], label })),
+      answer: response.kind === "short_answer" ? [referenceAnswer.summary] : response.answerIndices.map(index => keys[index]),
+      analysis: referenceAnswer.summary, referenceAnswer: referenceAnswer.summary, keyPoints: referenceAnswer.keyPoints }] };
+}
 
 /** Reconcile an explicitly mapped plan activity through existing assessment projection/history. */
 export async function insertNativeActivity(input: {
@@ -12,7 +28,7 @@ export async function insertNativeActivity(input: {
   const plan = view.enrichment?.plan;
   const unit = plan?.units.find(u => u.id === args.unitId);
   if (!unit || unit.kind === "teaching" || !view.enrichment || view.enrichmentCapabilities?.version !== 1 ||
-      typeof args.apply !== "boolean" || typeof args.afterPageId !== "string") throw new Error("Bind a real lesson-plan activity before inserting its page. Read enrichment.plan.units in courseware_narration_context and use its exact checkpoint unitId. If no plan exists, map the user's explicitly supplied activity requirements as inline lessonPlan.text/units with courseware_narration_import (preview then apply), or use courseware_narration_plan for an actual attachment. A separate attachment is not required for user-supplied inline requirements. Preserve the requested response.kind and current pages; never invent source text");
+      typeof args.apply !== "boolean" || typeof args.afterPageId !== "string") throw new Error("Bind a real lesson-plan activity before inserting its page. Read enrichment.plan.units in courseware_narration_context and use its exact Quiz/checkpoint unitId. If no plan exists, map the user's explicitly supplied activity requirements as inline lessonPlan.text/units with courseware_narration_import (preview then apply), or use courseware_narration_plan for an actual attachment. A separate attachment is not required for user-supplied inline requirements. Preserve the requested response.kind and current pages; never invent source text");
   const matches = view.project.pages.flatMap(p => p.actions.filter(a => a.id === unit.activityId).map(action => ({ page: p, action })));
   if (matches.length === 1 && unit.pageIds.includes(matches[0].page.pageId))
     return { applied: args.apply, saved: args.apply, reused: true, pageId: matches[0].page.pageId, activityId: unit.activityId };
@@ -49,18 +65,19 @@ export async function insertNativeActivity(input: {
       !Array.isArray(Reflect.get(suppliedAnswer, "keyPoints")) || Reflect.get(suppliedAnswer, "keyPoints").length > 20 ||
       Reflect.get(suppliedAnswer, "keyPoints").some((v: unknown) => typeof v !== "string" || !v.trim() || v.length > 1000))) throw new Error("Invalid referenceAnswer summary/keyPoints");
   const normalize = (text: string) => text.replace(/[\s\p{P}]/gu, "").toLocaleLowerCase();
-  if (unit.kind === "quiz") throw new Error("New courseware cannot generate quiz pages");
   const assessmentIds = new Set(plan!.units.filter(u => u.kind !== "teaching" && u.activityId).flatMap(u => u.pageIds));
   const duplicates = view.project.pages.filter(page => assessmentIds.has(page.pageId)).flatMap(page => page.actions.flatMap(action =>
     action.type === "interaction_checkpoint" && typeof action.question === "string" && normalize(action.question) === normalize(String(args.question))
       ? [{ pageId: page.pageId, activityId: String(action.id), question: action.question }] : []));
   if (duplicates.length) return { applied: false, saved: false, requiresMapping: true, duplicateCandidates: duplicates };
   const response = args.response;
-  if (unit.kind === "checkpoint" && ["single", "multiple", "judge"].includes(response.kind)) throw new Error("Use a teacher-led open response");
   if (["short_answer", "discussion", "practice", "pbl"].includes(args.response.kind) && suppliedAnswer === undefined)
     throw new Error("Supply referenceAnswer:{summary,keyPoints} answering the actual activity question, including the requested example. referenceEvidence proves the source; it is not the answer. Keep response.kind unchanged");
   const selectedAnswers = response.answerIndices.map(index => response.options[index]);
   const referenceAnswer = suppliedAnswer as { summary: string; keyPoints: string[] } | undefined ?? { summary: selectedAnswers.join("; "), keyPoints: selectedAnswers };
+  const identity = createHash("sha256").update(plan!.sha256 + ":" + unit.id).digest("hex").slice(0, 40);
+  const pageId = `activity-${identity}`, activityId = `question-${identity}`;
+  const quiz = mappedQuiz(unit.kind, activityId, args.question, response, referenceAnswer);
   if (!input.review) for (const i of response.answerIndices) if (!referenceEvidence.toLocaleLowerCase().includes(response.options[i].toLocaleLowerCase()))
     throw new Error("The selected answer is not backed by the supplied exact evidence");
   await input.review?.({ activityTitle: unit.title, question: args.question, response, referenceAnswer, referenceEvidence,
@@ -68,8 +85,6 @@ export async function insertNativeActivity(input: {
     pageText: sourceText.join("\n"), savedNarration,
     planEvidence: unit.evidence });
   input.check();
-  const identity = createHash("sha256").update(plan!.sha256 + ":" + unit.id).digest("hex").slice(0, 40);
-  const pageId = `activity-${identity}`, activityId = `question-${identity}`;
   const checkpoint = { id: activityId, type: "interaction_checkpoint", checkpointId: activityId, checkpointKind: "chapter_summary",
     chapterId: pageId, chapterTitle: args.question, question: args.question, response,
     referenceAnswer,
@@ -82,11 +97,11 @@ export async function insertNativeActivity(input: {
   const { response: _localResponse, ...maicCheckpoint } = checkpoint;
   const classroom = parseMaicClassroom({ id: view.project.projectId, createdAt: new Date(0).toISOString(),
     stage: { id: view.project.projectId, name: view.project.title, createdAt: 0, updatedAt: 0 },
-    scenes: [{ id: pageId, stageId: view.project.projectId, order: 0, title: args.question, type: "slide",
-      content: { type: "slide", canvas: { id: pageId, viewportSize: canvas.width, viewportRatio: canvas.height / canvas.width,
+    scenes: [{ id: pageId, stageId: view.project.projectId, order: 0, title: args.question, type: quiz ? "quiz" : "slide",
+      content: quiz ?? { type: "slide", canvas: { id: pageId, viewportSize: canvas.width, viewportRatio: canvas.height / canvas.width,
         theme: { backgroundColor: "#FFFFFF", themeColors: ["#3B82F6"], fontColor: "#111827", fontName: "Noto Sans SC" }, elements: [{ id: `${pageId}_question`, type: "text",
         left: 80, top: canvas.height * .2, width: 840, height: canvas.height * .5, content: `<p style="font-size:32px">${escape(args.question)}</p>`,
-        defaultFontName: "Noto Sans SC", defaultColor: "#111827" }] } }, actions: [maicCheckpoint] }] });
+        defaultFontName: "Noto Sans SC", defaultColor: "#111827" }] } }, actions: quiz ? [] : [maicCheckpoint] }] });
   const url = coursewareAuthoringUrl();
   if (!url) throw new Error("Assessment authoring module is unavailable");
   const authoring = await import(/* @vite-ignore */ url) as typeof import("@pi-desktop/courseware-runtime/authoring");
@@ -101,7 +116,7 @@ export async function insertNativeActivity(input: {
   if (!latest || JSON.stringify(latest.project) !== JSON.stringify(view.project) || JSON.stringify(latest.enrichment) !== JSON.stringify(view.enrichment)) throw new Error("Activity mapping changed during preparation");
   const result = await input.teaching.native("assessment-insert", { viewId: capture.view.viewId,
     expectedTeachingRevision: view.project.teachingRevision, expectedEditGeneration: capture.editor.editGeneration,
-    pageId, actions, enrichment, projection }, after + 1);
+    pageId, actions, enrichment, projection, ...(quiz ? { quiz } : {}) }, after + 1);
   input.check();
   const inserted = result?.value as CoursewareTeachingView | undefined;
   if (inserted?.pageId !== pageId || !inserted.project.pages[after + 1]?.actions.some(action => action.id === activityId))

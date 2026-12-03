@@ -30,6 +30,7 @@ jobs:
           node --test native-browser-url.test.mjs native-chat-link-target.test.mjs
           native-chat-markdown-links.test.mjs native-session-order.test.mjs
           backend/native-teaching-bridge.test.mjs backend/teaching-history-restore.test.mjs
+          scripts/ci/windows-update.test.mjs
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked --manifest-path backend/host-core/Cargo.toml -p host-core
   integration:
@@ -48,6 +49,9 @@ jobs:
       - name: Check native UI types
         if: runner.os == 'Linux'
         run: npm run typecheck
+      - name: Check the Windows updater
+        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
+        run: cargo check --locked --manifest-path scripts/ci/windows-updater/Cargo.toml
       - name: Verify Host, editing and review
         shell: bash
         run: |
@@ -58,6 +62,6 @@ jobs:
       - name: Verify saved teaching corrections
         if: runner.os == 'Linux'
         run: node --test backend/saved-review-repair.test.mjs
-      - name: Verify the unpacked desktop distribution
+      - name: Verify the desktop installer
         if: runner.os != 'Linux' && !startsWith(github.ref, 'refs/tags/')
         run: npm run package:desktop

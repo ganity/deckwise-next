@@ -141,6 +141,10 @@ export function coursewareContinuation({ state, core, sessionId, authorize, asse
       const instruction = await continuation.finish({ message, toolResults: [] }, scope, scope.signal);
       if (continuation.reportOnly && continuation.unfinishedSnapshot && scope.canWait()) {
         const snapshot = continuation.unfinishedSnapshot;
+        if (snapshot.completion?.verificationPending && !snapshot.completion.issues?.length) {
+          message.content = [{type:'text', text:'课件完成检查待核验。当前检查没有发现可定位的课件问题。'}];
+          return;
+        }
         const {task} = await core.call('courseware.task.get', {sessionId});
         const rows = state.workflow.pageProgress?.(task?.generatedPath ?? task?.importPath) ?? [];
         const report = unfinishedNarrationReport(snapshot, rows);

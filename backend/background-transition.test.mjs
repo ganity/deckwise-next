@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {BackgroundCourseware} from './background-courseware.mjs';
 
 test('opening an editor does not wait behind active background teaching',async()=>{
@@ -24,6 +27,26 @@ test('a failed background task releases the editor transition guard',async()=>{
  const background=new BackgroundCourseware({});
  await assert.rejects(background.serial(async()=>{throw Error('failed');}),/failed/);
  assert.equal(await background.transition(async()=> 'opened'),'opened');
+});
+
+test('a background WebView startup failure can be reported without losing the saved courseware',async t=>{
+ const cause=Error('native WebView could not mount');
+ const directory=await mkdtemp(join(tmpdir(),'deckwise-office-startup-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const background=new BackgroundCourseware({
+  core:{},directory,readonlyOrigin:()=>undefined,createHandler:()=>({}),
+  domain:{
+   CoursewareNativeSave:class{async recover(){}},
+   CoursewareSourceAdoption:class{async beforeOpen(){}},
+   readLiveSource:async()=>Buffer.from('saved courseware'),
+   sourceHash:()=> 'original',
+   jobIdFor:()=> 'saved',
+  },
+  mount:async()=>{throw cause;},
+ });
+ await assert.rejects(background.open({sessionId:'test',workspace:'/lesson',source:'/lesson/saved.pptx'},'original',()=>{}),
+  error=>error.message.startsWith('COURSEWARE_EDITOR_UNAVAILABLE:')&&error.cause===cause);
+ assert.equal(background.worker,undefined);
 });
 
 test('an unrelated editor can open without interrupting background work',async()=>{

@@ -1,4 +1,3 @@
-import {isDeepStrictEqual} from 'node:util';
 import { pickLocalPaths, pickerJobs } from './file-picker.mjs';
 import { listInstalledFonts } from './vendor/main/system-fonts.ts';
 import { synthesizeSpeech, transcribeAttachment } from './speech.mjs';
@@ -28,6 +27,7 @@ import { createOffice } from '../office.mjs';
 import { nativeSaver } from './native-save.mjs';
 import { createTeachingHandler } from './native-teaching-handler.mjs';
 import { BackgroundCourseware } from './background-courseware.mjs';
+import { openOfficeSurface } from './office-surface.mjs';
 import { probeMedia } from './media-codec.mjs';
 import { ScheduledRunner } from './scheduled.mjs';
 import { Plugins } from './plugins.mjs';
@@ -39,16 +39,20 @@ import {managedAccessToken} from '../model.mjs';
 import {managedCatalog,managedProviderId} from './managed-models.mjs';
 import {listProviderModels,testProviderConnection,modelsDev} from './provider-models.mjs';
 import {modelConfigImport} from './model-config-import.mjs';
+import {teamAssignment} from './team-assignment.mjs';
+import {createTeamOnline,teamOnlineDeployment} from './team-online.mjs';
 import {fixedCourseware} from './fixed-courseware.mjs';
 import {VendorOAuth} from './vendor-oauth.ts';
 import {DEFAULT_SKILL_SOURCES} from '../native/origin/skill-market-defaults.ts';
+import {normalizeNetworkProxy, snapshotProxyEnv, restoreProxyEnv, validateNetworkProxy} from '../renderer/vendor/packages/shared/src/network-proxy.ts';
 import QRCode from './node_modules/qrcode/lib/index.js';
 
 const execute = promisify(execFile);
+const startupProxyEnv = snapshotProxyEnv(process.env);
 const classroomFontRoot = join(root,'renderer/vendor/packages/courseware-runtime/assets/courseware-fonts');
 const classroomFontTypes = new Map([['css','text/css; charset=utf-8'],['woff2','font/woff2'],['woff','font/woff'],['ttf','font/ttf']]);
 const allowed = new Set([
-  'settings.get','settings.set','app.getOnboarding','projects.list','projects.remove','workspace.get','workspace.set','workspace.clear',
+  'settings.get','settings.set','commandShells.list','app.getOnboarding','projects.list','projects.remove','workspace.get','workspace.set','workspace.clear',
   'project.groups.list','project.group.create','project.group.update','project.group.rename','project.group.memory.get','project.group.memory.set',
   'project.group.instructions.get','project.group.instructions.set','project.memory.get','project.memory.set',
   'session.list','session.get','session.rename','session.delete','session.configure',
@@ -100,9 +104,11 @@ function defaultDataDirectory() {
   return legacy;
 }
 
-export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT ?? 8795), directory = defaultDataDirectory(), pickFiles, pickFolders = pickLocalPaths, openFile = openSystemFile, oauthModels, scanModelConfigs } = {}) {
+export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT ?? 8795), directory = defaultDataDirectory(), installRoot, windowsUpdate, pickFiles, pickFolders = pickLocalPaths, openFile = openSystemFile, oauthModels, scanModelConfigs, scanSessions = domain.scanAllSources } = {}) {
   process.env.DECKWISE_PPTX_WORKER = join(root,'.tools/business/pptx-worker/pptx-worker.mjs');
   await mkdir(directory, { recursive: true, mode: 0o700 });
+  const installDirectory = installRoot && await realpath(installRoot);
+  const desktopUpdates = !!installDirectory && !within(installDirectory, await realpath(directory));
   directory=await realpath(directory);
   const localPath=value=>resolveLocalPath(value,directory);
   const sortValues=['recent','oldest','name','created'],sortPath=join(directory,'session-sort.json');
@@ -114,7 +120,18 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   try{const saved=JSON.parse(await readFile(widthPath,'utf8'));if(Number.isSafeInteger(saved.width)&&saved.width>=1)workPanelWidth=saved.width;}catch(error){if(error.code!=='ENOENT'&&!(error instanceof SyntaxError))throw error;}
   const core = new BusinessCore(join(directory,'core'));try{await core.start();}catch(error){await core.close();throw error;}
   const hostVersion=(await core.call('app.getVersion')).version, hostInstance=randomUUID();
+  let proxyMode='system';
+  const applyNetworkSettings=value=>{
+    const network=normalizeNetworkProxy(value);
+    domain.applyNodeNetworkProxy(network);
+    domain.setAppProxyMode(network.mode);
+    if(network.mode==='system')restoreProxyEnv(startupProxyEnv,process.env);
+    proxyMode=network.mode;
+  };
+  const storedProxy=(await core.call('settings.get')).networkProxy;
+  if(storedProxy?.mode&&storedProxy.mode!=='system')applyNetworkSettings(storedProxy);
   const importModels=modelConfigImport(core,scanModelConfigs);
+  let sessionScan=0, scannedSessions=new Map();
   const auth = new domain.DesktopAuthSession({ dataDir: directory, mediaRelayHost: core, onChanged() {}, log() {} });
   try{await auth.restore();}catch(error){auth.dispose();await core.close();throw error;}
   const builtInProvider = managedCatalog(auth);
@@ -125,6 +142,15 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     return {...settings, defaultProviderId: provider.id, defaultModelId: provider.defaultModelId};
   };
   const picker=composerPicker(directory,pickFiles);
+  const scriptPicker=pickerJobs(async ()=>{
+    const [path]=await (pickFiles??pickLocalPaths)({multiple:false});
+    if(!path)return {canceled:true};
+    const info=await stat(path);
+    if(!info.isFile() || !/\.(txt|md)$/i.test(path) || info.size>2*1024*1024)throw Error('SCRIPT_INVALID');
+    const bytes=await readFile(path);
+    if(bytes.length>2*1024*1024)throw Error('SCRIPT_TOO_LARGE');
+    return {name:basename(path),pages:domain.parseGenerationScript(new TextDecoder('utf-8',{fatal:true}).decode(bytes))};
+  },'讲解词选择器');
   const folderPicker=pickerJobs(async input=>{
     const paths=await pickFolders({folders:true,multiple:input.multiple===true});
     return {folders:await Promise.all(paths.map(localPath))};
@@ -145,9 +171,19 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   let office, officeSession, editorImages, inspector, inspectionCleanup, candidateHandler, candidatePreview, openingPreviewId, previewGeneration=0, adoptionBusy=false;
   let openingSourceWrite;
   let renderEditor;
+  const officeSurfaces = new Set();
+  let desktopSeen = 0, reviewQueue = Promise.resolve();
+  function mountOffice(url) {
+    if (!nativeWebview.available) throw Error(nativeWebview.reason || '系统 WebView 不可用');
+    if (Date.now() - desktopSeen > 5000) throw Error('桌面应用未连接后台编辑服务');
+    officeSurfaces.add(url);
+    return () => officeSurfaces.delete(url);
+  }
   const serveReadonly=async(req,res,server,editor)=>{try{
     const port=server.address()?.port,origin=req.headers.origin;
     if(![`127.0.0.1:${port}`,`localhost:${port}`].includes(req.headers.host)||origin&&![`http://127.0.0.1:${port}`,`http://localhost:${port}`].includes(origin))return send(res,403,{error:'只接受本机请求'});
+    const path=new URL(req.url,'http://127.0.0.1').pathname;
+    if(path.startsWith('/online-editor/'))return await teamOnline.serve(req,res,path);
     if(!editor)return send(res,404,{error:'没有活动的只读预览'});
     res.setHeader('cross-origin-opener-policy','same-origin');res.setHeader('cross-origin-embedder-policy','require-corp');res.setHeader('cross-origin-resource-policy','cross-origin');
     if(req.url==='/health')return send(res,200,editor.status());
@@ -155,13 +191,23 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   }catch(error){if(!res.headersSent)send(res,400,{error:error.message});else res.destroy();}};
   const renderServer=createServer((req,res)=>void serveReadonly(req,res,renderServer,renderEditor));
   const renderOrigin=()=>`http://127.0.0.1:${renderServer.address().port}`;
+  let teamDeployment;
+  try {teamDeployment=teamOnlineDeployment();} catch(error) {console.warn(error.message);}
+  const teamOnline=createTeamOnline({auth,origin:renderOrigin,send,body,deployment:teamDeployment});
   const closeCandidatePreview=async()=>{previewGeneration++;openingPreviewId=undefined;const previous=candidatePreview;candidatePreview=undefined;await previous?.close();};
-  async function readonlyOffice(preview,embedded=false) {
+  async function readonlyOffice(preview,mode='external') {
     const source=await localPath(preview.path);
     const parent=join(directory,'candidate-previews');await mkdir(parent,{recursive:true,mode:0o700});
     const dir=await mkdtemp(join(parent,'preview-'));
-    const editor=createOffice({rootDir:root,sourceRoot:within(directory,source)?directory:root,dataDir:dir,sourcePath:source,readOnly:true,expectedSha256:preview.sha256,documentId:preview.candidateId});
-    if(embedded){
+    const sourceRoot=mode==='background'?dirname(source):within(directory,source)?directory:root;
+    const editor=createOffice({rootDir:root,sourceRoot,dataDir:dir,sourcePath:source,readOnly:true,expectedSha256:preview.sha256,documentId:preview.candidateId});
+    if(mode==='background'){
+      let unmount;
+      const close=async()=>{editor.close();await unmount?.();await rm(dir,{recursive:true,force:true});};
+      try{unmount=await openOfficeSurface(editor,mountOffice,send);return {editor,close};}
+      catch(error){await close();throw error;}
+    }
+    if(mode==='embedded'){
       if(renderEditor){await rm(dir,{recursive:true,force:true});throw Error('已有只读课件正在渲染');}
       renderEditor=editor;
       const close=async()=>{if(renderEditor===editor)renderEditor=undefined;editor.close();await rm(dir,{recursive:true,force:true});};
@@ -185,7 +231,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   async function renderSourcePage(owner,{snapshot,page,signal,assertCurrent}){
     signal.throwIfAborted();await assertCurrent();
     const id=randomUUID(),path=await localPath(snapshot.sourcePath);
-    const renderer=await readonlyOffice({path,sha256:snapshot.sha256,candidateId:id},true);
+    const renderer=await readonlyOffice({path,sha256:snapshot.sha256,candidateId:id},'embedded');
     const close=()=>void renderer.close().catch(()=>{});
     signal.addEventListener('abort',close,{once:true});
     try{
@@ -200,6 +246,27 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     }finally{
       signal.removeEventListener('abort',close);owner.closeReadonlyRenderer(id);await renderer.close();
     }
+  }
+  async function openSavedReviewPreview(source, check){
+    const previous=reviewQueue, released=Promise.withResolvers();
+    reviewQueue=released.promise;
+    await previous;
+    let preview;
+    const close=async()=>{try{await preview?.close();}finally{released.resolve();}};
+    try{
+      await check();
+      preview=await readonlyOffice({path:source.path,sha256:source.project.source.sha256,candidateId:randomUUID()},'background');
+      const signal=AbortSignal.timeout(60_000);
+      while(!preview.editor.status().ready){
+        await check();
+        const failure=preview.editor.status().failure;if(failure)throw Error(failure);
+        await delay(125,undefined,{signal});
+      }
+      return {page:async page=>{
+        const {image}=await preview.editor.renderSavedPage(page,AbortSignal.timeout(30_000),check);
+        return `data:image/png;base64,${image.bytes.toString('base64')}`;
+      },close};
+    }catch(error){await close();throw error;}
   }
   const clipboard=new ClipboardBridge();
   const plugins=new Plugins(core,directory,openFile,clipboard,hostVersion);
@@ -217,6 +284,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   const agents = new Agents(core, auth, directory, id => {
     if (!office || officeSession !== id) throw new Error('请在当前会话打开已绑定的课件'); return office;
   },plugins,vendorOAuth);
+  agents.openSavedReviewPreview = openSavedReviewPreview;
+  const assignTeam=teamAssignment({auth,core,sessionOf,getEditor:()=>office,getEditorSession:()=>officeSession,
+    isBusy:id=>Boolean(agents.sessions.get(id)?.busy)});
   const fixed=fixedCourseware({domain,core,auth,outputDirectory:join(directory,'courseware-builds'),sessionOf,getState:id=>agents.get(id),assertIdle:async session=>{
     if(session.mode!=='agent'||!session.projectPath)throw Error('请在可编辑课件任务中构建固定课堂');
     if(agents.sessions.get(session.id)?.busy)throw Error('请等待当前课件任务完成');
@@ -257,7 +327,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     }
   };
   const decodePortable=async(bytes,mime)=>{const value=await probeMedia(join(directory,'media-tmp'),bytes,mime==='video/mp4');return typeof value==='number'?{durationMs:value}:value;};
-  const backgroundCourseware = new BackgroundCourseware({ domain, core, directory, browser: () => plugins.browser.browser(),
+  const backgroundCourseware = new BackgroundCourseware({ domain, core, directory, mount: mountOffice,
     visible: () => office && { editor: office, sessionId: officeSession, handler: candidateHandler }, readonlyOrigin: renderOrigin,
     createHandler: options => createTeachingHandler({ domain, core, auth, agents, renderSourcePage, decodePortable, ...options }) });
   agents.withNativeCourseware = backgroundCourseware.execute.bind(backgroundCourseware);
@@ -272,8 +342,8 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
       const bytes = await domain.readLiveSource(session.projectPath, path);
       const carrier = await domain.readNativeTeachingPackage(bytes);
       if (task.nativeDocumentId && carrier?.documentId !== task.nativeDocumentId) throw Error('已保存课件的教学身份已改变');
-      // Match Office: generated teaching lives in Host; an imported deck may carry its own teaching.
-      if (task.importPath && domain.hasEmbeddedTeaching(carrier)) {
+      // Script-driven decks and imports carry their teaching in the PPTX.
+      if ((task.importPath || task.scriptPages) && domain.hasEmbeddedTeaching(carrier)) {
         const sha256 = domain.sourceHash(bytes);
         const projectId = `office-${domain.jobIdFor(session.projectPath, path)}`;
         const {project} = await core.call('courseware.project.get', {sessionId, projectId});
@@ -435,6 +505,11 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   };
   async function call(method, params = {}) {
     if (!allowed.has(method)) throw new Error(`未开放的业务接口：${method}`);
+    if(method==='settings.set'&&params.networkProxy!==undefined){
+      const proxy=validateNetworkProxy(params.networkProxy);
+      if(!proxy.ok)throw Error(proxy.error);
+      params={...params,networkProxy:proxy.value};
+    }
     if(method==='settings.set'&&params.managedContextWindow!==undefined&&(!Number.isSafeInteger(params.managedContextWindow)||params.managedContextWindow<1))throw Error('上下文窗口必须是正整数');
     await checkPaths(params,localPath);
     const session=params.sessionId?await sessionOf(params.sessionId):undefined;
@@ -467,6 +542,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     }
     const result=method==='providers.listModels'?await listProviderModels(core,params,vendorOAuth)
       :method==='providers.testConnection'?await testProviderConnection(core,params.id,vendorOAuth):await core.call(method,params);
+    if(method==='settings.set'&&params.networkProxy!==undefined)applyNetworkSettings((await core.call('settings.get')).networkProxy);
     if(method==='settings.set'&&typeof params.language==='string')plugins.locale=params.language;
     if(method==='settings.set'&&(params.theme!==undefined||params.language!==undefined))plugins.updateAppearance(await core.call('settings.get'));
     if(method==='session.delete'){agents.restoredOutcomes.delete(params.id);htmlPreviewEpochs.set(params.id,(htmlPreviewEpochs.get(params.id)??0)+1);htmlPreviews.get(params.id)?.close();htmlPreviews.delete(params.id);}
@@ -486,6 +562,12 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
       response.setHeader('cross-origin-opener-policy','same-origin'); response.setHeader('cross-origin-embedder-policy','require-corp'); response.setHeader('cross-origin-resource-policy','cross-origin');
       if (request.method === 'OPTIONS') return send(response,200,{});
       const url = new URL(request.url,'http://127.0.0.1');
+      if (request.method === 'GET' && url.pathname === '/api/desktop/office-surfaces') {
+        if (origin || request.headers['sec-fetch-mode']) return send(response,403,{error:'仅供本机桌面应用调用'});
+        desktopSeen=Date.now();
+        response.setHeader('cache-control','no-store');
+        return send(response,200,{urls:[...officeSurfaces]});
+      }
       if (request.method === 'GET' && url.pathname === '/classroom-preview') {
         if (!classroomPreviews.has(url.searchParams.get('token'))) return send(response,404,{error:'请从课件打开课堂播放'});
         response.writeHead(200, {
@@ -556,7 +638,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         data.projects=(data.projects??[]).map(project=>({...project,name:sessionSidebar.projects[project.path]?.name??names.get(project.path)??project.name}));
         const managedModelReady=process.env.DECKWISE_NEXT_MODEL_MODE==='faux'||auth.getState().status==='authenticated'||await managedAccessToken().then(()=>true,()=>false);
         const settings = await modelDefaults(results[0]);
-        return send(response,200,{settings,hostVersion,hostInstance,systemLanguage:Intl.DateTimeFormat().resolvedOptions().locale,...data,managedModelReady,managedSearchSupported:process.env.DECKWISE_NEXT_MODEL_MODE!=='faux',onboarding:results.at(-1),auth:auth.getState(),sessionSort,workPanelWidth,sessionSidebar});
+        return send(response,200,{settings,hostVersion,hostInstance,desktopUpdates,systemLanguage:Intl.DateTimeFormat().resolvedOptions().locale,...data,managedModelReady,managedSearchSupported:process.env.DECKWISE_NEXT_MODEL_MODE!=='faux',onboarding:results.at(-1),auth:auth.getState(),sessionSort,workPanelWidth,sessionSidebar});
       }
       if (request.method === 'GET' && url.pathname === '/api/auth/qr.png') {
         const state = auth.getState(); if (state.status !== 'waitingForScan') throw new Error('请先获取二维码');
@@ -651,7 +733,11 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           const projects=await core.call('projects.list');if(!(projects.projects??[]).some(project=>project.path===path))await core.call('projects.create',{path});
           result=await core.call('workspace.set',{path});break;
         }
+        case '/api/courseware/script/pick/start': result=scriptPicker.start();break;
+        case '/api/courseware/script/pick/status': result=scriptPicker.status(input.requestId);break;
         case '/api/session/create': {
+          if(input.scriptPages!==undefined && (input.conversationOnly || input.storyFirst || !['plain','scene'].includes(input.taskType) || !domain.isGenerationScript(input.scriptPages)))
+            throw Error('逐页讲解词仅适用于普通 PPT 和场景课件，请检查正文分页');
           const projectPath = await localPath(input.projectPath);
           const useDefault=input.providerId===undefined||input.providerId==='default';
           const stored=await core.call('settings.get');
@@ -661,7 +747,15 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           result = await core.call('session.create',{title:input.title || '新建任务',mode:['agent','chat','plan','goal'].includes(mode)?mode:'agent',permissionMode:input.permissionMode??settings.defaultPermissionMode??'auto',projectPath,providerId,modelId});
           result=await core.call('session.configure',{id:result.session.id,mode:result.session.mode,providerId,modelId,...(input.thinkingLevel!==undefined?{thinkingLevel:input.thinkingLevel}:{}),permissionMode:input.permissionMode??settings.defaultPermissionMode??'inherit'});
           if(input.activateWorkspace!==false)await core.call('workspace.set',{path:projectPath});
-          if(!input.conversationOnly)await core.call('courseware.task.set',{sessionId:result.session.id,taskType:input.taskType ?? 'scene',educationContext:input.educationContext ?? {},storyFirst:input.taskType!=='import'&&input.storyFirst===true}); break;
+          if(!input.conversationOnly){
+            const {task}=await core.call('courseware.task.set',{
+              sessionId:result.session.id,taskType:input.taskType??'scene',educationContext:input.educationContext??{},
+              storyFirst:input.taskType!=='import'&&input.storyFirst===true,scriptPages:input.scriptPages,
+              ...(input.creation?{creation:{...input.creation,usesDefaultModel:useDefault}}:{}),
+            });
+            result.session.taskType=task.taskType;
+          }
+          break;
         }
         case '/api/composer/visual-settings': {
           if (input.action === 'attach') await sessionOf(input.sessionId);
@@ -873,61 +967,22 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           break;
         }
         case '/api/classroom/delivery': result=await delivery.execute(input);break;
-        case '/api/team/courseware-assignment': {
-          const session=await sessionOf(input.sessionId);
-          const editor=office;
-          const principal=auth.getCoursewarePrincipal();
-          const check=()=>{
-            principal.assertCurrent();
-            const status=editor?.status();
-            if(office!==editor||officeSession!==session.id||session.mode!=='agent'||!status?.ready||
-              status.readOnly||status.dirty||status.saving||agents.sessions.get(session.id)?.busy)
-              throw Error('请在当前会话打开并保存课件后再设置归属');
-          };
-          check();
-          const sourceSha256=editor.sourceHash();
-          if(!sourceSha256)throw Error('请先保存课件');
-          const {task}=await core.call('courseware.task.get',{sessionId:session.id});
-          if(!(task?.generatedPath||task?.importPath))throw Error('当前任务没有可归属的课件');
-          if(editor.status().sourcePath!==(task.generatedPath??task.importPath))throw Error('当前编辑器与任务课件不匹配');
-          const projects=await auth.coursewareMedia.getTeamProjects();
-          check();
-          const project=projects.find(item=>item.projectId===task.teamProjectId);
-          if(task.teamProjectId&&project?.role!=='OWNER')throw Error('只有课件所有者可以设置归属团队');
-          if(input.action==='list'){
-            result={groups:await auth.coursewareMedia.coursewareGroups({action:'list'}),groupId:project?.groupId};
-            check();
-          }else if(input.action==='review'){
-            if(project?.groupId)throw Error('课件已归属团队');
-            const review=await auth.coursewareMedia.coursewareGroups({action:'review',groupId:input.groupId,projectId:project?.projectId});
-            check();
-            if(editor.sourceHash()!==sourceSha256)throw Error('课件已变化，请重新核对');
-            result={...review,sourceSha256};
-          }else if(input.action==='confirm'){
-            if(project?.groupId)throw Error('课件已归属团队');
-            const review=await auth.coursewareMedia.coursewareGroups({action:'review',groupId:input.groupId,projectId:project?.projectId});
-            check();
-            if(editor.sourceHash()!==sourceSha256||!isDeepStrictEqual({...review,sourceSha256},input.review))
-              throw Error('课件或团队访问范围已变化，请重新核对');
-            let projectId=project?.projectId;
-            if(!projectId){
-              projectId=await auth.coursewareMedia.createTeamProject(session.title.trim().slice(0,120)||'课件',undefined,session.id);
-              check();
-              if(editor.sourceHash()!==sourceSha256)throw Error('课件已变化，请重新核对');
-              await editor.prepareTeamSource(projectId);
-              check();
-            }
-            await auth.coursewareMedia.coursewareGroups({action:'share',groupId:input.groupId,projectId,...review,keepOutsideAccess:false});
-            check();
-            result={assigned:true};
-          }else throw Error('无效课件团队归属操作');
+        case '/api/team/online': {
+          if(input.action==='open')result={...await teamOnline.open(input.projectId),nativeWebview};
+          else if(input.action==='close'){teamOnline.close(input.token);result={closed:true};}
+          else throw Error('无效在线课件操作');
           break;
         }
+        case '/api/team/groups': {
+          result=await auth.coursewareMedia.coursewareGroups(input);
+          break;
+        }
+        case '/api/team/courseware-assignment': result=await assignTeam(input);break;
         case '/api/team': {
+          const principal=auth.getCoursewarePrincipal();
           if(input.action==='list')result={projects:await auth.coursewareMedia.getTeamProjects()};
           else if(input.action==='play'){
             if(!['shared','formal'].includes(input.channel))throw Error('无效团队课件频道');
-            const principal=auth.getCoursewarePrincipal();
             const playback=await auth.coursewareMedia.getTeamFixedPlayback(input.projectId,input.channel);
             principal.assertCurrent();
             const {buildId,snapshotId,packageSha256}=playback.pointer;
@@ -937,10 +992,18 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
               assertCurrent:()=>principal.assertCurrent(),readAsset:path=>auth.coursewareMedia.downloadTeamFixedFile(playback,path)});
           }
           else if(input.action==='members')result={members:await auth.coursewareMedia.getTeamMembers(input.projectId)};
-          else if(input.action==='create')result={projectId:await auth.coursewareMedia.createTeamProject()};
+          else if(input.action==='create'){
+            if(input.title!==undefined&&typeof input.title!=='string')throw Error('课件名称无效');
+            result={projectId:await auth.coursewareMedia.createTeamProject(input.title)};
+          }
+          else if(input.action==='search'){
+            if(typeof input.query!=='string')throw Error('成员搜索词无效');
+            result={members:await auth.coursewareMedia.searchTeamMember(input.projectId,input.query)};
+          }
           else if(input.action==='grant'){await auth.coursewareMedia.grantTeamMember(input.projectId,input.userId,input.role);result={saved:true};}
           else if(input.action==='revoke'){await auth.coursewareMedia.revokeTeamMember(input.projectId,input.userId);result={removed:true};}
           else throw new Error('无效团队操作');
+          principal.assertCurrent();
           break;
         }
         case '/api/plugin-views': {
@@ -1023,23 +1086,42 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           if(input.createOnly){await mkdir(dirname(path),{recursive:true});await writeFile(path,input.content,{flag:'wx',mode:0o600});result={saved:true};break;}
           await mkdir(dirname(path),{recursive:true}); const temporary=path+'.'+randomUUID()+'.tmp'; await writeFile(temporary,input.content,{flag:'wx',mode:0o600}); await rename(temporary,path); result={saved:true}; break;
         }
+        case '/api/import/sessions/scan': {
+          const scan=++sessionScan;
+          const found=await scanSessions();
+          if(scan!==sessionScan)throw Error('扫描结果已更新，请重新扫描');
+          const entries=found.map(item=>[randomUUID(),item]);
+          scannedSessions=new Map(entries);
+          result={sessions:entries.map(([id,item])=>({id,source:item.source,title:item.title,updatedAt:item.updatedAt,messageCount:item.messageCount}))};
+          break;
+        }
         case '/api/import/session': {
-          const path=await localPath(input.path),projectPath=await localPath(input.projectPath);
-          if(!['codex','pi','claude-code','opencode'].includes(input.source)||(await stat(path)).size>8*1024*1024)throw Error('请选择支持的 8 MiB 内会话文件');
-          const digest=createHash('sha256').update(JSON.stringify([projectPath,input.source])).update(await readFile(path)).digest('hex');
-          const imported=await domain.convertSession({source:input.source,externalId:digest.slice(0,32),title:input.title||basename(path),projectPath,model:null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),messageCount:null,filePath:path});
+          const projectPath=await localPath(input.projectPath);
+          const candidate=scannedSessions.get(input.candidateId);
+          if(input.candidateId!==undefined&&!candidate)throw Error('请从本次扫描结果中选择会话');
+          if(candidate&&!(await core.call('projects.list')).projects.some(project=>project.path===projectPath))throw Error('请选择现有项目');
+          const path=candidate?await realpath(candidate.filePath):await localPath(input.path);
+          const source=candidate?.source??input.source, info=await stat(path);
+          if(!['codex','pi','claude-code','opencode'].includes(source)||!info.isFile()||info.size>8*1024*1024)throw Error('请选择支持的 8 MiB 内会话文件');
+          const digest=createHash('sha256').update(JSON.stringify([projectPath,source])).update(await readFile(path)).digest('hex');
+          const now=new Date().toISOString();
+          const imported=await domain.convertSession({
+            source,externalId:digest.slice(0,32),title:candidate?.title||input.title||basename(path),projectPath,
+            model:candidate?.model??null,createdAt:candidate?.createdAt??now,updatedAt:candidate?.updatedAt??now,
+            messageCount:candidate?.messageCount??null,filePath:path,
+          });
           imported.session={...imported.session,id:'import-'+digest.slice(0,32),projectPath,providerId:null,modelId:null,mode:'agent'};
           if(!imported.messages.length)throw Error('此文件没有可导入的对话消息');
           // Create task metadata before indexing historical messages: Host protects
           // task type once a conversation contains messages.
-          await core.call('session.import',{...imported,messages:[]});await core.call('courseware.task.set',{sessionId:imported.session.id,taskType:'plain',educationContext:{}});
+          const receipt=await core.call('session.import',{...imported,messages:[]});await core.call('courseware.task.set',{sessionId:imported.session.id,taskType:'plain',educationContext:{}});
           const state=await agents.get(imported.session.id);
           for(const [index,message]of imported.messages.entries()){
             const timestamp=Date.parse(message.createdAt)||Date.now();const content=typeof message.content==='string'?message.content:JSON.stringify(message.content);
             const model=message.role==='assistant'?{role:'assistant',content:[{type:'text',text:content}],api:'openai-responses',provider:'import',model:'historical',usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:'stop',timestamp}:{role:'user',content:message.role==='user'?content:'[历史工具记录，只供参考，不执行] '+content,timestamp};
-            await state.conversation.submit({type:'write',requestId:'history-'+index,entry:{kind:'deckwise.import',model:[model],data:{source:input.source,originalRole:message.role}}},(await import('@earendil-works/chord/context')).BACKGROUND_CONTEXT);
+            await state.conversation.submit({type:'write',requestId:'history-'+index,entry:{kind:'deckwise.import',model:[model],data:{source,originalRole:message.role}}},(await import('@earendil-works/chord/context')).BACKGROUND_CONTEXT);
           }
-          result={sessionId:imported.session.id,messages:imported.messages.length};break;
+          result={sessionId:imported.session.id,messages:imported.messages.length,imported:receipt.imported};break;
         }
         case '/api/import': {
           const session = await sessionOf(input.sessionId); if (session.mode !== 'agent') throw new Error('只读会话不能导入');
@@ -1088,6 +1170,8 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         }
         case '/api/editor/open': {
           result=await backgroundCourseware.transition(async()=>{
+          const officeUrl=new URL(`http://127.0.0.1:${boundPort}/module.html?deckwise=1`);
+          if(typeof input.locale==='string'&&/^[a-z]{2}(?:-[A-Z]{2})?$/.test(input.locale))officeUrl.searchParams.set('locale',input.locale);
           if(agents.sessions.get(input.sessionId)?.shells.size)throw Error('课件脚本仍在运行，请等待或停止后打开编辑器');
           const session=await sessionOf(input.sessionId); const {task}=await core.call('courseware.task.get',{sessionId:input.sessionId});
           let requested=task?.importPath ?? task?.generatedPath ?? input.path;
@@ -1102,7 +1186,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           const source=await domain.resolveRealPathForCreateWithinRoot(session.projectPath,relative(session.projectPath,lexical));
           if(!source||!within(session.projectPath,source))throw Error('课件不属于当前项目');
           if(backgroundCourseware.worker?.source===source)throw Error('后台课件正在处理，请稍后重试切换编辑器；任务会继续运行');
-          if (officeSession===input.sessionId && office?.status().ready) return {url:`http://127.0.0.1:${boundPort}/module.html?deckwise=1`,source,nativeWebview};
+          if (officeSession===input.sessionId && office?.status().ready) return {url:officeUrl.href,source,nativeWebview};
           if (office?.status().dirty || office?.status().saving) throw new Error('请先保存当前课件再切换编辑器');
           const recovery=new domain.CoursewareSourceAdoption(null,null,()=>core,async()=>session.projectPath,()=>input.sessionId,()=>{});
           await recovery.beforeOpen(session.projectPath,relative(session.projectPath,source),input.sessionId);
@@ -1112,7 +1196,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           const nativeTeaching=payload=>teachingHandler(payload);
           const documentId=domain.jobIdFor(session.projectPath,source);
           const savedTeaching=async()=> (await core.call('courseware.project.get',{sessionId:input.sessionId,projectId:`office-${documentId}`})).project;
-          editor=createOffice({rootDir:root,sourceRoot:session.projectPath,dataDir,sourcePath:source,documentId,projectId:createHash('sha256').update(session.projectPath).digest('hex'),readOnly:session.mode!=='agent',commitExport:nativeSaver(core,input.sessionId,session.projectPath),nativeTeaching,savedTeaching,imported:!!task?.importPath,editorImages:true,readonlyOrigin:renderOrigin(),initialTheme:input.theme,onSave:()=>inspector?.stop(),beforeConnect:()=>Promise.all([openingSourceWrite?.catch(()=>{}),!editor.binding()&&backgroundCourseware.pendingSessions.has(input.sessionId)?backgroundCourseware.queue:undefined])});
+          editor=createOffice({rootDir:root,sourceRoot:session.projectPath,dataDir,sourcePath:source,documentId,projectId:createHash('sha256').update(session.projectPath).digest('hex'),readOnly:session.mode!=='agent',commitExport:nativeSaver(core,input.sessionId,session.projectPath),nativeTeaching,savedTeaching,imported:!!task?.importPath,useEmbeddedTeaching:!!(task?.importPath||task?.scriptPages),editorImages:true,readonlyOrigin:renderOrigin(),initialTheme:input.theme,onSave:()=>inspector?.stop(),beforeConnect:()=>Promise.all([openingSourceWrite?.catch(()=>{}),!editor.binding()&&backgroundCourseware.pendingSessions.has(input.sessionId)?backgroundCourseware.queue:undefined])});
           office=editor; officeSession=input.sessionId;
           editorImages = domain.createEditorImageHandler(auth, () => editor.getContext(), () => office === editor ? officeSession : null);
           inspector=new domain.PptxInspector();inspectionCleanup=undefined;
@@ -1144,7 +1228,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           editor.insertNativeActivity=teachingHandler.insertNativeActivity;
           editor.runCandidateTool=(name,args,canDispatch)=>teachingHandler.runCandidateTool(name,args,canDispatch);
           candidateHandler=teachingHandler;
-          return {url:`http://127.0.0.1:${boundPort}/module.html?deckwise=1`,source,nativeWebview};
+          return {url:officeUrl.href,source,nativeWebview};
           },[input.sessionId,officeSession]);
           break;
         }
@@ -1377,6 +1461,31 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           },[input.sessionId,officeSession]);
           break;
         }
+        case '/api/settings/proxy-test': {
+          const proxy=validateNetworkProxy(input.networkProxy);
+          if(!proxy.ok)throw Error(proxy.error);
+          try{await domain.testProxyConnection(proxy.value,'https://github.com/robots.txt');}
+          catch{throw Error('无法通过此网络配置连接 GitHub');}
+          result={ok:true};break;
+        }
+        case '/api/app/logs': await openFile(core.directory);result={ok:true};break;
+        case '/api/app/desktop-update': {
+          if (!desktopUpdates || origin || request.headers['sec-fetch-mode']) {
+            return send(response,403,{error:'此安装不支持应用内更新'});
+          }
+          if (input.action === 'prepare' || input.action === 'start') {
+            const [{projects}, {groups}] = await Promise.all([core.call('projects.list'), core.call('project.groups.list')]);
+            const paths = [...projects.map(project=>project.path), ...groups.flatMap(group=>group.roots.map(root=>root.path))];
+            if (paths.some(path=>within(installDirectory,path))) {
+              throw Error('安装目录中有课件项目，请先将项目移到安装目录之外再更新');
+            }
+          }
+          if (input.action === 'prepare') result = {ok:true};
+          else if (input.action === 'start' && windowsUpdate) result = await windowsUpdate.start(directory,input.version);
+          else if (input.action === 'status' && windowsUpdate) result = windowsUpdate.status();
+          else throw Error('无效的更新操作');
+          break;
+        }
         case '/api/auth/start': result=await auth.startQrLogin();break;
         case '/api/auth/poll': result=await auth.pollQrLogin(input.ticket);break;
         case '/api/auth/logout': result=await auth.logout();break;
@@ -1451,7 +1560,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     finally {if(ownsAdoptionFence)adoptionBusy=false;}
   });
   let closing;
-  const close=()=>closing??= (async()=>{clipboard.close();scheduled.stop();auth.dispose();for(const preview of htmlPreviews.values())preview.close();htmlPreviews.clear();htmlPreviewEpochs.clear();await closeCandidatePreview();office?.close();renderEditor?.close();if(renderServer.listening)renderServer.close();renderServer.closeAllConnections();if(server.listening)server.close();server.closeAllConnections();await agents.close();await backgroundCourseware.close();await plugins.close();await vendorOAuth.close();await core.close();})();
+  const close=()=>closing??= (async()=>{clipboard.close();scheduled.stop();teamOnline.dispose();auth.dispose();if(proxyMode!=='system')applyNetworkSettings({mode:'system'});for(const preview of htmlPreviews.values())preview.close();htmlPreviews.clear();htmlPreviewEpochs.clear();await closeCandidatePreview();office?.close();renderEditor?.close();if(renderServer.listening)renderServer.close();renderServer.closeAllConnections();if(server.listening)server.close();server.closeAllConnections();await agents.close();await backgroundCourseware.close();await plugins.close();await vendorOAuth.close();await core.close();})();
   try{
     await new Promise((resolve,reject)=>{renderServer.once('error',reject);renderServer.listen(0,'127.0.0.1',resolve);});
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});

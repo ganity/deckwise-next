@@ -10,5 +10,5 @@ test('home imports a real courseware into the native editor',async()=>{
  await app.waitFor(picker,{timeout:30000});await app.press(picker);
  await app.waitFor('text:已导入并解析 12 页课件',{timeout:120000});
  await app.waitFor('id:import-courseware-start',{timeout:30000});
- await app.waitFor('text:编辑器就绪',{timeout:120000});
+ await app.waitUntil(()=>app.enabled('id:office-toolbar >> label:保存'),{timeout:120000});
 },200000);

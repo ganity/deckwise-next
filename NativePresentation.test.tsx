@@ -1,10 +1,11 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795',path='.deckwise-ppt/projects/lesson';
 function fixture(){
  const session={id:'presentation',title:'普通 PPT 任务',mode:'agent',projectPath:'/isolated/project'};
  let project:any={projectPath:path,hasSvg:true,pptxPath:null,needsPptxRegeneration:false,qualityIssue:null},opens=0,dirty=false,saves=0,preview:any;const prompts:string[]=[];
  const network:any={
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'教学',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'教学',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=presentation']:()=>({body:{session,presentationPreview:preview,entries:[{id:'user',role:'user',text:'做一份分数课件'}],busy:false,model:{modelId:'test'},editor:{}}}),
   [base+'/api/workflow?id=presentation']:{body:{task:{taskType:'plain'}}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/open']:{body:{url:base+'/module.html'}},['POST '+base+'/api/work-panel/width']:{body:{}},
@@ -55,15 +56,28 @@ test('chat confirms export only for the current saved SVG preview',async()=>{
 },60000);
 test('chat continues a located teaching issue only when its saved revision still matches',async()=>{
  const f=fixture(),session={id:'presentation',title:'普通 PPT 任务',mode:'agent',projectPath:'/isolated/project'};let revision=9;
- const receipt={projectId:'saved-deck',sourceSha256:'source-sha',completion:{ready:false,teachingRevision:8,issues:[{code:'AUDIO_MISSING',pageNumber:2,segmentNumber:3}]}};
+ const receipt={projectId:'saved-deck',sourceSha256:'source-sha',completion:{ready:false,teachingRevision:8,issues:[{code:'AUDIO_MISSING',pageNumber:2,segmentNumber:3,message:'第 2 页第 3 段讲解尚未保存配音。'}, {code:'EFFECT_MISSING',pageNumber:1}]}};
  const entries=[{id:'1:0',role:'user',text:'检查教学'},{id:'2:0',role:'toolResult',toolName:'courseware_media_context',text:JSON.stringify(receipt)}];
  f.network[base+'/api/chat/state?id=presentation']={body:{session,entries,busy:false,model:{modelId:'test'},editor:{}}};
  f.network['POST '+base+'/api/teaching']=()=>({body:{project:{projectId:'saved-deck',teachingRevision:revision,source:{sha256:'source-sha'}}}});
  const app=await open('./App.tsx',{width:1600,height:1000,network:f.network});
  await app.waitFor('label:普通 PPT 任务');await app.press('label:普通 PPT 任务');await app.waitFor('label:第 2 页 · 第 3 段 · 补齐配音');
+ await app.waitFor('text:第 2 页第 3 段讲解尚未保存配音。');
  await app.press('label:第 2 页 · 第 3 段 · 补齐配音');await app.waitFor('text:课件或教学版本已变化，请在对话中重新检查教学缺项。');expect(f.prompts.length).toBe(0);
  revision=8;await app.press('label:第 2 页 · 第 3 段 · 补齐配音');await app.waitUntil(()=>f.prompts.length===1);
  expect(f.prompts[0]).toContain('第 2 页 · 第 3 段 · 补齐配音');expect(f.prompts[0]).toContain('先查询原任务');
+},60000);
+test('chat clears the pending review prompt after a successful content review',async()=>{
+ const f=fixture(),session={id:'presentation',title:'普通 PPT 任务',mode:'agent',projectPath:'/isolated/project'};
+ const receipt={projectId:'saved-deck',sourceSha256:'source-sha',completion:{ready:false,teachingRevision:8,issues:[{code:'CONTENT_REVIEW_PENDING',message:'当前保存版本仍需内容审核。'}]}};
+ const entries=[{id:'1:0',role:'user',text:'检查教学'},{id:'2:0',role:'toolResult',toolName:'courseware_media_context',text:JSON.stringify(receipt)}];
+ f.network[base+'/api/chat/state?id=presentation']=()=>({body:{session,entries,busy:false,model:{modelId:'test'},editor:{}}});
+ const app=await open('./App.tsx',{width:1600,height:1000,network:f.network});
+ await app.waitFor('label:普通 PPT 任务');await app.press('label:普通 PPT 任务');await app.waitFor('label:CONTENT_REVIEW_PENDING');
+ entries.push({id:'3:0',role:'toolResult',toolName:'courseware_content_review',text:JSON.stringify({phase:'submitted',complete:false})});
+ await app.waitFor('label:CONTENT_REVIEW_PENDING');
+ entries.push({id:'4:0',role:'toolResult',toolName:'courseware_content_review',text:JSON.stringify({...receipt,completion:{...receipt.completion,ready:true,issues:[]}})});
+ await app.waitFor('label:CONTENT_REVIEW_PENDING',{state:'gone'});
 },60000);
 test('chat offers continuation when only assessment speech is missing',async()=>{
  const f=fixture(),session={id:'presentation',title:'普通 PPT 任务',mode:'agent',projectPath:'/isolated/project'};

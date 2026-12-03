@@ -10,12 +10,26 @@ const storyTranslations:Partial<Record<AppLocale,Record<string,string>>>={
 export const currentAppLocale=locale;
 export const languageOptions=listedLocales();
 
+export function appLanguage(value:unknown,system?:string):AppLocale{
+  return value==='auto'?resolveLocale(system):typeof value==='string'&&isAppLocale(value)?value:'zh-CN';
+}
 export function setAppLanguage(value:unknown,system?:string){
-  locale.set(value==='auto'?resolveLocale(system):typeof value==='string'&&isAppLocale(value)?value:'zh-CN');
+  locale.set(appLanguage(value,system));
 }
 
 // Chinese also supplies the product labels added since the base catalog.
 const chinese = {
+  coursewareScript: {
+    startPrompt: "请根据已上传的逐页讲解词生成完整课件。保留原文和顺序，每页讲解词对应一页正文，按教学需要另加交互页。画面确认后完成配音、聚光等教学效果。",
+    mode: "按讲解词生成",
+    hint: "上传逐页讲解词，生成对应页面、配音和教学效果。",
+    upload: "上传讲解词（TXT / Markdown）",
+    format: "使用 UTF-8 文本，以 P1、P2… 或第 1 页、第 2 页… 分页，支持 1～30 页正文。交互页另外添加。",
+    count: "{{name}} · {{count}} 页正文，交互页另计。",
+    page: "讲解词第 {{number}} 页",
+    required: "请先上传逐页讲解词。",
+    invalid: "请使用 2 MiB 以内的 UTF-8 TXT 或 Markdown 文件，从 P1 开始连续分页，支持 1～30 页正文，每页都需要讲解内容。",
+  },
   "coursewareStory": {
     "directHint": "从主题或教材开始设计课件。",
     "plot": "故事内容",
@@ -239,6 +253,8 @@ const chinese = {
     "qrAlt": "DeckWise 微信登录二维码",
     "scanPrompt": "请使用手机微信扫一扫",
     "waiting": "等待手机确认…",
+    "qrCountdown": "剩余 {{time}}",
+    "qrExpired": "二维码已过期，请刷新",
     "refreshQr": "刷新二维码"
   },
   "common": {

@@ -440,6 +440,7 @@ export class CoursewareSavedMedia {
   }
 
   private async hasEmbeddedTeaching(saved: SavedCourseware) {
+    if (saved.scriptPackage) return true;
     if (saved.project.taskType !== "import") return false;
     const embedded = await readNativeTeachingPackage(saved.bytes);
     return hasEmbeddedTeaching(embedded, saved.project);
@@ -500,7 +501,7 @@ export class CoursewareSavedMedia {
         seed.project.source?.sha256 !== project.source.sha256 || seed.project.teachingRevision !== project.teachingRevision ||
         context.project.source.sha256 !== project.source.sha256 || context.project.teachingRevision !== project.teachingRevision)
       throw new Error("Playback preflight source changed");
-    embedded ??= project.taskType === "import" ? await readNativeTeachingPackage(bytes) : undefined;
+    embedded ??= saved.scriptPackage ?? (project.taskType === "import" ? await readNativeTeachingPackage(bytes) : undefined);
     const usesEmbedded = hasEmbeddedTeaching(embedded, project);
     const pages = structuredClone(usesEmbedded ? embedded.pages : project.pages);
     // Independent questions use the saved classroom audio, not obsolete PPT notes.

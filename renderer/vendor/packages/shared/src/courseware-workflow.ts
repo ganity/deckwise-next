@@ -9,13 +9,22 @@ export const COURSEWARE_WORKFLOW_TOOLS = [
   "courseware_presentation_prepare", "courseware_presentation_adopt",
 ] as const;
 
+export type CoursewareTaskCreation = {
+  mode: "direct" | "story" | "script" | "import";
+  brief: string;
+  scriptName: string | null;
+  usesDefaultModel: boolean;
+  providerId: string | null;
+  modelId: string | null;
+};
+
 export type CoursewareWorkflowView = {
   pageProgress?: { project:string; page:string; pageNumber:number; kind:string; version:string; source:string;
     state:string; hasSavedSpeech?:boolean; error:string|null; attempts:number; draftHash:string|null; retryAt:number|null }[];
   workspace?: { root: string; projectsDirectory: string; scenePlanPath?: string };
   story?: import("./courseware-story.js").CoursewareStoryState | null;
-  task: { taskType: CoursewareTaskType; storyFirst?: boolean; educationContext?: CoursewareEducationContext;
-    imported: boolean; generated: boolean; sourcePath?: string; canonicalProjectId?: string } | null;
+  task: { taskType: CoursewareTaskType; scriptPages?: import("./courseware-script-generation.js").CoursewareScriptPage[]; storyFirst?: boolean; educationContext?: CoursewareEducationContext;
+    imported: boolean; generated: boolean; sourcePath?: string; canonicalProjectId?: string; creation?: CoursewareTaskCreation } | null;
   plan: CoursewareScenePlanSnapshot | null;
   compilation?: { planSha256: string; state: "running" | "failed" | "stopped"; message?: string };
 };

@@ -3,7 +3,7 @@ import {Files} from './Files';
 import {nativeWebviewSandboxAvailable} from './webview-sandbox';
 import {labels} from './origin/labels';
 import {Text} from './Typography';
-import { cleanup, colorScheme, effect, Image, platform, Scroll, signal, View, WebView, openUrl } from 'nsh';
+import { cleanup, colorScheme, effect, Image, platform, Scroll, signal, View, WebView, openUrl, type ViewRef } from 'nsh';
 import { AlertDialog, Button, Editor, Switch } from 'nsh/base';
 import type { Store } from './Desktop';
 import { Toggle, For, Action, Choose, Empty, Row, Section } from './ui';
@@ -12,13 +12,18 @@ import { SceneAssets } from './SceneAssets';
 import {PptxInspection} from './PptxInspection';
 import {CoursewareDelivery} from './CoursewareDelivery';
 import {CoursewareTeamAssignment} from './CoursewareTeamAssignment';
+import {Menu} from 'nsh/desktop';
 import { MediaCanvas } from './Canvas';
 import { Teaching } from './Teaching';
 import { StoryPreview } from './StoryPreview';
 import { PptxCandidateReview } from './PptxCandidateReview';
 import { ImageReview } from './ImageReview';
+import { taskTypeInfo } from './task-types';
+import { composerProviderDisplayName } from './origin/composer-models.js';
+import { configuredModels } from './provider-config';
+import type { CoursewareWorkflowView } from '../renderer/vendor/packages/shared/src/courseware-workflow';
 
-export function Workbench({s,page,workflow,reloadWorkflow}:{s:Store;page:string;workflow?:()=>any;reloadWorkflow?:()=>Promise<void>}) {
+export function Workbench({s,page,workflow,reloadWorkflow,navigation}:{s:Store;page:string;workflow?:()=>any;reloadWorkflow?:()=>Promise<void>;navigation?:()=>any}) {
   const sourceReady=()=>{
     if(!workflow)return true;
     const state=workflow();
@@ -27,24 +32,103 @@ export function Workbench({s,page,workflow,reloadWorkflow}:{s:Store;page:string;
   return <View class="flex-1 min-h-0"><If when={page==='scheduled'}><Scheduled s={s}/></If><If when={page!=='scheduled'&&!s.sessionId()}><Empty title="先选择一个课件任务" description="文件、规划、教学和编辑器均与任务绑定。"><Action label="新建任务" primary onPress={()=>s.newTask()}/></Empty></If><If when={page!=='scheduled'&&!!s.sessionId()}><For each={[s.sessionId()]}>{id=><View class="flex-1 min-h-0">
     <If when={page==='files'||page==='svg'}><Files s={s} id={id} svg={page==='svg'}/></If>
     <If when={page==='workflow'||page==='story'}><Workflow s={s} id={id} story={page==='story'} workflow={workflow} reloadWorkflow={reloadWorkflow}/></If>
+    <If when={page==='script'}><TeachingScript task={()=>workflow?.()?.task}/></If>
     <If when={page==='presentation'}><Presentation s={s} id={id} autoPreview={()=>s.panel().workspaceView==='presentation'}/></If>
-    <If when={page==='ppt'&&sourceReady()}><Office s={s} id={id} workflow={workflow} reloadWorkflow={reloadWorkflow}/></If>
+    <If when={page==='ppt'&&sourceReady()}><Office s={s} id={id} workflow={workflow} reloadWorkflow={reloadWorkflow} navigation={navigation}/></If>
     <If when={page==='ppt'&&!sourceReady()}>
+      <Scroll horizontal class="h-11 shrink-0 border-b border-border"><View class="h-full px-3 justify-center">{navigation?.()}</View></Scroll>
       <Empty title="课件正在准备" description={workflow?.()?.task?.taskType==='import'?'导入 PPTX 后即可编辑。':'生成并保存 PPTX 后，编辑器会自动打开。'}>
         <Action label="查看课件规划" onPress={()=>void s.run(()=>s.openPanel('workspace','workflow'))}/>
       </Empty>
     </If>
     <If when={page==='canvas'}><MediaCanvas s={s} id={id}/></If>
     <If when={page==='teaching'}><Teaching s={s} id={id}/></If>
-    <If when={page==='team'}><Team s={s}/></If>
     <If when={page==='pulls'||page==='review'}><Changes s={s} id={id} pulls={page==='pulls'}/></If>
   </View>}</For></If></View>;
+}
+function TeachingScript(props:{task:()=>CoursewareWorkflowView['task']}) {
+  const pages=()=>props.task()?.scriptPages??[];
+  return <Scroll testID="teaching-script" class="flex-1">
+    <View class="w-full max-w-[950px] self-center px-5 py-5 gap-4">
+      <View class="gap-1">
+        <Text class="text-xl font-semibold text-foreground">教学讲稿</Text>
+        <Text class="text-xs text-muted-foreground">{[props.task()?.creation?.scriptName,`${pages().length} 页正文`].filter(Boolean).join(' · ')}</Text>
+      </View>
+      <For each={pages()}>{page=><View class="gap-2 rounded-lg border border-border p-4">
+        <Text class="text-sm font-semibold text-foreground">第 {page.pageNumber} 页</Text>
+        <For each={page.segments}>{segment=><Text class="text-sm text-foreground">{segment}</Text>}</For>
+      </View>}</For>
+    </View>
+  </Scroll>;
 }
 function PlanPage(props:{page:any;index:number;settingNames?:Record<string,string>}) {
   const expanded=signal(props.index===0);
   return <View class="rounded-lg border border-border"><Button accessibilityLabel={`第 ${props.index+1} 页 ${props.page.title}`} onPress={()=>expanded.set(!expanded())} class="px-3 py-3 items-start gap-1"><Text class="text-sm font-medium text-foreground">{`${props.index+1}. ${props.page.title} · ${props.page.quiz?'Quiz（额外页面）':props.page.teaching?.question?'互动（额外页面）':'正文'}`}</Text><Text class="text-xs text-muted-foreground">{(props.page.visibleText??[]).join(' · ')}</Text></Button><If when={expanded()}><View class="px-3 pb-3 gap-1"><Text class="text-xs text-muted-foreground">{`学生可见文字：${(props.page.visibleText??[]).join(' · ')}`}</Text><If when={!!props.page.visualSettingIds?.length}><Text class="text-xs text-muted-foreground">视觉设定 · {props.page.visualSettingIds?.map((id:string)=>props.settingNames?.[id]??id.slice(0,12)).join("、")}</Text></If><Text class="text-xs text-muted-foreground">{`画面意图：${props.page.visualIntent??''}`}</Text><Text class="text-xs text-muted-foreground">{`讲解词：${props.page.narration??''}`}</Text></View></If></View>;
 }
-export function Workflow({s,id,story,workflow,reloadWorkflow,compact=false}:{s:Store;id:string;story:boolean;workflow?:()=>any;reloadWorkflow?:()=>Promise<void>;compact?:boolean}) {
+function TaskRequirements(props:{s:Store;id:string;task:NonNullable<CoursewareWorkflowView['task']>;onEdit?:()=>void;summary?:boolean}) {
+  const {s,id,task}=props;
+  const t=labels.coursewareTask, context=task.educationContext??{}, creation=task.creation;
+  const session=s.boot().sessions.find((item:any)=>item.id===id);
+  const project=s.boot().projects.find((item:any)=>item.path===session?.projectPath);
+  const type=taskTypeInfo(task.taskType);
+  const mode=creation?.mode??(task.taskType==='import'?'import':task.scriptPages?.length?'script':task.storyFirst?'story':'direct');
+  const modeLabel={import:'导入现有 PPT',script:labels.coursewareScript.mode,story:labels.coursewareStory.first,direct:labels.coursewareStory.direct};
+  const providerId=creation?creation.providerId:session?.providerId;
+  const modelId=creation?creation.modelId:session?.modelId;
+  const provider=s.boot().providers.find((item:any)=>item.id===providerId);
+  const model=configuredModels(provider).find(item=>item.id===modelId);
+  const modelLabel=[creation?.usesDefaultModel?'使用默认模型':'',model?.alias||modelId].filter(Boolean).join(' · ');
+  const displayNames:Record<string,string>={
+    kindergarten:t.kindergarten,primary:t.primary,junior_high:t.junior_high,senior_high:t.senior_high,
+    chinese:t.chinese,math:t.math,english:t.english,other:t.other,science:'科学',
+  };
+  const display=(value?:string)=>value?(displayNames[value]??value):undefined;
+  const info=(label:string,value?:string,wide=false)=>!value?.trim()&&props.summary?null:
+    <View class="gap-1 min-w-0" style={{width:wide?'100%':'46%'}}>
+      <Text class="text-xs text-muted-foreground">{label}</Text>
+      <Text class="text-sm text-foreground">{value?.trim()||t.unspecified}</Text>
+    </View>;
+  const fileName=task.imported?task.sourcePath?.split(/[/\\]/).pop():creation?.scriptName;
+  return <>
+    <View class="flex-row flex-wrap items-center gap-2 rounded-xl border border-border bg-secondary/40 px-4 py-3">
+      <Text class={`rounded-md px-2 py-0.5 text-xs font-medium ${type?.style??'text-muted-foreground'}`}>{type?.label??t.unspecified}</Text>
+      <View class="h-3 w-px bg-border"/>
+      <Text class="text-sm font-medium text-foreground">{modeLabel[mode]}</Text>
+    </View>
+    <View class="flex-row flex-wrap gap-3">
+      {info('任务名称',session?.title)}
+      {info('项目',project?.name??session?.projectPath?.split(/[/\\]/).pop())}
+      {info('模型服务商',provider?composerProviderDisplayName(provider):providerId)}
+      {info('模型',modelLabel)}
+      <If when={mode==='script'||!!task.imported}>
+        {info(mode==='script'?'讲解词文件':'导入文件',fileName??undefined,true)}
+      </If>
+      {info('课件需求',creation?.brief,true)}
+    </View>
+    <View class="gap-3 border-t border-border pt-3">
+      <View class="flex-row items-center justify-between gap-2">
+        <Text class="text-sm font-medium text-foreground">教学设置</Text>
+        <If when={!!props.onEdit}><Action label="编辑教学要求" text="编辑" onPress={()=>props.onEdit?.()}/></If>
+      </View>
+      <View class="flex-row flex-wrap gap-3">
+        {info(t.schoolStage,display(context.schoolStage))}
+        {info(t.grade,context.grade)}
+        {info(t.subject,context.customSubjectName||display(context.subject))}
+        <If when={mode!=='import'||context.bodyPageLimit!==undefined}>
+          {info('正文页数',context.bodyPageLimit===undefined?undefined:`${context.bodyPageLimit} 页`)}
+        </If>
+        <If when={context.fullEnglishTeaching!==undefined||context.schoolStage==='kindergarten'&&context.subject==='english'}>
+          {info(t.fullEnglishTeaching,context.fullEnglishTeaching?'开启':'关闭')}
+        </If>
+        {info(t.textbookVersion,context.textbookVersion)}
+        {info(t.chapter,context.chapter)}
+        {info(t.lessonType,context.lessonType)}
+        <If when={task.taskType==='scene'||!!context.visualStyle}>{info('视觉风格',context.visualStyle,true)}</If>
+      </View>
+    </View>
+  </>;
+}
+export function Workflow({s,id,story,workflow,reloadWorkflow}:{s:Store;id:string;story:boolean;workflow?:()=>any;reloadWorkflow?:()=>Promise<void>}) {
   const local=signal<any>(null),loading=signal(false),acting=signal(false);
   const value=()=>workflow?workflow():local();
   const load=async()=>{loading.set(true);try{if(reloadWorkflow)await reloadWorkflow();else local.set(await request('/api/workflow?id='+id));}finally{loading.set(false);}};
@@ -70,19 +154,27 @@ export function Workflow({s,id,story,workflow,reloadWorkflow,compact=false}:{s:S
     await load();
     await resume(action==='approve'?storyLabels.continuePrompt:storyLabels.directPrompt);
   };
-  const editRequirements=()=>s.edit('教学要求',[
-    {id:'bodyPageLimit',label:'正文页数（互动和 Quiz 额外增加）',value:value()?.task?.educationContext?.bodyPageLimit},
+  const editRequirements=()=>s.edit('编辑教学要求',[
+    ...(!value()?.task?.scriptPages?.length?[{id:'bodyPageLimit',label:'正文页数（互动和 Quiz 额外增加）',value:value()?.task?.educationContext?.bodyPageLimit}]:[]),
     {id:'grade',label:'年级',value:value()?.task?.educationContext?.grade},{id:'subject',label:'学科',value:value()?.task?.educationContext?.subject},
     {id:'visualStyle',label:'视觉风格',value:value()?.task?.educationContext?.visualStyle},
   ],async v=>{
     const saved=value()?.task?.educationContext??{};
     const educationContext={...saved,...v};
-    if(v.bodyPageLimit) educationContext.bodyPageLimit=Number(v.bodyPageLimit);
-    else delete educationContext.bodyPageLimit;
+    if('bodyPageLimit' in v) {
+      if(v.bodyPageLimit) educationContext.bodyPageLimit=Number(v.bodyPageLimit);
+      else delete educationContext.bodyPageLimit;
+    }
     await rpc('courseware.task.updateEducation',{sessionId:id,expectedEducationContext:saved,educationContext});
     await load();
   });
-  if(story)return <View class={compact?"flex-1 min-h-0 w-full p-3 gap-3":"flex-1 min-h-0 w-full max-w-[950px] self-center px-8 py-6 gap-3"}>
+  const editable=()=>!value()?.task?.imported&&!value()?.task?.generated&&!planApproved()&&!currentStory()?.bound;
+  const openRequirements=()=>{
+    const task=value()?.task;
+    if(!task)return;
+    s.modal.set({title:'教学要求',fields:[],summary:()=><TaskRequirements s={s} id={id} task={task} onEdit={editable()?editRequirements:undefined}/>});
+  };
+  if(story)return <View class="flex-1 min-h-0 w-full max-w-[950px] self-center px-5 py-5 gap-3">
     <If when={loading()}><Text class="text-xs text-muted-foreground">读取任务状态…</Text></If>
       <If when={!currentStory()}><Empty title="当前任务没有故事方案" description={storyLabels.empty}/></If>
       <If when={!!currentStory()}>
@@ -120,22 +212,67 @@ export function Workflow({s,id,story,workflow,reloadWorkflow,compact=false}:{s:S
     <View class="px-3 py-1"><Text class="text-sm text-foreground">{`第 ${row.pageNumber} 页 · ${row.kind==="image"?"图片已归档":row.hasSavedSpeech?"已有正式讲稿，本次草稿待审":row.draftHash?"讲稿草稿已保存":"讲稿生成"} · ${row.state==="rejected"?"审核要求修改":"处理已暂停"}`}</Text>
     <Text class="text-xs text-muted-foreground">{row.error}</Text></View>}</For>
   <If when={showScene()}>
+    <View class="flex-row justify-end px-3 pt-2"><Action label="教学要求" onPress={openRequirements}/></View>
     <Each of={value()?.plan?[{plan:value().plan,key:sceneKey(value().plan.sha256)}]:[]} key={item=>item.key}>{item=><SceneAssets s={s} id={id} plan={item().plan}
       compilation={value()?.compilation} continuing={acting()} onContinue={()=>decide(()=>resume(labels.coursewareWorkflow.resumePrompt))}/>}</Each>
   </If>
-  <If when={!showScene()}><Scroll testID="courseware-workflow-scroll" class="flex-1"><View class={compact?"w-full p-3 gap-3":"w-full max-w-[950px] self-center px-8 py-6 gap-3"}><View class="flex-row justify-between"><Text class="text-xl font-semibold text-foreground">课件规划</Text><Action label="刷新工作流" onPress={()=>void s.run(load)}/></View><If when={loading()}><Text class="text-xs text-muted-foreground">读取任务状态…</Text></If><If when={!!value()}>
-    <If when={!compact}><Row title="正文额度" description="Quiz 和 interaction checkpoint 独立增加，不占正文额度。"><Text class="text-sm text-foreground">{value()?.task?.educationContext?.bodyPageLimit??'未指定'} 页正文</Text><Action label="教学要求" onPress={editRequirements}/></Row></If>
-    <If when={!value()?.plan}><Empty title={value()?.task?.imported?'已有导入课件':'尚未提交课件规划'} description={value()?.task?.imported?'打开教学面板或 PPT 编辑器继续处理。':'在 Chat 中描述课件要求，Agent 会提交规划供你确认。'}/><View class="flex-row gap-2"><Action label="打开对话" onPress={()=>s.go('conversation')}/><If when={value()?.task?.taskType==='import'&&!value()?.task?.imported}><View testID="import-courseware-picker"><Action label="导入 PPTX" text={s.importingCourseware()===id?'正在导入…':undefined} primary disabled={!!s.importingCourseware()||s.runningSessions()[id]} onPress={()=>void s.run(()=>s.importCourseware(id))}/></View></If></View></If>
-      <If when={!!value()?.plan&&!planApproved()}><Section title={value()?.plan?.title??'规划'} description={value()?.plan?.approvedSha256===value()?.plan?.sha256?'已确认当前版本':'等待确认当前版本'}><Text class="text-xs text-muted-foreground">{`${(value()?.plan?.pages??[]).filter((page:any)=>!page.quiz&&!page.teaching?.question).length} 页正文 · ${(value()?.plan?.pages??[]).filter((page:any)=>page.quiz).length} 页 Quiz · ${(value()?.plan?.pages??[]).filter((page:any)=>page.teaching?.question).length} 页互动`}</Text><If when={!!value()?.plan?.visualBible}><View class="gap-1"><Text class="text-sm font-medium text-foreground">整体画风</Text><Text class="text-xs text-muted-foreground">{value()?.plan?.visualBible?.artDirection}</Text><Text class="text-xs text-muted-foreground">{value()?.plan?.visualBible?.characters}</Text><Text class="text-xs text-muted-foreground">{value()?.plan?.visualBible?.setting}</Text></View></If><For each={value()?.plan?.pages??[]}>{(page:any,index:number)=><PlanPage page={page} index={index} settingNames={value()?.visualSettingNames}/>}</For><View class="flex-row gap-2"><Action label="确认课件规划并继续" primary disabled={acting()||s.runningSessions()[id]||value()?.plan?.approvedSha256===value()?.plan?.sha256} onPress={()=>decide(async()=>{const sha256=value().plan.sha256;const result=await request('/api/plan/approve',{sessionId:id,sha256});if(!result.plan||result.plan.sha256!==sha256||result.plan.approvedSha256!==sha256)throw Error('课件规划已变化，请重新审阅');await load();await resume(labels.coursewareWorkflow.planPrompt);})}/></View></Section></If>
-    <If when={planApproved()&&!!value()?.task?.sourcePath}><Action label="打开已生成课件" onPress={()=>void s.run(()=>s.openPanel('workspace','ppt'))}/></If>
-  </If></View></Scroll></If></>;
+
+  <If when={!showScene()}>
+    <Scroll testID="courseware-workflow-scroll" class="flex-1">
+      <View class="w-full max-w-[950px] self-center px-5 py-5 gap-4">
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Text class="flex-1 text-xl font-semibold text-foreground">课件规划</Text>
+          <If when={!!value()?.task?.sourcePath}><Action label="打开课件" onPress={()=>void s.run(()=>s.openPanel('workspace','ppt'))}/></If>
+          <Action label="刷新工作流" text="刷新" onPress={()=>void s.run(load)}/>
+        </View>
+        <If when={loading()}><Text class="text-xs text-muted-foreground">读取任务状态…</Text></If>
+        <If when={!!value()?.task}><TaskRequirements s={s} id={id} task={value().task} summary onEdit={editable()?editRequirements:undefined}/></If>
+        <If when={!!value()&&!value()?.plan&&!value()?.task?.sourcePath}>
+          <Section title={value()?.task?.taskType==='import'?'导入课件':'尚未提交课件规划'}>
+            <If when={value()?.task?.taskType==='import'} else={
+              <View class="gap-2 items-start">
+                <Text class="text-xs text-muted-foreground">在对话中提交课件需求后，可在这里查看每页的内容和讲解。</Text>
+                <Action label="打开对话" onPress={()=>s.go('conversation')}/>
+              </View>
+            }>
+              <View testID="import-courseware-picker">
+                <Action label="导入 PPTX" text={s.importingCourseware()===id?'正在导入…':undefined} primary
+                  disabled={!!s.importingCourseware()||s.runningSessions()[id]} onPress={()=>void s.run(()=>s.importCourseware(id))}/>
+              </View>
+            </If>
+          </Section>
+        </If>
+        <If when={!!value()?.plan}>
+          <Section title={value()?.plan?.title??'分页规划'} description={planApproved()?'已确认':'待确认'}>
+            <Text class="text-xs text-muted-foreground">{`${(value()?.plan?.pages??[]).filter((page:any)=>!page.quiz&&!page.teaching?.question).length} 页正文 · ${(value()?.plan?.pages??[]).filter((page:any)=>page.quiz).length} 页 Quiz · ${(value()?.plan?.pages??[]).filter((page:any)=>page.teaching?.question).length} 页互动`}</Text>
+            <If when={!!value()?.plan?.visualBible}><View class="gap-1">
+              <Text class="text-sm font-medium text-foreground">整体画风</Text>
+              <Text class="text-xs text-muted-foreground">{value()?.plan?.visualBible?.artDirection}</Text>
+              <Text class="text-xs text-muted-foreground">{value()?.plan?.visualBible?.characters}</Text>
+              <Text class="text-xs text-muted-foreground">{value()?.plan?.visualBible?.setting}</Text>
+            </View></If>
+            <For each={value()?.plan?.pages??[]}>{(page:any,index:number)=><PlanPage page={page} index={index} settingNames={value()?.visualSettingNames}/>}</For>
+            <If when={!planApproved()}><View class="flex-row">
+              <Action label="确认课件规划并继续" text="确认规划" primary disabled={acting()||s.runningSessions()[id]} onPress={()=>decide(async()=>{
+                const sha256=value().plan.sha256;
+                const result=await request('/api/plan/approve',{sessionId:id,sha256});
+                if(!result.plan||result.plan.sha256!==sha256||result.plan.approvedSha256!==sha256)throw Error('课件规划已变化，请重新审阅');
+                await load();
+                await resume(labels.coursewareWorkflow.planPrompt);
+              })}/>
+            </View></If>
+          </Section>
+        </If>
+      </View>
+    </Scroll>
+  </If></>;
 }
-function Office({s,id,workflow,reloadWorkflow}:{s:Store;id:string;workflow?:()=>any;reloadWorkflow?:()=>Promise<void>}) {
+function Office({s,id,workflow,reloadWorkflow,navigation}:{s:Store;id:string;workflow?:()=>any;reloadWorkflow?:()=>Promise<void>;navigation?:()=>any}) {
   const url=signal(''),failure=signal(''),embedded=signal(true),unavailableReason=signal('');let disposed=false;
   const openedInstance=signal(s.boot().hostInstance);
   const stale=()=>!!url()&&openedInstance()!==s.boot().hostInstance;
-  const inspectionOpen=signal(false),storyOpen=signal(false),candidateOpen=signal(false),imageOpen=signal(false);
-  effect(()=>{if(s.candidateTarget()?.sessionId===id){inspectionOpen.set(true);candidateOpen.set(true);imageOpen.set(false);storyOpen.set(false);}});
+  const inspectionOpen=signal(false),candidateOpen=signal(false),imageOpen=signal(false);
+  effect(()=>{if(s.candidateTarget()?.sessionId===id){inspectionOpen.set(true);candidateOpen.set(true);imageOpen.set(false);}});
   effect(()=>{const theme=colorScheme();if(url()&&!stale())void request('/api/editor/theme',{sessionId:id,theme}).catch(error=>{if(!disposed)failure.set(String(error));});});
   const open=async()=>{try{const result=await s.openEditor(id);if(!disposed){const canEmbed=platform.os!=='linux'||result?.nativeWebview?.testOnlySandboxBypass===true||await nativeWebviewSandboxAvailable();if(disposed)return;embedded.set(canEmbed);unavailableReason.set('当前原生进程无法创建 WebKit 沙箱，请为此应用配置 userns 权限。');openedInstance.set(result?.hostInstance);failure.set('');url.set(result?.url?result.url+(result.url.includes('?')?'&':'?')+'hostInstance='+encodeURIComponent(result.hostInstance??''):'' );}}catch(cause){failure.set(cause instanceof Error?cause.message:String(cause));throw cause;}};
   const reconnect=()=>void s.run(async()=>{
@@ -143,7 +280,7 @@ function Office({s,id,workflow,reloadWorkflow}:{s:Store;id:string;workflow?:()=>
     if(result.action==='reconnect'){await open();}
   });
   void s.run(open);cleanup(()=>{disposed=true;});
-  const status=()=>stale()?'业务 Host 已重启，请重新连接课件':s.editorStatus().failure||(s.editorStatus().saving?'正在保存课件':s.editorStatus().dirty?'课件有未保存修改':s.editorStatus().ready&&s.editorStatus().connected?'编辑器就绪':url()&&!embedded()?'WiseOffice 已接入 · 等待浏览器连接':'等待编辑器就绪');
+  const editorError=()=>stale()?'业务 Host 已重启，请重新连接课件':url()&&s.editorStatus().failure;
   const hasSvg=signal(false);
   effect(()=>{
     if(workflow?.()?.task?.taskType!=='plain')return;
@@ -153,10 +290,6 @@ function Office({s,id,workflow,reloadWorkflow}:{s:Store;id:string;workflow?:()=>
     }).catch(()=>{});
     return ()=>{current=false;};
   });
-  const progress=()=>{
-    const status=s.editorStatus();
-    return status.dirty||status.saving?undefined:status.teachingProgress;
-  };
   const savedPages=():{pageNumber:number}[]=>{
     const receipt=s.teachingRefresh()[id];
     return receipt?.startsWith('[')?JSON.parse(receipt):[];
@@ -166,14 +299,10 @@ function Office({s,id,workflow,reloadWorkflow}:{s:Store;id:string;workflow?:()=>
     imageOpen.set(false);
     candidateOpen.set(false);
   };
-  const refreshing=signal(false),configuringTeaching=signal(false),saving=signal(false);
+  const refreshing=signal(false),saving=signal(false);
+  const editorPanel=signal<'team'|'publish'|''>('');
   const readOnly=()=>!!s.editorStatus().readOnly;
   const changing=()=>saving()||!!s.editorStatus().saving;
-  const toggleTeaching=()=>void s.run(async()=>{
-    configuringTeaching.set(true);
-    try{await request('/api/editor/teaching',{sessionId:id,open:s.editorStatus().teachingOpen===false});}
-    finally{configuringTeaching.set(false);}
-  });
   const importNarration=(source:'notes'|'external')=>void s.run(async()=>{
     const {baseline,text}=await request('/api/editor/import-narration',{sessionId:id,action:'preview',source});
     s.edit(source==='notes'?'预览原 PPT 备注':'粘贴外部讲解稿',[
@@ -189,6 +318,29 @@ function Office({s,id,workflow,reloadWorkflow}:{s:Store;id:string;workflow?:()=>
     try{await reloadWorkflow?.();}
     finally{refreshing.set(false);}
   };
+  const canShare=()=>!!url()&&!!workflow?.()?.task?.sourcePath&&!readOnly();
+  const canAssign=()=>canShare()&&s.boot().auth.status==='authenticated';
+  const canImportNarration=()=>!!url()&&workflow?.()?.task?.taskType==='import'&&!readOnly();
+  const assignmentBlocked=()=>changing()||!s.editorStatus().ready||!!s.editorStatus().dirty||!!s.runningSessions()[id];
+  const togglePanel=(key:'team'|'publish')=>editorPanel.set(editorPanel()===key?'':key);
+  effect(()=>{
+    if(s.teamAssignment()!==id||!canAssign())return;
+    s.teamAssignment.set('');
+    editorPanel.set('team');
+  });
+  let moreAnchor:ViewRef|undefined;
+  const more=async()=>{
+    const frame=await moreAnchor?.measure();
+    await Menu.popup([
+    {label:'检查',checked:inspectionOpen(),onSelect:()=>inspectionOpen()?closeInspection():inspectionOpen.set(true)},
+    ...(hasSvg()?[{label:'页面预览',onSelect:()=>void s.run(()=>s.openPanel('workspace','presentation'))}]:[]),
+    ...(canImportNarration()?[
+      {label:'读取备注',disabled:assignmentBlocked(),onSelect:()=>importNarration('notes')},
+      {label:'粘贴讲稿',disabled:assignmentBlocked(),onSelect:()=>importNarration('external')},
+    ]:[]),
+    ...(reloadWorkflow?[{label:'刷新状态',disabled:refreshing(),onSelect:()=>void s.run(refresh)}]:[]),
+    ],frame?{x:frame.pagePosition.x,y:frame.pagePosition.y+frame.bounds.size.height}:undefined);
+  };
   const save=()=>void s.run(async()=>{
     saving.set(true);
     try{
@@ -196,41 +348,36 @@ function Office({s,id,workflow,reloadWorkflow}:{s:Store;id:string;workflow?:()=>
       s.notice.set(`课件已保存 (${result.bytes??0} bytes)`);
     }finally{saving.set(false);}
   });
+  const toolbar=(sync?:()=>void,syncBlocked?:()=>boolean)=>
+   <Scroll horizontal class="h-11 shrink-0 border-b border-border">
+   <View testID="office-toolbar" class="h-full px-3 flex-row items-center justify-between gap-3" style={{minWidth:s.panelLayout().panelWidth-5}}>
+    {navigation?.()}
+    <View class="flex-row shrink-0 items-center gap-1.5">
+     <If when={canAssign()}><Action label="团队" selected={editorPanel()==='team'} onPress={()=>togglePanel('team')}/></If>
+     <If when={!!sync}><Action label="同步" disabled={syncBlocked?.()} onPress={()=>sync?.()}/></If>
+     <If when={canShare()}><Action label="发布" selected={editorPanel()==='publish'} onPress={()=>togglePanel('publish')}/></If>
+     <View ref={ref=>{moreAnchor=ref;}}><Action label="更多编辑操作" text="···" onPress={()=>void s.run(more)}/></View>
+     <Action label="保存" primary disabled={stale()||changing()||readOnly()||!s.editorStatus().canSave} onPress={save}/>
+    </View>
+   </View></Scroll>;
   return <View testID="office-surface" class="flex-1 min-h-0">
-   <View testID="office-toolbar" class="min-h-11 border-b border-border px-3 py-1 flex-row flex-wrap justify-between items-start gap-2">
-    <View class="min-h-8 min-w-0 max-w-full flex-row flex-wrap items-center gap-2">
-     <If when={hasSvg()}><Action label={labels.coursewareWorkflow.previewPages}
-      onPress={()=>void s.run(()=>s.openPanel('workspace','presentation'))}/></If>
-     <If when={!!url()}><Action label="教学流程" selected={!!s.editorStatus().nativeTeaching&&s.editorStatus().teachingOpen!==false} disabled={!s.editorStatus().nativeTeaching||configuringTeaching()} onPress={toggleTeaching}/></If>
-     <If when={!!url()&&workflow?.()?.task?.taskType==='import'&&!readOnly()}>
-      <Action label="读取原 PPT 备注" disabled={!s.editorStatus().ready||!!s.editorStatus().dirty||changing()} onPress={()=>importNarration('notes')}/>
-      <Action label="粘贴外部讲解稿" disabled={!s.editorStatus().ready||!!s.editorStatus().dirty||changing()} onPress={()=>importNarration('external')}/>
-     </If>
-     <If when={!!workflow?.()?.story}><Action label="编辑器故事方案" selected={storyOpen()} onPress={()=>{storyOpen.set(!storyOpen());if(inspectionOpen())closeInspection();}}/></If>
-     <Action label="检查" selected={inspectionOpen()} onPress={()=>{if(inspectionOpen())closeInspection();else{inspectionOpen.set(true);storyOpen.set(false);}}}/>
-     <Text class="text-xs text-muted-foreground">{status()}</Text>
-     <If when={stale()}><Action label="重新连接已保存课件" primary onPress={reconnect}/></If>
-     <If when={!saving()&&!!progress()}><Text class="text-xs text-muted-foreground">{labels.coursewareWorkflow.teachingProgress
-      .replace('{{audio}}',String(progress()?.audio)).replace('{{ready}}',String(progress()?.ready)).replaceAll('{{total}}',String(progress()?.total))}</Text></If>
-    </View>
-    <View class="min-w-0 max-w-full flex-row flex-wrap justify-end items-start gap-2 ml-auto">
-     <If when={!!url()&&!!workflow?.()?.task?.sourcePath}>
-      <If when={s.boot().auth.status==='authenticated'}>
-       <CoursewareTeamAssignment s={s} id={id} disabled={readOnly()||changing()||!s.editorStatus().ready||!!s.editorStatus().dirty||!!s.runningSessions()[id]}/>
-      </If>
-      <CoursewareDelivery s={s} id={id} disabled={readOnly()||changing()} title={s.boot().sessions.find((session:any)=>session.id===id)?.title??"课件"}/>
-     </If>
-     <If when={!!reloadWorkflow}><Action label={labels.coursewareWorkflow.refresh} disabled={refreshing()} onPress={()=>void s.run(refresh)}/></If>
-     <Action label={s.panel().maximized?"返回对话":"聚焦"} selected={s.panel().maximized} onPress={()=>s.updatePanel({maximized:!s.panel().maximized})}/>
-     <Action label="保存课件" primary disabled={stale()||changing()||readOnly()||!s.editorStatus().canSave} onPress={save}/>
-    </View>
-   </View>
+   <If when={canShare()} else={toolbar()}>
+    <CoursewareDelivery s={s} id={id} active={editorPanel()==='publish'} disabled={stale()||changing()}
+      title={s.boot().sessions.find((session:any)=>session.id===id)?.title??'课件'} toolbar={toolbar} onSync={()=>editorPanel.set('publish')}/>
+   </If>
+   <If when={!!editorError()}><View role="alert" testID="office-error" class="border-b border-border px-3 py-1 flex-row flex-wrap items-center gap-x-2">
+    <Text class="text-xs text-destructive">{editorError()}</Text>
+    <If when={stale()}><Action label="重新连接已保存课件" text="重连" primary onPress={reconnect}/></If>
+   </View></If>
+   <If when={canAssign()}><View style={{display:editorPanel()==='team'?'flex':'none'}} class="border-b border-border px-3 py-2">
+    <CoursewareTeamAssignment s={s} id={id} active={editorPanel()==='team'} disabled={stale()||assignmentBlocked()}/>
+   </View></If>
    <View class="flex-1 min-h-0 flex-row"><View class="flex-1 min-h-0"><For each={url()&&embedded()?[url()]:[]}>{source=><WebView src={source} class="flex-1" onError={event=>{
      if(event.code==='ERR_FEATURE_UNAVAILABLE_ON_PLATFORM'){
       unavailableReason.set(platform.os==='windows'?'无法启动 WebView2，请检查系统的 Microsoft Edge WebView2 Runtime。':event.message);
       embedded.set(false);
      }else failure.set(event.message);
-    }}/>}</For><If when={!!url()&&!embedded()}><Empty title="当前系统无法内嵌编辑器" description={'WiseOffice 编辑服务已启动。'+unavailableReason()}><Action label="在浏览器中打开编辑器" primary onPress={()=>void s.run(()=>openUrl(url()))}/><Text class="text-xs text-muted-foreground">浏览器连接的是同一课件；Chat 修改、保存和教学同步继续使用当前会话。</Text></Empty></If><If when={!url()}><Empty title={failure()?'课件未能打开':'正在打开课件'} description={failure()||'正在连接当前任务绑定的 PPTX。'}><If when={!!failure()}><Action label="重试打开课件" onPress={()=>void s.run(async()=>{failure.set('');await open();})}/></If></Empty></If></View><If when={storyOpen()}><View class="border-l border-border min-h-0" style={{width:"45%",maxWidth:360}}><Action label="关闭故事方案" onPress={()=>storyOpen.set(false)}/><Workflow s={s} id={id} story={true} workflow={workflow} reloadWorkflow={reloadWorkflow} compact={true}/></View></If><If when={inspectionOpen()}><Scroll class="border-l border-border" style={{width:"45%",maxWidth:360}}><View class="p-3 gap-2"><View class="flex-row items-center"><Text class="text-sm font-semibold text-foreground flex-1">课件检查</Text><Action label="关闭检查" onPress={closeInspection}/></View><PptxInspection s={s} id={id} enabled={!changing()&&!readOnly()&&!!s.editorStatus().canSave&&!s.editorStatus().dirty}/>
+    }}/>}</For><If when={!!url()&&!embedded()}><Empty title="当前系统无法内嵌编辑器" description={'WiseOffice 编辑服务已启动。'+unavailableReason()}><Action label="在浏览器中打开编辑器" primary onPress={()=>void s.run(()=>openUrl(url()))}/><Text class="text-xs text-muted-foreground">浏览器连接的是同一课件；Chat 修改、保存和教学同步继续使用当前会话。</Text></Empty></If><If when={!url()}><Empty title={failure()?'课件未能打开':'正在打开课件'} description={failure()||'正在连接当前任务绑定的 PPTX。'}><If when={!!failure()}><Action label="重试打开课件" onPress={()=>void s.run(async()=>{failure.set('');await open();})}/></If></Empty></If></View><If when={inspectionOpen()}><Scroll class="border-l border-border" style={{width:"45%",maxWidth:360}}><View class="p-3 gap-2"><View class="flex-row items-center"><Text class="text-sm font-semibold text-foreground flex-1">课件检查</Text><Action label="关闭检查" onPress={closeInspection}/></View><PptxInspection s={s} id={id} enabled={!changing()&&!readOnly()&&!!s.editorStatus().canSave&&!s.editorStatus().dirty}/>
     <If when={savedPages().length>0}>
      <View class="gap-1 border-t border-border pt-2">
       <Text class="text-xs text-muted-foreground">{labels.panel.pptEditor.teachingSaved}</Text>
@@ -244,11 +391,6 @@ function Office({s,id,workflow,reloadWorkflow}:{s:Store;id:string;workflow?:()=>
     <If when={imageOpen()}><ImageReview s={s} id={id} close={()=>imageOpen.set(false)}/></If><If when={candidateOpen()}><PptxCandidateReview s={s} id={id} close={()=>candidateOpen.set(false)}/></If>
    </View></Scroll></If>
   </View></View>;
-}
-function Team({s}:{s:Store}) {
-  const projects=signal<any[]>([]),members=signal<any[]>([]),selected=signal('');const load=async()=>projects.set((await request('/api/team',{action:'list'})).projects);void s.run(load);
-  const refresh=async(projectId:string)=>{members.set((await request('/api/team',{action:'members',projectId})).members);selected.set(projectId);};
-  return <Scroll class="flex-1"><View class="w-full max-w-[900px] self-center px-8 py-6"><Section title="团队课件" description="使用当前登录账户的真实团队权限。"><View class="flex-row gap-2"><Action label="刷新团队" onPress={()=>void s.run(load)}/><Action label="创建团队项目" primary onPress={()=>void s.run(async()=>{await request('/api/team',{action:'create'});await load();})}/></View><For each={projects()}>{(project:any)=><Row title={project.name??project.projectId} description={project.role}><Action label="播放团队共享" onPress={()=>void s.run(async()=>openUrl((await request('/api/team',{action:'play',projectId:project.projectId,channel:'shared'})).url))}/><Action label="播放正式发布" onPress={()=>void s.run(async()=>openUrl((await request('/api/team',{action:'play',projectId:project.projectId,channel:'formal'})).url))}/><Action label="成员管理" onPress={()=>void s.run(()=>refresh(project.projectId))}/></Row>}</For></Section><If when={!!selected()}><Section title="团队成员"><View class="flex-row"><Action label="添加团队成员" onPress={()=>s.edit('添加团队成员',[{id:'userId',label:'用户 ID',required:true},{id:'role',label:'角色',value:'VIEWER',options:[['VIEWER','查看者'],['EDITOR','编辑者']]}],async value=>{await request('/api/team',{action:'grant',projectId:selected(),userId:Number(value.userId),role:value.role});await refresh(selected());})}/></View><For each={members()}>{(member:any)=><Row title={member.name??String(member.userId)} description={member.role}><Action label="修改角色" onPress={()=>s.edit('修改成员角色',[{id:'role',label:'角色',value:member.role,options:[['VIEWER','查看者'],['EDITOR','编辑者']]}],async value=>{await request('/api/team',{action:'grant',projectId:selected(),userId:member.userId,role:value.role});await refresh(selected());})}/><Action label="移除成员" danger onPress={()=>void s.remove('移除此团队成员？',async()=>{await request('/api/team',{action:'revoke',projectId:selected(),userId:member.userId});await refresh(selected());})}/></Row>}</For></Section></If></View></Scroll>;
 }
 function Changes({s,id,pulls}:{s:Store;id:string;pulls:boolean}) {
   const data=signal<any>(null);const load=async()=>data.set(await request(pulls?'/api/pulls':'/api/review',{sessionId:id}));void s.run(load);

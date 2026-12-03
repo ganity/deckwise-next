@@ -51,6 +51,17 @@ export const en = {
     "audioRequired": "Generate all narration audio before synchronizing.",
     "unsupported": "Some teaching steps cannot be converted completely. Review and fix them in playback first."
 },
+  coursewareScript: {
+    startPrompt: "Generate complete courseware from the uploaded page-by-page narration. Preserve the original speech and order, create exactly one body page per script page, and add necessary interaction pages separately. Complete speech audio and synchronized teaching effects after visual approval.",
+    mode: "Generate from narration",
+    hint: "Upload page-by-page narration. Create matching pages, speech and teaching effects.",
+    upload: "Upload narration (TXT / Markdown)",
+    format: "Use UTF-8 text with P1, P2… or Page 1, Page 2… headings (up to 30 body pages). Interaction pages are added separately.",
+    count: "{{name}} · {{count}} body pages. Interaction pages are additional.",
+    page: "Script page {{number}}",
+    required: "Upload a paginated narration script first.",
+    invalid: "Use a UTF-8 TXT or Markdown file up to 2 MiB. Start with P1 and number 1–30 nonempty body pages consecutively.",
+  },
   coursewareStory: {
     creationMode: "Creation approach",
     direct: "Generate courseware directly",
@@ -279,6 +290,8 @@ export const en = {
     qrAlt: "DeckWise WeChat sign-in QR code",
     scanPrompt: "Scan with WeChat",
     waiting: "Waiting for confirmation on your phone…",
+    qrCountdown: "{{time}} remaining",
+    qrExpired: "QR code expired. Refresh to try again.",
     refreshQr: "Refresh QR code",
   },
   /** Verbs and states that mean the same thing wherever they appear. */

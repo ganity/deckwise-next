@@ -1,7 +1,8 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795',project={path:'/isolated/compact',name:'项目'},session={id:'compact-session',projectPath:project.path,title:'压缩会话',mode:'agent'};
 function fixture(){
- const bootstrap={settings:{theme:'dark'},projects:[project],sessions:[session],providers:[],groups:[],auth:{status:'signedOut'}};
+ const bootstrap={settings:{theme:'dark'},projects:[project],sessions:[session],providers:[],groups:[],auth:authenticated};
  const state={session,busy:false,entries:[],model:{mode:'managed',modelId:'test'},editor:{}};
  const network:any={[base+'/api/bootstrap']:{body:bootstrap},[base+'/api/fonts']:{body:[]},[base+'/api/chat/state?id='+session.id]:{body:state},['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/chat/compact']:{body:{taskId:41}}};
  return {network};
@@ -30,7 +31,7 @@ test('reports a failed compaction instead of presenting it as successful',async(
 
 test('a delayed receipt is observed after leaving and returning to the session',async()=>{
  const {network}=fixture();const other={...session,id:'other-session',title:'另一会话'};
- network[base+'/api/bootstrap']={body:{settings:{theme:'dark'},projects:[project],sessions:[session,other],providers:[],groups:[],auth:{status:'signedOut'}}};
+ network[base+'/api/bootstrap']={body:{settings:{theme:'dark'},projects:[project],sessions:[session,other],providers:[],groups:[],auth:authenticated}};
  network[base+'/api/chat/state?id='+other.id]={body:{session:other,busy:false,entries:[],model:{mode:'managed',modelId:'test'},editor:{}}};
  network['POST '+base+'/api/chat/compact']={delay:3000,body:{taskId:41}};
  let polls=0;network['POST '+base+'/api/chat/compact/status']=()=>{polls++;return {body:{status:'completed',compacted:true}};};

@@ -1,7 +1,8 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795';
 test('service presets use original endpoints and retry after default-save failure updates the same provider',async()=>{
- const boot:any={settings:{theme:'light'},projects:[],sessions:[],groups:[],providers:[],auth:{status:'signedOut'}};let creates=0,updates=0,settings=0;
+ const boot:any={settings:{theme:'light'},projects:[],sessions:[],groups:[],providers:[],auth:authenticated};let creates=0,updates=0,settings=0;
  const app=await open('./App.tsx',{width:1440,height:960,network:{[base+'/api/bootstrap']:()=>({body:boot}),[base+'/api/fonts']:{body:[]},['POST '+base+'/api/rpc']:(request:any)=>{const {method,params}=JSON.parse(request.body??'{}');if(method==='providers.create'){creates++;boot.providers=[{...params,id:'created',enabled:true,hasSecret:true}];return {body:{provider:boot.providers[0]}};}if(method==='providers.update'){updates++;expect(params.id).toBe('created');return {body:{provider:boot.providers[0]}};}if(method==='settings.set'){settings++;return settings===1?{status:500,body:{error:'默认模型保存失败'}}:{body:{}};}return {body:{}};}}});
  await app.waitFor('label:设置');await app.press('label:设置');await app.press('label:模型与服务商');await app.press('label:添加服务商');await app.press('label:服务类型');await app.press('text:Anthropic');expect(app.value('label:名称')).toBe('Anthropic');expect(app.value('label:API Base URL')).toBe('https://api.anthropic.com');await app.type('label:手动模型 ID','custom-model');await app.press('label:添加模型');await app.press('label:保存服务商');await app.waitFor('text:默认模型保存失败');await app.press('label:保存服务商');await app.waitUntil(()=>updates===1);expect(creates).toBe(1);await app.waitUntil(()=>settings===2);
 },60000);

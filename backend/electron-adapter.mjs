@@ -8,9 +8,10 @@ import sharp from 'sharp';
 
 export const app = undefined;
 const execute = promisify(execFile), proxyAgents = new Map();
-let systemProxy, proxyReadAt = 0;
+let systemProxy, proxyReadAt = 0, appProxyMode = 'system';
+export function setAppProxyMode(mode) { appProxyMode = mode; }
 async function systemProxyRoute(raw) {
-  if (process.platform !== 'linux') return null;
+  if (process.platform !== 'linux' || appProxyMode !== 'system') return null;
   if (!systemProxy || Date.now() - proxyReadAt > 2000) {
     proxyReadAt = Date.now();
     systemProxy = execute('gsettings', ['list-recursively', 'org.gnome.system.proxy'], { timeout: 1500, maxBuffer: 65536 })

@@ -11,7 +11,7 @@ import JSZip from 'jszip';
 import { startServer } from './server.mjs';
 import { root } from './core.mjs';
 import { visualLibrary } from './visual-library.mjs';
-import { CoursewareTtsCoordinator, CoursewareTurnContinuation, createEditorImageHandler, decodeSceneImageBundle, planSceneVisualMaster, runSceneImagePipeline, savedContentReview } from './domain.mjs';
+import { buildSceneCourseDeck, CoursewareTtsCoordinator, CoursewareTurnContinuation, createEditorImageHandler, decodeSceneImageBundle, planSceneVisualMaster, runSceneImagePipeline, savedContentReview } from './domain.mjs';
 import { decodeImageCanvas } from './electron-adapter.mjs';
 import { coursewareContinuation } from './courseware-continuation.mjs';
 import { imageThumbnail, prepareGeneratedEditorImage } from './editor-image-pixels.mjs';
@@ -478,14 +478,15 @@ test('saved narration adopts exact attached words and preserves an explicitly si
   assert.ok(!current.completion.issues.some(issue => issue.pageNumber === 2 && issue.code === 'NARRATION_MISSING'));
   const skipped = await tool('propose', { sourceSha256: original.sourceSha256, pageNumbers: [1, 2], instruction: '补齐未写的讲稿' });
   assert.deepEqual(skipped.skippedPages.map(page => page.reason), ['preserved-script', 'explicit-silence']);
-  const plan = '回顾今天的讲稿：我们认识了 2.5 米。然后请说说你的发现。';
+  const plan = '回顾今天的讲稿：我们认识了 2.5 米。选择认识的长度。然后请说说你的发现。';
   const { files: planFiles } = await post('/api/composer/paste', { sessionId, files: [{ name: '教案.txt', data: Buffer.from(plan).toString('base64') }] });
   await post('/api/chat/input', { sessionId, requestId: 'plan-material', text: '按附件添加练习。', attachments: planFiles });
   const units = [
     { id: 'lesson-unit-1', title: '回顾长度', evidence: '我们认识了 2.5 米。', pageIds: [current.pages[0].pageId], kind: 'teaching' },
     { id: 'lesson-unit-2', title: '口头练习', evidence: '请说说你的发现。', pageIds: [], kind: 'checkpoint' },
+    { id: 'lesson-unit-3', title: '选择长度', evidence: '选择认识的长度。', pageIds: [current.pages[0].pageId], kind: 'quiz' },
   ];
-  const instruction = '保留教案中的口头练习，不增加其他测验。';
+  const instruction = '保留教案中的测验和口头练习。';
   let planningCalls = 0, rejectedReviews = 0;
   state.complete = async request => {
     if (request.system.startsWith('Analyze a supplied lesson plan')) {
@@ -534,6 +535,20 @@ test('saved narration adopts exact attached words and preserves an explicitly si
   const finalScene = reopened.classroom.scenes.at(-1);
   assert.equal(finalScene.metadata.nativePageId, oral.pageId);
   assert.equal(finalScene.actions.find(action => action.type === 'interaction_checkpoint').referenceAnswer.summary, '我发现讲稿提到了 2.5 米。');
+  const updated = await tool('context', {});
+  const quiz = { sourceSha256: updated.sourceSha256, unitId: units[2].id, afterPageId: updated.pages[0].pageId,
+    question: '今天认识的长度是 2.5 米吗？', response: { kind: 'judge', options: ['是', '否'], answerIndices: [0] },
+    referenceAnswer: { summary: '今天认识了 2.5 米。', keyPoints: ['2.5 米'] } };
+  await assert.rejects(insert({ ...quiz, apply: true, response: { ...quiz.response, answerIndices: [1] } }), /not backed by the source/);
+  assert.equal(rejectedReviews, 1);
+  assert.equal((await insert({ ...quiz, apply: false })).preview, true);
+  const inserted = await insert({ ...quiz, apply: true });
+  assert.equal(inserted.saved, true);
+  const savedQuiz = (await state.classroom.open({ sessionId })).classroom.scenes[1];
+  assert.equal(savedQuiz.metadata.nativePageId, inserted.pageId);
+  assert.equal(savedQuiz.type, 'quiz');
+  assert.deepEqual(savedQuiz.content.questions[0].options.map(option => option.value), ['T', 'F']);
+  assert.deepEqual(savedQuiz.content.questions[0].answer, ['T']);
 
 
 });
@@ -740,7 +755,7 @@ test('scene plan submission and approval count project challenges separately fro
   assert.deepEqual(counts, [['interactive', 'pbl'], ['interactive', 'pbl']]);
 });
 
-test('scene submission and desktop approval both reject new quiz pages', async t => {
+test('scene submission and desktop approval both preserve Quiz and oral practice', async t => {
   process.env.DECKWISE_NEXT_MODEL_MODE = 'faux';
   t.after(() => delete process.env.DECKWISE_NEXT_MODEL_MODE);
   const directory = await mkdtemp(join(root, '.tools/results/native-scene-quiz-'));
@@ -759,19 +774,56 @@ test('scene submission and desktop approval both reject new quiz pages', async t
   const plan = { title: 'Forest quiz', pages: [{ title: 'Fox quiz', visualIntent: 'Quiz template', narration: '', visibleText: [],
     teaching: { pageType: 'quiz', phase: 'practice', objective: 'Identify a fox', durationSeconds: 30, requiredObjects: [] },
     quiz: { type: 'quiz', interactionMode: 'classroom_instant_feedback', questions: [{ id: 'fox-q', type: 'single', question: 'Who lives in the forest?',
-      options: [{ value: 'A', label: 'A fox' }, { value: 'B', label: 'A whale' }], answer: ['B'], analysis: 'A fox lives in the forest.' }] } }] };
+      options: [{ value: 'A', label: 'A fox' }, { value: 'B', label: 'A whale' }], answer: ['A'], analysis: 'A fox lives in the forest.' }] } }] };
   plan.pages.push({ title: 'Say it aloud', visualIntent: 'Oral practice template', narration: '', visibleText: [],
     teaching: { pageType: 'interactive', phase: 'practice', objective: 'Say a full sentence', durationSeconds: 45, requiredObjects: [],
       question: { text: 'What can you see?', response: { kind: 'practice', options: [], answerIndices: [] }, referenceAnswer: { summary: 'I can see a fox.', keyPoints: ['fox'] } } } });
+  const body = title => ({ title, visualIntent: 'Draw a forest habitat', narration: 'Foxes live in forests.', visibleText: ['Forest'],
+    teaching: { pageType: 'slide', phase: 'explore', objective: title, durationSeconds: 30, requiredObjects: [] } });
+  plan.bodyPageLimit = 2;
+  plan.pages.unshift(body('Forest habitats'));
+  plan.pages.push(body('Review habitats'));
   const draft = join(project.path, '.deckwise-ppt/scenes', sessionId, 'plan.json');
   await mkdir(dirname(draft), { recursive: true });
   await writeFile(draft, JSON.stringify(plan));
-  const planSha256 = digest(JSON.stringify(plan));
   const state = await app.agents.get(sessionId);
-  await assert.rejects(state.workflow.execute(sessionId,'courseware_scene_plan_submit',{},()=>true),/cannot generate quiz pages/);
-  const approved = await fetch(app.url+'/api/plan/approve',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId,sha256:planSha256})});
-  assert.ok(approved.status>=400);
-  assert.match(JSON.stringify(await approved.json()),/cannot generate quiz pages/);
+  const submit = () => state.workflow.execute(sessionId, 'courseware_scene_plan_submit', {}, () => true);
+  const quiz = plan.pages[1].quiz;
+  quiz.questions[0].answer = ['C'];
+  await writeFile(draft, JSON.stringify(plan));
+  await assert.rejects(submit(), /invalid stable options or answer values/);
+  quiz.questions[0].answer = ['A'];
+  const teaching = plan.pages[1].teaching;
+  delete plan.pages[1].teaching;
+  await writeFile(draft, JSON.stringify(plan));
+  await assert.rejects(submit(), /pageType=quiz and independent MAIC quiz content/);
+  plan.pages[1].teaching = teaching;
+  const data = JSON.stringify(plan);
+  await writeFile(draft, data);
+  const submitted = await submit();
+  assert.equal(submitted.awaitingPlanApproval, true);
+  assert.deepEqual(submitted.plan.pages.map(page => page.teaching.pageType), ['slide', 'quiz', 'interactive', 'slide']);
+  const { plan: approved } = await post('/api/plan/approve', { sessionId, sha256: digest(data) });
+  assert.deepEqual(approved.pages[1].quiz, quiz);
+  assert.equal(approved.pages[2].teaching.question.response.kind, 'practice');
+  const visuals = approved.pages.filter(page => page.teaching.pageType === 'slide').map(page => {
+    const images = ['green', 'white', 'orange'].map((color, index) => {
+      const bytes = image(color);
+      return { assetIds: [page.pageId + '-image-' + index], sha256: digest(bytes), width: 12, height: 12, bytes };
+    });
+    return { pageId: page.pageId, visualMasterAssetId: images[0].assetIds[0], cleanPlateAssetId: images[1].assetIds[0], images,
+      foregroundPlacements: [{ assetId: images[2].assetIds[0], bboxPx: [100, 100, 300, 200], semanticRole: 'fox' }] };
+  });
+  const authoring = await import('../.tools/business/pptx-worker/authoring.mjs');
+  const deck = await buildSceneCourseDeck({ sessionId, modelKey: 'unused', pages: approved.pages, visuals, canvas: { width: 1280, height: 800 } },
+    () => assert.fail('Approved layers must compile without generating assessments via a model'), authoring);
+  const pptx = await JSZip.loadAsync(deck.pptx);
+  const quizXml = await pptx.file('ppt/slides/slide2.xml').async('string');
+  assert.match(quizXml, /Who lives in the forest/);
+  assert.match(quizXml, /A fox/);
+  assert.doesNotMatch(quizXml, /A fox lives in the forest/);
+  assert.deepEqual(deck.canonicalClassroom.scenes[1].content.questions[0].answer, ['A']);
+  assert.equal(deck.canonicalClassroom.scenes[2].actions[0].type, 'interaction_checkpoint');
   assert.ok(!(await app.core.call('courseware.task.get',{sessionId})).task.generatedPath);
 });
 
@@ -786,7 +838,7 @@ test('WordArt removes the black backdrop and rejects fully opaque artwork', asyn
   await assert.rejects(() => prepareGeneratedEditorImage(image('orange'),'art'), /背景无法分离/);
 });
 
-test('PPT Master rejects quizzes and preserves teacher-led activity drafts', async t => {
+test('PPT Master prepares Quiz and oral activity templates without exposing their answers', async t => {
   const directory = await mkdtemp(join(root, '.tools/results/presentation-assessment-'));
   const app = await startServer({ port: 0, directory });
   t.after(() => app.close());
@@ -803,15 +855,26 @@ test('PPT Master rejects quizzes and preserves teacher-led activity drafts', asy
         options: [{ value: 'A', label: 'Among trees' }, { value: 'B', label: 'Deep undersea' }], answer: ['A'], analysis: 'Hidden answer explanation.' }] } },
   ] };
   const prepare = value => state.workflow.execute(sessionId, 'courseware_presentation_prepare', value, () => true);
-  await assert.rejects(prepare(args),/cannot generate quiz pages/);
-  state.workflow.checkPresentationCounts=async(types,prompts)=>{assert.deepEqual(types,["slide","interactive"]);assert.equal(prompts.length,1);};
-  delete args.pages[1].quiz;
-  Object.assign(args.pages[1].teaching,{pageType:'interactive',question:{text:'Describe a forest habitat.',response:{kind:'discussion',options:[],answerIndices:[]},referenceAnswer:{summary:'Trees shelter animals.',keyPoints:['trees']}}});
+  args.pages.push({pageNumber:3,teaching:{...args.pages[1].teaching,pageType:'interactive',
+    question:{text:'Describe a forest habitat.',response:{kind:'discussion',options:[],answerIndices:[]},
+      referenceAnswer:{summary:'Trees shelter animals.',keyPoints:['trees']}}}});
+  state.workflow.checkPresentationCounts=async(types,prompts)=>{
+    assert.deepEqual(types,['slide','quiz','interactive']);
+    assert.deepEqual(prompts,[{pageNumber:3,question:'Describe a forest habitat.'}]);
+  };
+  const missingAnswer = structuredClone(args);
+  delete missingAnswer.pages[1].quiz.questions[0].answer;
+  await assert.rejects(prepare(missingAnswer), /objective Quiz needs at least two choices and a correct answer/);
   const prepared = await prepare(args);
-  assert.deepEqual(prepared.files.map(item => item.generated), [false, true]);
+  assert.deepEqual(prepared.files.map(item => item.generated), [false, true, true]);
   const svg = join(projectPath, prepared.files[1].path), text = await readFile(svg, 'utf8');
-  assert.match(text, /Describe a forest habitat/);
+  assert.match(text, /Which habitat is a forest/);
+  assert.match(text, /Among trees/);
+  assert.match(text, /Deep undersea/);
   assert.doesNotMatch(text, /Hidden answer explanation/);
+  const oral = await readFile(join(projectPath, prepared.files[2].path), 'utf8');
+  assert.match(oral, /Describe a forest habitat/);
+  assert.doesNotMatch(oral, /Trees shelter animals/);
   assert.deepEqual((await prepare(args)).files, prepared.files);
   await writeFile(svg, 'custom draft');
   await assert.rejects(prepare(args), /draft conflict/);

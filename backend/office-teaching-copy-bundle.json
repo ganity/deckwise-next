@@ -1,0 +1,834 @@
+{
+  "`MAIC 课堂互动`": [
+    "\"MAIC classroom interaction\"",
+    "`MAIC 课堂互动`"
+  ],
+  "`讲解关联的动画尚未写入 PPT 或与讲解时间不一致，请在当前页重新同步并保存该动画。`": [
+    "\"The animation linked to the narration is missing or out of sync. Sync and save it again on this slide.\"",
+    "`讲解关联的动画尚未写入 PPT 或与讲解时间不一致，请在当前页重新同步并保存该动画。`"
+  ],
+  "`请先保存并重新打开 PPT，再启动教学放映`": [
+    "\"Save and reopen the PPT before starting the teaching slideshow.\"",
+    "`请先保存并重新打开 PPT，再启动教学放映`"
+  ],
+  "`本页包含尚未支持同步教学提示的动画，请使用原生放映`": [
+    "\"This slide contains animations that cannot be synced with teaching cues. Use the native slideshow.\"",
+    "`本页包含尚未支持同步教学提示的动画，请使用原生放映`"
+  ],
+  "`当前页设置了自动换页，请先关闭自动换页再预览教学`": [
+    "\"Turn off automatic slide advance before previewing teaching on this slide.\"",
+    "`当前页设置了自动换页，请先关闭自动换页再预览教学`"
+  ],
+  "`当前页含原生嵌入媒体，请使用原生放映或教学播放器，避免重复播放`": [
+    "\"This slide contains embedded media. Use the native slideshow or lesson player to avoid playing it twice.\"",
+    "`当前页含原生嵌入媒体，请使用原生放映或教学播放器，避免重复播放`"
+  ],
+  "`当前编辑器不支持逐步播放原生动画`": [
+    "\"This editor cannot play native animations one step at a time.\"",
+    "`当前编辑器不支持逐步播放原生动画`"
+  ],
+  "`教学时间轴与已保存 PPT 动画数量不一致，请重新绑定`": [
+    "\"The teaching timeline no longer matches the saved animations. Link them again.\"",
+    "`教学时间轴与已保存 PPT 动画数量不一致，请重新绑定`"
+  ],
+  "`本页教学放映`": [
+    "\"Teaching slideshow for this slide\"",
+    "`本页教学放映`"
+  ],
+  "`教学放映控制`": [
+    "\"Teaching slideshow controls\"",
+    "`教学放映控制`"
+  ],
+  "`原生动画页面已变化，请重新打开教学放映`": [
+    "\"The slide for the native animation changed. Restart the teaching slideshow.\"",
+    "`原生动画页面已变化，请重新打开教学放映`"
+  ],
+  "`原生动画序列已变化，请保存并重新打开 PPT`": [
+    "\"The native animation sequence changed. Save and reopen the PPT.\"",
+    "`原生动画序列已变化，请保存并重新打开 PPT`"
+  ],
+  "`请等待当前动画完成，或先继续播放`": [
+    "\"Wait for the current animation to finish or resume playback first.\"",
+    "`请等待当前动画完成，或先继续播放`"
+  ],
+  "`原生动画步骤与教学时间轴不一致`": [
+    "\"The native animation step does not match the teaching timeline.\"",
+    "`原生动画步骤与教学时间轴不一致`"
+  ],
+  "`原生动画已在播放或已完成`": [
+    "\"The native animation is already playing or complete.\"",
+    "`原生动画已在播放或已完成`"
+  ],
+  "`原生动画步骤未能启动`": [
+    "\"The native animation step could not start.\"",
+    "`原生动画步骤未能启动`"
+  ],
+  "`下一步 PPT 动画`": [
+    "\"Next PPT animation\"",
+    "`下一步 PPT 动画`"
+  ],
+  "`暂停 PPT 动画`": [
+    "\"Pause PPT animation\"",
+    "`暂停 PPT 动画`"
+  ],
+  "`继续 PPT 动画`": [
+    "\"Resume PPT animation\"",
+    "`继续 PPT 动画`"
+  ],
+  "`原生动画放映已停止`": [
+    "\"Native animation playback stopped.\"",
+    "`原生动画放映已停止`"
+  ],
+  "`PPT 动画 ${d.filter(e=>e.isAtEnd()).length}/${d.length}`": [
+    "`PPT animation ${d.filter(e=>e.isAtEnd()).length}/${d.length}`",
+    "`PPT 动画 ${d.filter(e=>e.isAtEnd()).length}/${d.length}`"
+  ],
+  "`PPT 动画 ${n}/${o.length}${T?` · 已暂停`:r?` · 播放中`:``}`": [
+    "`PPT animation ${n}/${o.length}${T?(deckwiseEditorUsesEnglish ? \" · Paused\" : ` · 已暂停`):r?(deckwiseEditorUsesEnglish ? \" · Playing\" : ` · 播放中`):``}`",
+    "`PPT 动画 ${n}/${o.length}${T?(deckwiseEditorUsesEnglish ? \" · Paused\" : ` · 已暂停`):r?(deckwiseEditorUsesEnglish ? \" · Playing\" : ` · 播放中`):``}`"
+  ],
+  "`原生动画被教学时间轴之外的操作推进，请重新开始放映`": [
+    "\"The native animation advanced outside the teaching timeline. Restart the slideshow.\"",
+    "`原生动画被教学时间轴之外的操作推进，请重新开始放映`"
+  ],
+  "`动画步骤被其他操作推进，请重新开始教学放映`": [
+    "\"Another action advanced the animation. Restart the teaching slideshow.\"",
+    "`动画步骤被其他操作推进，请重新开始教学放映`"
+  ],
+  "`原生放映未能启动`": [
+    "\"The native slideshow could not start.\"",
+    "`原生放映未能启动`"
+  ],
+  "`整课教学放映已停止`": [
+    "\"Full lesson playback stopped.\"",
+    "`整课教学放映已停止`"
+  ],
+  "`继续播放`": [
+    "\"Resume playback\"",
+    "`继续播放`"
+  ],
+  "`暂停播放`": [
+    "\"Pause playback\"",
+    "`暂停播放`"
+  ],
+  "`课堂互动`": [
+    "\"Classroom interaction\"",
+    "`课堂互动`"
+  ],
+  "`正在读取…`": [
+    "\"Loading…\"",
+    "`正在读取…`"
+  ],
+  "`教学修改已进入原生保存流程`": [
+    "\"Teaching changes are being saved to the PPT.\"",
+    "`教学修改已进入原生保存流程`"
+  ],
+  "`草稿未保存：${y}。请保留当前编辑器。`": [
+    "`Draft not saved: ${y}. Keep this editor open.`",
+    "`草稿未保存：${y}。请保留当前编辑器。`"
+  ],
+  "`教学已修改，正在自动保存…`": [
+    "\"Teaching changed. Autosaving…\"",
+    "`教学已修改，正在自动保存…`"
+  ],
+  "`请保持 PPT 动画的原始顺序；可将讲解、音乐、停顿移到动画之间。删除绑定请使用「移除动画绑定」。`": [
+    "\"Keep PPT animations in their original order. You can place narration, music, or pauses between them. To unlink an animation, use Remove animation links.\"",
+    "`请保持 PPT 动画的原始顺序；可将讲解、音乐、停顿移到动画之间。删除绑定请使用「移除动画绑定」。`"
+  ],
+  "`已撤销未保存的教学修改`": [
+    "\"Undid unsaved teaching changes.\"",
+    "`已撤销未保存的教学修改`"
+  ],
+  "`已重做未保存的教学修改`": [
+    "\"Redid unsaved teaching changes.\"",
+    "`已重做未保存的教学修改`"
+  ],
+  "`未保存修改与当前版本冲突。可删除草稿，继续使用已保存内容。`": [
+    "\"Unsaved changes conflict with the current version. Discard the draft to continue with the saved version.\"",
+    "`未保存修改与当前版本冲突。可删除草稿，继续使用已保存内容。`"
+  ],
+  "`正在读取本页讲解…`": [
+    "\"Loading this slide’s narration…\"",
+    "`正在读取本页讲解…`"
+  ],
+  "`正在同步 PPT 并读取本页教学…`": [
+    "\"Syncing the PPT and loading teaching for this slide…\"",
+    "`正在同步 PPT 并读取本页教学…`"
+  ],
+  "`已恢复本页未保存草稿`": [
+    "\"Restored this slide’s unsaved draft.\"",
+    "`已恢复本页未保存草稿`"
+  ],
+  "`教学动画已写入 PPT，可在「动画」菜单编辑。`": [
+    "\"Teaching animations were saved to the PPT. Edit them on the Animations tab.\"",
+    "`教学动画已写入 PPT，可在「动画」菜单编辑。`"
+  ],
+  "`PPT 动画同步未完成：${String(e)}`": [
+    "`Could not sync PPT animations: ${String(e)}`",
+    "`PPT 动画同步未完成：${String(e)}`"
+  ],
+  "`教学页面尚未就绪`": [
+    "\"Teaching for this slide is still loading.\"",
+    "`教学页面尚未就绪`"
+  ],
+  "`本页已锁定，无法保存教学修改`": [
+    "\"This slide is locked. Teaching changes cannot be saved.\"",
+    "`本页已锁定，无法保存教学修改`"
+  ],
+  "`正在保存本页教学…`": [
+    "\"Saving teaching for this slide…\"",
+    "`正在保存本页教学…`"
+  ],
+  "`教学页面已切换，请在当前页重试`": [
+    "\"The slide changed. Try again on the current slide.\"",
+    "`教学页面已切换，请在当前页重试`"
+  ],
+  "`本页教学已保存`": [
+    "\"Teaching saved for this slide.\"",
+    "`本页教学已保存`"
+  ],
+  "`已删除草稿，当前显示已保存内容`": [
+    "\"Draft discarded. Showing saved teaching.\"",
+    "`已删除草稿，当前显示已保存内容`"
+  ],
+  "`语音状态检查失败：${String(t)}`": [
+    "`Could not check voice status: ${String(t)}`",
+    "`语音状态检查失败：${String(t)}`"
+  ],
+  "`请先退出原生幻灯片放映，再预览教学提示`": [
+    "\"Exit the native slideshow before previewing teaching cues.\"",
+    "`请先退出原生幻灯片放映，再预览教学提示`"
+  ],
+  "`请重新读取本页教学以获取当前来源`": [
+    "\"Reload this slide’s teaching to get the current source.\"",
+    "`请重新读取本页教学以获取当前来源`"
+  ],
+  "`教学预览页面已变化`": [
+    "\"The teaching preview slide changed.\"",
+    "`教学预览页面已变化`"
+  ],
+  "`请先退出原生幻灯片放映，再预览教学时间轴`": [
+    "\"Exit the native slideshow before previewing the teaching timeline.\"",
+    "`请先退出原生幻灯片放映，再预览教学时间轴`"
+  ],
+  "`本页包含尚未接入的互动或未生成的视频，请先完成准备或使用高级教学工具中的教学播放器`": [
+    "\"This slide contains an unsupported interaction or a video that has not been generated. Finish preparing it or use the lesson player in Advanced Teaching Tools.\"",
+    "`本页包含尚未接入的互动或未生成的视频，请先完成准备或使用高级教学工具中的教学播放器`"
+  ],
+  "`本页已绑定 PPT 动画，请使用「幻灯片放映」预览完整时间轴`": [
+    "\"This slide has linked PPT animations. Use Slide Show to preview the full timeline.\"",
+    "`本页已绑定 PPT 动画，请使用「幻灯片放映」预览完整时间轴`"
+  ],
+  "`PPT 动画绑定已过期，请重新绑定已保存的当前页`": [
+    "\"PPT animation links are out of date. Link the current saved slide again.\"",
+    "`PPT 动画绑定已过期，请重新绑定已保存的当前页`"
+  ],
+  "`请保存并重新打开当前 PPT 后放映`": [
+    "\"Save and reopen this PPT before starting the slideshow.\"",
+    "`请保存并重新打开当前 PPT 后放映`"
+  ],
+  "`PPT 动画步骤数量已变化，请重新绑定`": [
+    "\"PPT animation steps changed. Link them again.\"",
+    "`PPT 动画步骤数量已变化，请重新绑定`"
+  ],
+  "`教学提示目标缺少原生对象标识`": [
+    "\"The teaching cue target is missing its native object ID.\"",
+    "`教学提示目标缺少原生对象标识`"
+  ],
+  "`请将高亮或聚光讲解放到对象的 PPT 入场动画之后；同一对象不能重复添加教学动画`": [
+    "\"Place highlights and spotlights after the object’s PPT entrance animation. Add only one teaching animation per object.\"",
+    "`请将高亮或聚光讲解放到对象的 PPT 入场动画之后；同一对象不能重复添加教学动画`"
+  ],
+  "`本页部分讲解尚未生成语音，请先完成语音生成`": [
+    "\"Generate the missing narration audio for this slide first.\"",
+    "`本页部分讲解尚未生成语音，请先完成语音生成`"
+  ],
+  "`本页媒体超过本地预览大小限制`": [
+    "\"This slide’s media exceeds the local preview limit.\"",
+    "`本页媒体超过本地预览大小限制`"
+  ],
+  "`教学放映已停止`": [
+    "\"Teaching slideshow stopped.\"",
+    "`教学放映已停止`"
+  ],
+  "`幻灯片翻页`": [
+    "\"Slideshow navigation\"",
+    "`幻灯片翻页`"
+  ],
+  "`第 ${m.pageNumber} 页，共 ${m.project.pages.length} 页`": [
+    "`Slide ${m.pageNumber} of ${m.project.pages.length}`",
+    "`第 ${m.pageNumber} 页，共 ${m.project.pages.length} 页`"
+  ],
+  "`上一页`": [
+    "\"Previous slide\"",
+    "`上一页`"
+  ],
+  "`跳到下一句`": [
+    "\"Skip to next sentence\"",
+    "`跳到下一句`"
+  ],
+  "`重播本页`": [
+    "\"Replay slide\"",
+    "`重播本页`"
+  ],
+  "`下一页`": [
+    "\"Next slide\"",
+    "`下一页`"
+  ],
+  "`教师继续`": [
+    "\"Teacher continues\"",
+    "`教师继续`"
+  ],
+  "`当前讲解或媒体进度`": [
+    "\"Current narration or media progress\"",
+    "`当前讲解或媒体进度`"
+  ],
+  "`当前媒体时间`": [
+    "\"Current media time\"",
+    "`当前媒体时间`"
+  ],
+  "`快进 5 秒`": [
+    "\"Skip forward 5 seconds\"",
+    "`快进 5 秒`"
+  ],
+  "`退出教学放映`": [
+    "\"Exit teaching slideshow\"",
+    "`退出教学放映`"
+  ],
+  "`正在按教学时间轴自动放映 PPT 动画与讲解`": [
+    "\"Playing PPT animations and narration automatically along the teaching timeline.\"",
+    "`正在按教学时间轴自动放映 PPT 动画与讲解`"
+  ],
+  "`正在播放讲解与原生动画；已关联的动画跟随讲解播放`": [
+    "\"Playing narration and native animations. Linked animations follow the narration.\"",
+    "`正在播放讲解与原生动画；已关联的动画跟随讲解播放`"
+  ],
+  "`课堂测验`": [
+    "\"Classroom quiz\"",
+    "`课堂测验`"
+  ],
+  "`Quiz 已完成`": [
+    "\"Quiz complete\"",
+    "`Quiz 已完成`"
+  ],
+  "`本页教学视频`": [
+    "\"Teaching video for this slide\"",
+    "`本页教学视频`"
+  ],
+  "`动画同步播放支持向前快进；回看请重播本页`": [
+    "\"You can skip forward in synced animation playback. Replay the slide to go back.\"",
+    "`动画同步播放支持向前快进；回看请重播本页`"
+  ],
+  "`拖动调整当前讲解或媒体进度`": [
+    "\"Drag to adjust the current narration or media position.\"",
+    "`拖动调整当前讲解或媒体进度`"
+  ],
+  "`等待教师继续，点击「教师继续」后播放下一段`": [
+    "\"Waiting for the teacher. Select Teacher continues to play the next segment.\"",
+    "`等待教师继续，点击「教师继续」后播放下一段`"
+  ],
+  "`本页教学已暂停`": [
+    "\"Teaching for this slide is paused.\"",
+    "`本页教学已暂停`"
+  ],
+  "`正在幻灯片放映`": [
+    "\"Slideshow playing\"",
+    "`正在幻灯片放映`"
+  ],
+  "`正在画布预览；PPT 动画请使用原生动画预览`": [
+    "\"Previewing on the canvas. Use the native animation preview for PPT animations.\"",
+    "`正在画布预览；PPT 动画请使用原生动画预览`"
+  ],
+  "`讲解 ${t+1}/${d.length}`": [
+    "`Narration ${t+1}/${d.length}`",
+    "`讲解 ${t+1}/${d.length}`"
+  ],
+  "`播放失败：${e.message}。请重新开始教学放映。`": [
+    "`Playback failed: ${e.message}. Restart the teaching slideshow.`",
+    "`播放失败：${e.message}。请重新开始教学放映。`"
+  ],
+  "`播放失败：${e.message}。可继续重试或停止预览。`": [
+    "`Playback failed: ${e.message}. Retry or stop the preview.`",
+    "`播放失败：${e.message}。可继续重试或停止预览。`"
+  ],
+  "`本页教学播放完成`": [
+    "\"Teaching playback finished for this slide.\"",
+    "`本页教学播放完成`"
+  ],
+  "`请先保存并重新打开完整课件，再放映整课教学`": [
+    "\"Save and reopen the complete PPT before playing the full lesson.\"",
+    "`请先保存并重新打开完整课件，再放映整课教学`"
+  ],
+  "`整课教学放映`": [
+    "\"Full lesson slideshow\"",
+    "`整课教学放映`"
+  ],
+  "`停止整课放映`": [
+    "\"Stop full lesson playback\"",
+    "`停止整课放映`"
+  ],
+  "`整课放映来源已变化`": [
+    "\"The source changed during full lesson playback.\"",
+    "`整课放映来源已变化`"
+  ],
+  "`正在准备第 ${r}/${x.total} 页教学…`": [
+    "`Preparing teaching for slide ${r}/${x.total}…`",
+    "`正在准备第 ${r}/${x.total} 页教学…`"
+  ],
+  "`无法切换到整课放映的目标页`": [
+    "\"Could not move to the target slide during full lesson playback.\"",
+    "`无法切换到整课放映的目标页`"
+  ],
+  "`无法读取目标页教学`": [
+    "\"Could not load teaching for the target slide.\"",
+    "`无法读取目标页教学`"
+  ],
+  "`课件或教学版本已变化，或存在未保存的教学草稿；整课放映已停止`": [
+    "\"The PPT or teaching version changed, or there is an unsaved draft. Full lesson playback stopped.\"",
+    "`课件或教学版本已变化，或存在未保存的教学草稿；整课放映已停止`"
+  ],
+  "`第 ${r} 页教学未能启动`": [
+    "`Could not start teaching playback for slide ${r}.`",
+    "`第 ${r} 页教学未能启动`"
+  ],
+  "`原编辑页读取失败`": [
+    "\"Could not reload the original slide.\"",
+    "`原编辑页读取失败`"
+  ],
+  "`整课教学放映完成`": [
+    "\"Full lesson playback finished.\"",
+    "`整课教学放映完成`"
+  ],
+  "`第 ${x.page}/${x.total} 页放映停止：${String(e)}`": [
+    "`Playback stopped on slide ${x.page}/${x.total}: ${String(e)}`",
+    "`第 ${x.page}/${x.total} 页放映停止：${String(e)}`"
+  ],
+  "`整课已放映完成，但返回编辑页失败：${String(e)}`": [
+    "`Full lesson playback finished, but the editor could not return to the original slide: ${String(e)}`",
+    "`整课已放映完成，但返回编辑页失败：${String(e)}`"
+  ],
+  "`教学提示类型`": [
+    "\"Teaching cue type\"",
+    "`教学提示类型`"
+  ],
+  "`目标对象（可多选）`": [
+    "\"Target objects (select multiple)\"",
+    "`目标对象（可多选）`"
+  ],
+  "`高亮样式`": [
+    "\"Highlight style\"",
+    "`高亮样式`"
+  ],
+  "`描边`": [
+    "\"Outline\"",
+    "`描边`"
+  ],
+  "`填充`": [
+    "\"Fill\"",
+    "`填充`"
+  ],
+  "`发光`": [
+    "\"Glow\"",
+    "`发光`"
+  ],
+  "`高亮颜色`": [
+    "\"Highlight color\"",
+    "`高亮颜色`"
+  ],
+  "`效果不透明度百分比`": [
+    "\"Effect opacity (%)\"",
+    "`效果不透明度百分比`"
+  ],
+  "`请选择目标对象，并填写有效的时间和不透明度`": [
+    "\"Select target objects and enter valid timing and opacity.\"",
+    "`请选择目标对象，并填写有效的时间和不透明度`"
+  ],
+  "`效果已加入本页教学草稿；可直接预览，保存教学后保留`": [
+    "\"The effect was added to this slide’s teaching draft. You can preview it now and save it with the teaching changes.\"",
+    "`效果已加入本页教学草稿；可直接预览，保存教学后保留`"
+  ],
+  "`对象映射待确认`": [
+    "\"Object mapping needs confirmation\"",
+    "`对象映射待确认`"
+  ],
+  "`预览此提示`": [
+    "\"Preview this cue\"",
+    "`预览此提示`"
+  ],
+  "`请先退出幻灯片放映，再预览教学效果`": [
+    "\"Exit the slideshow before previewing a teaching effect.\"",
+    "`请先退出幻灯片放映，再预览教学效果`"
+  ],
+  "`画布正在预览此效果；点击停止预览可关闭`": [
+    "\"Previewing this effect on the canvas. Select Stop preview to end it.\"",
+    "`画布正在预览此效果；点击停止预览可关闭`"
+  ],
+  "`编辑此提示`": [
+    "\"Edit this cue\"",
+    "`编辑此提示`"
+  ],
+  "`删除此提示`": [
+    "\"Delete this cue\"",
+    "`删除此提示`"
+  ],
+  "`使用画布选中对象`": [
+    "\"Use selected canvas objects\"",
+    "`使用画布选中对象`"
+  ],
+  "`页面已切换，请等待教学数据更新`": [
+    "\"The slide changed. Wait for teaching data to refresh.\"",
+    "`页面已切换，请等待教学数据更新`"
+  ],
+  "`已选择 ${r.length} 个画布对象`": [
+    "`Selected ${r.length} canvas objects`",
+    "`已选择 ${r.length} 个画布对象`"
+  ],
+  "`不透明度（%，聚光为背景遮罩）`": [
+    "\"Opacity (%, for spotlight use the backdrop opacity)\"",
+    "`不透明度（%，聚光为背景遮罩）`"
+  ],
+  "`选择画布对象或勾选目标，设置时间后添加；试听讲解时效果随音频播放。PPT 动画使用原生动画选项卡。`": [
+    "\"Select objects on the canvas or from the list, then set timing and add the effect. Effects play with the narration audio. Edit PPT animations on the Animations tab.\"",
+    "`选择画布对象或勾选目标，设置时间后添加；试听讲解时效果随音频播放。PPT 动画使用原生动画选项卡。`"
+  ],
+  "`请先退出原生幻灯片放映，再试听语音`": [
+    "\"Exit the native slideshow before previewing the audio.\"",
+    "`请先退出原生幻灯片放映，再试听语音`"
+  ],
+  "`${t+1} · 讲解与语音`": [
+    "`${t+1} · Narration and audio`",
+    "`${t+1} · 讲解与语音`"
+  ],
+  "`第 ${t+1} 段讲解`": [
+    "`Narration segment ${t+1}`",
+    "`第 ${t+1} 段讲解`"
+  ],
+  "`讲解已修改，保存后可重新生成语音；原语音已失效，选词动画需重新定位`": [
+    "\"The narration changed. Save before regenerating audio. The old audio is out of date, and linked animations must be repositioned.\"",
+    "`讲解已修改，保存后可重新生成语音；原语音已失效，选词动画需重新定位`"
+  ],
+  "`语音已就绪${e.durationMs?` · ${(e.durationMs/1e3).toFixed(1)} 秒`:``}`": [
+    "`Audio ready${e.durationMs?(deckwiseEditorUsesEnglish ? ` · ${(e.durationMs/1e3).toFixed(1)} s` : ` · ${(e.durationMs/1e3).toFixed(1)} 秒`):``}`",
+    "`语音已就绪${e.durationMs?(deckwiseEditorUsesEnglish ? ` · ${(e.durationMs/1e3).toFixed(1)} s` : ` · ${(e.durationMs/1e3).toFixed(1)} 秒`):``}`"
+  ],
+  "`尚未生成语音`": [
+    "\"Audio not generated\"",
+    "`尚未生成语音`"
+  ],
+  "`试听语音`": [
+    "\"Preview audio\"",
+    "`试听语音`"
+  ],
+  "`语音设置与生成`": [
+    "\"Voice settings and generation\"",
+    "`语音设置与生成`"
+  ],
+  "`语音模型`": [
+    "\"Voice model\"",
+    "`语音模型`"
+  ],
+  "`选择语音模型`": [
+    "\"Select a voice model\"",
+    "`选择语音模型`"
+  ],
+  "`音色`": [
+    "\"Voice\"",
+    "`音色`"
+  ],
+  "`服务默认音色`": [
+    "\"Provider default voice\"",
+    "`服务默认音色`"
+  ],
+  "`请先保存讲解，再生成语音`": [
+    "\"Save the narration before generating audio.\"",
+    "`请先保存讲解，再生成语音`"
+  ],
+  "`默认音色`": [
+    "\"Default voice\"",
+    "`默认音色`"
+  ],
+  "`检查生成结果`": [
+    "\"Check generation result\"",
+    "`检查生成结果`"
+  ],
+  "`使用生成的语音`": [
+    "\"Use generated audio\"",
+    "`使用生成的语音`"
+  ],
+  "`请先保存本页教学，再加入已有素材`": [
+    "\"Save teaching for this slide before adding existing media.\"",
+    "`请先保存本页教学，再加入已有素材`"
+  ],
+  "`已有素材已加入本页，可调整播放顺序`": [
+    "\"Existing media added to this slide. You can adjust the playback order.\"",
+    "`已有素材已加入本页，可调整播放顺序`"
+  ],
+  "`添加已有音乐或视频`": [
+    "\"Add existing music or video\"",
+    "`添加已有音乐或视频`"
+  ],
+  "`当前会话暂无可用的已归档音乐或视频。可在主 Chat 中生成后刷新。`": [
+    "\"No archived music or video in this session. Generate it in the main chat, then refresh.\"",
+    "`当前会话暂无可用的已归档音乐或视频。可在主 Chat 中生成后刷新。`"
+  ],
+  "`已有音乐和视频`": [
+    "\"Existing music and video\"",
+    "`已有音乐和视频`"
+  ],
+  "`选择已有素材`": [
+    "\"Select existing media\"",
+    "`选择已有素材`"
+  ],
+  "`音乐`": [
+    "\"Music\"",
+    "`音乐`"
+  ],
+  "`视频`": [
+    "\"Video\"",
+    "`视频`"
+  ],
+  "`（已在本页）`": [
+    "\" (already on this slide)\"",
+    "`（已在本页）`"
+  ],
+  "`加入当前页`": [
+    "\"Add to current slide\"",
+    "`加入当前页`"
+  ],
+  "`复用已有文件，不会重新生成。加入后可在时间轴中移动或删除。`": [
+    "\"Uses an existing file. Move or remove it from the timeline after adding it.\"",
+    "`复用已有文件，不会重新生成。加入后可在时间轴中移动或删除。`"
+  ],
+  "`刷新`": [
+    "\"Refresh\"",
+    "`刷新`"
+  ],
+  "`停止预览`": [
+    "\"Stop preview\"",
+    "`停止预览`"
+  ],
+  "`预览已停止`": [
+    "\"Preview stopped.\"",
+    "`预览已停止`"
+  ],
+  "`重新读取`": [
+    "\"Reload\"",
+    "`重新读取`"
+  ],
+  "`删除本页未保存修改，恢复已保存内容`": [
+    "\"Discard unsaved changes for this slide and restore saved teaching\"",
+    "`删除本页未保存修改，恢复已保存内容`"
+  ],
+  "`本页教学播放`": [
+    "\"Teaching playback for this slide\"",
+    "`本页教学播放`"
+  ],
+  "`画布预览`": [
+    "\"Canvas preview\"",
+    "`画布预览`"
+  ],
+  "`幻灯片放映`": [
+    "\"Slide show\"",
+    "`幻灯片放映`"
+  ],
+  "`放映整课教学`": [
+    "\"Play full lesson\"",
+    "`放映整课教学`"
+  ],
+  "`本页已锁定，教学内容只读。`": [
+    "\"This slide is locked. Teaching is read-only.\"",
+    "`本页已锁定，教学内容只读。`"
+  ],
+  "`教学讲解`": [
+    "\"Teaching narration\"",
+    "`教学讲解`"
+  ],
+  "`提问练习`": [
+    "\"Question practice\"",
+    "`提问练习`"
+  ],
+  "`项目活动`": [
+    "\"Project activity\"",
+    "`项目活动`"
+  ],
+  "`保存本页教学`": [
+    "\"Save teaching for this slide\"",
+    "`保存本页教学`"
+  ],
+  "`本页还没有讲解，可添加讲解或在主 Chat 中生成。`": [
+    "\"This slide has no narration yet. Add narration here or generate it in the main chat.\"",
+    "`本页还没有讲解，可添加讲解或在主 Chat 中生成。`"
+  ],
+  "`课堂提问`": [
+    "\"Classroom question\"",
+    "`课堂提问`"
+  ],
+  "`暂停，等待教师继续`": [
+    "\"Pause and wait for the teacher\"",
+    "`暂停，等待教师继续`"
+  ],
+  "`音乐 / 音频`": [
+    "\"Music / audio\"",
+    "`音乐 / 音频`"
+  ],
+  "`音乐 · 尚待生成`": [
+    "\"Music · Pending generation\"",
+    "`音乐 · 尚待生成`"
+  ],
+  "`停顿`": [
+    "\"Pause\"",
+    "`停顿`"
+  ],
+  "`PPT 动画 · 第 ${e.stepIndex+1} 步`": [
+    "`PPT animation · Step ${e.stepIndex+1}`",
+    "`PPT 动画 · 第 ${e.stepIndex+1} 步`"
+  ],
+  "`问题`": [
+    "\"Question\"",
+    "`问题`"
+  ],
+  "`参考答案`": [
+    "\"Reference answer\"",
+    "`参考答案`"
+  ],
+  "`答案要点（每行一项）`": [
+    "\"Answer points (one per line)\"",
+    "`答案要点（每行一项）`"
+  ],
+  "`提问和参考答案不能为空`": [
+    "\"Enter a question and a reference answer.\"",
+    "`提问和参考答案不能为空`"
+  ],
+  "`题型设置无效：请填写 2–8 个不同选项和有效答案序号；判断题须有两个选项。`": [
+    "\"Enter 2–8 distinct options and valid answer numbers. True/false questions must have exactly two options.\"",
+    "`题型设置无效：请填写 2–8 个不同选项和有效答案序号；判断题须有两个选项。`"
+  ],
+  "`题型`": [
+    "\"Question type\"",
+    "`题型`"
+  ],
+  "`单选`": [
+    "\"Single choice\"",
+    "`单选`"
+  ],
+  "`多选`": [
+    "\"Multiple choice\"",
+    "`多选`"
+  ],
+  "`判断`": [
+    "\"True/false\"",
+    "`判断`"
+  ],
+  "`简答`": [
+    "\"Short answer\"",
+    "`简答`"
+  ],
+  "`讨论`": [
+    "\"Discussion\"",
+    "`讨论`"
+  ],
+  "`活动练习`": [
+    "\"Practice activity\"",
+    "`活动练习`"
+  ],
+  "`正确`": [
+    "\"True\"",
+    "`正确`"
+  ],
+  "`错误`": [
+    "\"False\"",
+    "`错误`"
+  ],
+  "`选项一`": [
+    "\"Option one\"",
+    "`选项一`"
+  ],
+  "`选项二`": [
+    "\"Option two\"",
+    "`选项二`"
+  ],
+  "`选项（每行一项）`": [
+    "\"Options (one per line)\"",
+    "`选项（每行一项）`"
+  ],
+  "`正确答案序号（从 1 开始，多选用逗号分隔）`": [
+    "\"Correct answer numbers (starting at 1, separated by commas)\"",
+    "`正确答案序号（从 1 开始，多选用逗号分隔）`"
+  ],
+  "`正确答案序号`": [
+    "\"Correct answer numbers\"",
+    "`正确答案序号`"
+  ],
+  "`MAIC 课堂互动：请在右侧题目编辑面板中修改问题、参考答案和提示词。`": [
+    "\"MAIC classroom interaction: Edit the question, reference answer, and prompts in the question editor on the right.\"",
+    "`MAIC 课堂互动：请在右侧题目编辑面板中修改问题、参考答案和提示词。`"
+  ],
+  "`此位置的音乐尚未生成，请在主 Chat 中继续完成音乐任务。`": [
+    "\"Music has not been generated for this slot. Continue the music task in the main chat.\"",
+    "`此位置的音乐尚未生成，请在主 Chat 中继续完成音乐任务。`"
+  ],
+  "`停顿时长（毫秒）`": [
+    "\"Pause duration (ms)\"",
+    "`停顿时长（毫秒）`"
+  ],
+  "`停顿时长须为 0–30000 毫秒的整数`": [
+    "\"Enter a whole number between 0 and 30,000 milliseconds.\"",
+    "`停顿时长须为 0–30000 毫秒的整数`"
+  ],
+  "`上移`": [
+    "\"Move up\"",
+    "`上移`"
+  ],
+  "`下移`": [
+    "\"Move down\"",
+    "`下移`"
+  ],
+  "`删除`": [
+    "\"Delete\"",
+    "`删除`"
+  ],
+  "`绑定本页 PPT 动画`": [
+    "\"Link PPT animations on this slide\"",
+    "`绑定本页 PPT 动画`"
+  ],
+  "`请先保存并重新打开 PPT，再绑定当前页动画`": [
+    "\"Save and reopen the PPT before linking animations for this slide.\"",
+    "`请先保存并重新打开 PPT，再绑定当前页动画`"
+  ],
+  "`本页没有可绑定的 PPT 动画，请先用原生动画功能添加并保存`": [
+    "\"This slide has no animations to link. Add them on the Animations tab and save first.\"",
+    "`本页没有可绑定的 PPT 动画，请先用原生动画功能添加并保存`"
+  ],
+  "`本页教学节点超过数量限制`": [
+    "\"This slide has reached the teaching step limit.\"",
+    "`本页教学节点超过数量限制`"
+  ],
+  "`已添加本页全部 PPT 动画步骤，可上下移动节点，将讲解或媒体排列到动画之间。`": [
+    "\"All PPT animation steps for this slide were added. Move steps up or down to place narration or media between animations.\"",
+    "`已添加本页全部 PPT 动画步骤，可上下移动节点，将讲解或媒体排列到动画之间。`"
+  ],
+  "`移除动画绑定`": [
+    "\"Remove animation links\"",
+    "`移除动画绑定`"
+  ],
+  "`教学时间轴`": [
+    "\"Teaching timeline\"",
+    "`教学时间轴`"
+  ],
+  "`AI 图片工具`": [
+    "\"AI image tools\"",
+    "`AI 图片工具`"
+  ],
+  "`原生放映已开始，教学预览已停止；原生放映暂不自动播放教学时间轴。`": [
+    "\"Native slideshow started and stopped the teaching preview. The native slideshow does not play the teaching timeline automatically.\"",
+    "`原生放映已开始，教学预览已停止；原生放映暂不自动播放教学时间轴。`"
+  ],
+  "`已退出原生放映，可重新预览本页教学`": [
+    "\"Native slideshow exited. You can preview teaching for this slide again.\"",
+    "`已退出原生放映，可重新预览本页教学`"
+  ],
+  "`PPT 正在自动保存，完成后将同步教学时间轴。`": [
+    "\"Autosaving the PPT. The teaching timeline will sync after the save.\"",
+    "`PPT 正在自动保存，完成后将同步教学时间轴。`"
+  ]
+}

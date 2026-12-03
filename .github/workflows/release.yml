@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
+  group: ${{ startsWith(github.ref, 'refs/tags/') && 'desktop-release' || format('release-{0}', github.ref) }}
   cancel-in-progress: false
 jobs:
   version:
@@ -47,36 +47,65 @@ jobs:
           pattern: desktop-*
           path: release
           merge-multiple: true
-      - name: Verify the four release archives
+      - name: Verify installers and full update archives
         working-directory: release
         shell: bash
         run: |
           set -euo pipefail
-          for target in linux-x64 windows-x64 macos-arm64 macos-x64; do
-            folder="DeckWise-Next-${GITHUB_REF_NAME#v}-$target"
-            sha256sum -c "$folder.tar.gz.sha256"
-            case "$target" in
-              macos-*) python_target="mac-${target#macos-}" ;;
-              windows-*) python_target="win-${target#windows-}" ;;
-              *) python_target="$target" ;;
-            esac
-            tar -xOzf "$folder.tar.gz" "$folder/runtime/runtime.json" |
-              jq -e --arg target "$python_target" '.target == $target and .pythonVersion == "3.14.7"'
+          prefix="DeckWise-Next-${GITHUB_REF_NAME#v}"
+          for suffix in linux-x86_64.tar.gz windows-x64-Setup.exe macos-arm64.dmg macos-x64.dmg \
+                        windows-x86_64.zip macos-aarch64.tar.gz macos-x86_64.tar.gz; do
+            test -s "$prefix-$suffix"
+            sha256sum -c "$prefix-$suffix.sha256"
           done
-      - name: Install verified OSS client
-        if: vars.DECKWISE_NEXT_OSS_BUCKET != ''
-        run: node scripts/ci/install-ossutil.mjs
-      - name: Mirror verified packages to OSS
-        if: vars.DECKWISE_NEXT_OSS_BUCKET != ''
+          tar -xOzf "$prefix-linux-x86_64.tar.gz" "$prefix-linux-x64/runtime/runtime.json" |
+            jq -e '.target == "linux-x64" and .pythonVersion == "3.14.7"'
+      - name: Install pinned NSH and OSS clients
+        run: |
+          npm run setup:nsh
+          node scripts/ci/install-ossutil.mjs
+      - name: Sign the OSS update manifest
+        shell: bash
+        env:
+          DECKWISE_NEXT_UPDATE_PUBLIC_KEY: ${{ vars.DECKWISE_NEXT_UPDATE_PUBLIC_KEY }}
+          DECKWISE_NEXT_UPDATE_BASE_URL: ${{ vars.DECKWISE_NEXT_UPDATE_BASE_URL }}
+          NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
+        run: |
+          set -euo pipefail
+          : "${NSH_UPDATE_KEY:?Set the NSH_UPDATE_KEY repository secret}"
+          node scripts/ci/configure-updater.mjs
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$NSH_UPDATE_KEY" > "$key"
+          git log -1 --format=%s > "$RUNNER_TEMP/deckwise-release-notes.txt"
+          base=$(node -p 'new URL(".", require("./nsh.json").updater.url).href')
+          node scripts/nsh.mjs update-manifest release/*.tar.gz release/*.zip \
+            --notes "$RUNNER_TEMP/deckwise-release-notes.txt" --key "$key" \
+            --base-url "${base}${GITHUB_REF_NAME}" --out "$RUNNER_TEMP/deckwise-update"
+      - name: Publish packages and signed feed to OSS
         shell: bash
         env:
           BUCKET: ${{ vars.DECKWISE_NEXT_OSS_BUCKET }}
-          OSS_REGION: ${{ vars.OSS_REGION }}
-          OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT }}
+          OSS_REGION: ${{ vars.OSS_REGION || 'cn-beijing' }}
+          OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT || 'https://oss-cn-beijing.aliyuncs.com' }}
           OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
           OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
         run: |
-          ossutil cp release/ "oss://$BUCKET/deckwise-next/$GITHUB_REF_NAME/" -r -f
+          set -euo pipefail
+          : "${BUCKET:?Set the DECKWISE_NEXT_OSS_BUCKET repository variable}"
+          : "${OSS_ACCESS_KEY_ID:?Set the OSS_ACCESS_KEY_ID repository secret}"
+          : "${OSS_ACCESS_KEY_SECRET:?Set the OSS_ACCESS_KEY_SECRET repository secret}"
+          ossutil cp release/ "oss://$BUCKET/deckwise-next/$GITHUB_REF_NAME/" -r -f \
+            --cache-control "public,max-age=31536000,immutable"
+          base=$(node -p 'new URL(".", require("./nsh.json").updater.url).href')
+          for metadata in latest.json.sig latest.json; do
+            ossutil cp "$RUNNER_TEMP/deckwise-update/$metadata" "oss://$BUCKET/deckwise-next/$metadata" -f \
+              --cache-control "no-cache,max-age=0,must-revalidate"
+          done
+          for metadata in latest.json.sig latest.json; do
+            curl --fail --silent --show-error --retry 3 --max-time 20 "${base}${metadata}" |
+              cmp - "$RUNNER_TEMP/deckwise-update/$metadata"
+          done
       - name: Publish verified packages to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}

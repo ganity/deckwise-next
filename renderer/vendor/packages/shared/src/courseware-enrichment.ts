@@ -53,7 +53,7 @@ export function isCoursewareEnrichment(value: unknown): value is CoursewareEnric
   return true;
 }
 
-function pageLabel(line: string): { number: number; end: number } | undefined {
+export function coursewareScriptPageLabel(line: string): { number: number; end: number } | undefined {
   const normalized = line.replace(/[Ａ-Ｚａ-ｚ０-９]/gu, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
   const match = /^(?:#{1,6}\s*)?(?:[【\[]\s*)?(?:(?:P(?:age)?|Slide)\s*(\d+)|第\s*([零〇一二两三四五六七八九十百\d]+)\s*页)(?=$|[\s:：、．.]\D|[\s:：、．.]$|[:：]|[】\]])(?:[】\]]\s*)?\s*[:：、．.]?\s*/iu.exec(normalized);
   if (!match) return;
@@ -78,7 +78,7 @@ export function parseCoursewareScript(value: string): NonNullable<CoursewareEnri
   let page: number | undefined, lastPage = 0, lineNumber = 0;
   for (const line of value.split(/\r?\n/u)) {
     lineNumber++;
-    const label = pageLabel(line);
+    const label = coursewareScriptPageLabel(line);
     if (label) {
       if (label.number < lastPage) throw new Error("Script page labels are out of order");
       page = label.number; lastPage = page;

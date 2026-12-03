@@ -243,6 +243,7 @@ export class CoursewareOnlineViewController {
         binding: { ownerId: attempt.ownerId, projectId: attempt.projectId, sessionEpoch: launch.sessionEpoch,
           documentKey: launch.documentKey, docsUserId: launch.docsUserId, clientId: launch.clientId },
         client: this.options.client(), assertCurrent: () => this.assertCurrent(attempt),
+        close: code => this.fail(attempt, code),
         capability: () => this.nativeBarrierCapability(attempt.ownerId),
         native: (operation, barrierId) => this.nativeBarrier(attempt.ownerId, operation, barrierId),
       });

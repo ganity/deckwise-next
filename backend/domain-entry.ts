@@ -36,6 +36,7 @@ export { buildNativePlayback, exportNativeDelivery, coursewareDeliveryFingerprin
 export { openCoursewareBuildFiles, openCoursewareBuildUpload } from './vendor/main/courseware-build-files';
 export { importCoursewarePptx } from './vendor/main/courseware-import-file';
 export { hasEmbeddedTeaching, readNativeTeachingPackage } from './vendor/main/courseware-native-package';
+export { parseGenerationScript, isGenerationScript, generationScriptPrompt } from '@pi-desktop/shared';
 export { coursewareStoryPrompt } from './vendor/main/courseware-story';
 export { presentationPageCounts } from './vendor/main/courseware-presentation-prepare';
 export { presentationSourceReview, presentationSourceFingerprint } from './vendor/main/courseware-presentation-review';
@@ -51,7 +52,7 @@ export { CoursewareCanvasMusic } from './vendor/main/courseware-canvas-music';
 export { PluginRuntime } from './vendor/main/plugin-runtime';
 export { savedMediaPage } from './vendor/main/courseware-saved-media-page';
 export { CoursewareTtsCoordinator } from './vendor/main/courseware-tts';
-export { convertSession } from './vendor/main/importers/index';
+export { convertSession, scanAllSources } from './vendor/main/importers/index';
 export {importComposerFiles} from './vendor/main/composer-paste';
 export {rememberComposerPickerSelection,consumeComposerPickerSelection} from './vendor/main/composer-picker';
 export {preparePromptAttachments,isStructuredDocumentAttachment} from './vendor/main/prompt-attachments';
@@ -108,3 +109,9 @@ export { authoredVectorPages } from './vendor/main/courseware-authored-vectors';
 
 export { isCoursewareAttentionIntent } from '@pi-desktop/shared';
 export { objectsForTeaching, teachingObjectFacts } from './vendor/main/courseware-scene-object-view';
+
+export { applyNodeNetworkProxy, testProxyConnection } from './vendor/agent-runtime/node-proxy';
+export { setAppProxyMode } from './electron-adapter.mjs';
+
+export { CoursewareOnlineClientsWorker } from './vendor/main/courseware-online-clients';
+export { coursewareOnlineDeployment } from './vendor/main/courseware-online-deployment';

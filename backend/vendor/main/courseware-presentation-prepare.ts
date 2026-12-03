@@ -44,13 +44,15 @@ export function presentationPageCounts(resolveModel: CandidateModelResolver, com
 
 /** Draft artifacts only: the existing export gate and Host adoption still own the PPTX. */
 export async function preparePresentation(input: {
-  workspace: string; args: Record<string, unknown>; bodyPageLimit?: number; checkCounts?(types: string[], prompts: {pageNumber: number; question: string}[]): Promise<void>; check(): void;
+  workspace: string; args: Record<string, unknown>; bodyPageLimit?: number; scriptBodyPageCount?: number; checkCounts?(types: string[], prompts: {pageNumber: number; question: string}[]): Promise<void>; check(): void;
 }) {
   const { args, check } = input;
+  if (input.scriptBodyPageCount !== undefined && Array.isArray(args.pages) && args.pages.filter(page =>
+    page?.teaching?.pageType === "slide" && !page.quiz && !page.teaching.question).length !== input.scriptBodyPageCount)
+    throw new Error(`Plan exactly ${input.scriptBodyPageCount} script body pages; Quiz and interaction pages are additional`);
   if (Object.keys(args).some(key => !["projectPath", "pages", "canvas", "profile"].includes(key)) ||
       typeof args.projectPath !== "string" || (args.profile !== undefined && args.profile !== "quick") || !isCoursewarePresentationPages(args.pages))
     throw new Error(`Invalid presentation preparation plan: ${coursewarePresentationIssues(args.pages).join("; ") || "expected projectPath, pages and canvas only"}. Repair these fields without replacing an interactive page with a Quiz.`);
-  if (args.pages.some(page => page.quiz || page.teaching.pageType === "quiz")) throw new Error("New courseware cannot generate quiz pages");
   const canvas = args.canvas as { width?: unknown; height?: unknown } | null;
   if (!canvas || typeof canvas !== "object" || Array.isArray(canvas) || Object.keys(canvas).sort().join(",") !== "height,width" ||
       ![canvas.width, canvas.height].every(value => typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 4096))
@@ -65,31 +67,36 @@ export async function preparePresentation(input: {
   const stat = await fs.stat(project); check();
   if (!stat.isDirectory()) throw new Error("Initialize the official presentation project first");
   const pages = args.pages;
-  if (pages.filter(page => !page.teaching.question).length > (input.bodyPageLimit ?? 100))
+  if (pages.filter(page => !page.quiz && !page.teaching.question).length > (input.bodyPageLimit ?? 100))
     throw new Error("Presentation exceeds the saved body-page limit");
   const authoringUrl = coursewareAuthoringUrl();
   if (!authoringUrl) throw new Error("Installed assessment compiler is unavailable");
   const authoring = await import(/* @vite-ignore */ authoringUrl) as typeof import("@pi-desktop/courseware-runtime/authoring"); check();
   const files = pages.map(page => ({ pageNumber: page.pageNumber,
     path: `svg_output/${String(page.pageNumber).padStart(2, "0")}.svg`,
-    generated: !!page.teaching.question }));
+    generated: !!(page.quiz || page.teaching.question) }));
   const output: Array<{ path: string; content: string }> = [];
   for (const [index, page] of pages.entries()) {
+    if (!files[index].generated) continue;
     const id = `assessment-${page.pageNumber}`, question = page.teaching.question;
-    if (!question) continue;
-    const prompt = question.text;
+    const quizQuestion = page.quiz?.questions[0];
+    if (quizQuestion && ["single", "multiple", "judge"].includes(quizQuestion.type) &&
+        (!Array.isArray(quizQuestion.options) || quizQuestion.options.length < 2 ||
+         !Array.isArray(quizQuestion.answer) || !quizQuestion.answer.length))
+      throw new Error(`Page ${page.pageNumber}: objective Quiz needs at least two choices and a correct answer`);
+    const prompt = quizQuestion?.question ?? question!.text;
     const english = /[a-z]/iu.test(prompt) && !/[\u4e00-\u9fff]/u.test(prompt);
     // Objectives can contain the correct answer; only neutral labels belong on learner pages.
-    const title = english ? "Let us talk" : "说一说";
+    const title = page.quiz ? (english ? "Quiz" : "课堂练习") : (english ? "Let us talk" : "说一说");
     const scene = parseMaicClassroom({ id: "preview", stage: { id: "preview", name: "Preview", createdAt: 0, updatedAt: 0 },
       createdAt: new Date(0).toISOString(), scenes: [{ id, stageId: "preview", title,
-        type: "slide", order: index,
-        content: { type: "slide", canvas: authoring.createMaicInteractionCanvas(id, title, question.text, size.width, size.height / size.width) },
-        actions: [{ id: `${id}-checkpoint`, type: "interaction_checkpoint", checkpointId: `${id}-checkpoint`,
+        type: page.quiz ? "quiz" : "slide", order: index,
+        content: page.quiz ?? { type: "slide", canvas: authoring.createMaicInteractionCanvas(id, title, question!.text, size.width, size.height / size.width) },
+        actions: question ? [{ id: `${id}-checkpoint`, type: "interaction_checkpoint", checkpointId: `${id}-checkpoint`,
           checkpointKind: "chapter_summary", chapterId: id, chapterTitle: page.teaching.objective, question: question.text,
           referenceAnswer: question.referenceAnswer ?? { summary: page.teaching.objective, keyPoints: [] },
           ...(question.constraintPrompt ? { constraintPrompt: question.constraintPrompt } : {}),
-          context: { chapterSummary: page.teaching.objective, sourceSceneIds: [id] } }] }] }).scenes[0];
+          context: { chapterSummary: page.teaching.objective, sourceSceneIds: [id] } }] : [] }] }).scenes[0];
     output.push({ path: files[index].path, content: authoring.assessmentSvg(scene, size) });
   }
   const planPath = "presentation-plan.json";
@@ -123,5 +130,5 @@ export async function preparePresentation(input: {
   const typographySizesPx = [...new Set(output.filter(file => file.path.endsWith(".svg")).flatMap(file =>
     [...file.content.matchAll(/font-size="([\d.]+)"/gu)].map(match => Number(match[1]))))].sort((a, b) => a - b);
   return { prepared: true, planPath: join(args.projectPath, planPath), files, typographySizesPx,
-    instruction: args.profile === "quick" ? "Author the generated:false SVGs at the returned paths using the Quick profile. Save page notes, run its canonical final checker, review via courseware_presentation_preview, export via svg_to_pptx.py --quick-generate and adopt." : "Author only generated:false body SVGs at these exact paths. Keep generated assessment pages unchanged; use the saved pages for adoption. Declare the returned fixed-template typography sizes as named assessment roles in design_spec.md and spec_lock.md, with Noto Sans SC as their family. Run official project/final SVG validation, open preview, then continue official PPTX export when the user requested a complete playable course or authorized export; wait only for preview-only or explicit confirmation-first requests. No media was generated." };
+    instruction: args.profile === "quick" ? "Author only the generated:false SVGs at the returned paths using the Quick profile. Keep generated Quiz and interaction SVGs unchanged. Declare the returned fixed-template typography sizes as named assessment roles in design_spec.md and spec_lock.md, with Noto Sans SC as their family. Save page notes, run its canonical final checker, review via courseware_presentation_preview, export via svg_to_pptx.py --quick-generate and adopt." : "Author only generated:false body SVGs at these exact paths. Keep generated assessment pages unchanged; use the saved pages for adoption. Declare the returned fixed-template typography sizes as named assessment roles in design_spec.md and spec_lock.md, with Noto Sans SC as their family. Run official project/final SVG validation, open preview, then continue official PPTX export when the user requested a complete playable course or authorized export; wait only for preview-only or explicit confirmation-first requests. No media was generated." };
 }

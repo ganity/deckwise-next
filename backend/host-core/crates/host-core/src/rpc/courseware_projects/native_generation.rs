@@ -66,6 +66,41 @@ pub(super) async fn handle(
             "COURSEWARE_CONFLICT",
         ));
     }
+    if let Some(script) = task.get("scriptPages") {
+        let script: Vec<super::params::ScriptPage> =
+            serde_json::from_value(script.clone()).map_err(|e| invalid(e.to_string()))?;
+        let body: Vec<_> = p
+            .project
+            .pages
+            .iter()
+            .filter(|page| {
+                !page
+                    .actions
+                    .iter()
+                    .any(|action| action["type"] == "interaction_checkpoint")
+            })
+            .collect();
+        if body.len() != script.len()
+            || body.iter().zip(&script).any(|(page, source)| {
+                let words: Vec<_> = page
+                    .actions
+                    .iter()
+                    .filter(|action| action["type"] == "speech")
+                    .map(|action| action["text"].as_str().unwrap_or_default())
+                    .collect();
+                words
+                    != source
+                        .segments
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+            })
+        {
+            return Err(invalid(
+                "Generated pages must preserve every supplied script page and spoken word",
+            ));
+        }
+    }
     let allowed = std::fs::canonicalize(Path::new(&root).join(".deckwise-ppt/generated"))
         .map_err(|e| error(e.into()))?;
     let path = std::fs::canonicalize(&p.path).map_err(|e| error(e.into()))?;
@@ -213,7 +248,11 @@ pub(super) async fn handle(
                 page,
                 effective.as_ref(),
                 planned.quiz.as_ref(),
-                Some(&planned.narration),
+                if task.get("scriptPages").is_some() {
+                    None
+                } else {
+                    Some(&planned.narration)
+                },
             )
             .map_err(error)?;
         }

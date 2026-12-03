@@ -1,9 +1,10 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795';
 function fixture(mode='agent'){
  const session={id:'files',title:'文件任务',projectPath:'/isolated/project',mode};let content='# 课程标题\n\n教学内容',writes=0,writeDelay=0;
  const network:any={
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'教材',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'教材',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=files']:{body:{session,entries:[{id:'u',role:'user',text:'查看材料'}],busy:false,model:{mode:'faux',modelId:'test'},editor:{}}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/work-panel/width']:{body:{}},
   ['POST '+base+'/api/fs/list']:{body:{entries:[{name:'lesson.md',path:'lesson.md',kind:'file'},{name:'next.txt',path:'next.txt',kind:'file'}]}},

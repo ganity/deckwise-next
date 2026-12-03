@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isCoursewareQuestionResponse, isCoursewareInteractionCheckpoint, type CoursewareTeachingView } from "@pi-desktop/shared";
 import { canonicalJson, parseMaicClassroom, prepareMaicAssessmentSpeech, type MaicClassroom } from "@pi-desktop/courseware-runtime/node";
+import { mappedQuiz } from "./courseware-native-activities";
 import { parseReviewJson } from "./courseware-review-json";
 import type { NarrationComplete } from "./courseware-candidates";
 import type { NativeClassroomWrite } from "./courseware-classroom-save";
@@ -35,9 +36,8 @@ export async function insertSavedActivity(input: {
   const view = await host.call<Pick<CoursewareTeachingView, "enrichment">>("courseware.project.context", { sessionId, projectId: project.projectId });
   const plan = view.enrichment?.plan;
   const unit = plan?.units.find(item => item.id === args.unitId);
-  if (unit?.kind === "quiz") throw new Error("New courseware cannot generate quiz pages");
   if (!unit || !plan || unit.kind === "teaching" || typeof args.apply !== "boolean" || typeof args.afterPageId !== "string")
-    throw new Error("Bind a real checkpoint unit in courseware_narration_context before inserting an activity");
+    throw new Error("Bind a real Quiz or checkpoint unit in courseware_narration_context before inserting an activity");
     const matches = project.pages.flatMap(p => p.actions.filter(a => a.id === unit.activityId).map(action => ({ page: p, action })));
     if (matches.length === 1 && unit.pageIds.includes(matches[0].page.pageId)) return { applied: args.apply === true, saved: false, reused: true, pageId: matches[0].page.pageId };
     if (matches.length || unit.activityId) throw new Error("Existing activity binding is ambiguous or missing; reconcile it explicitly before inserting another page");
@@ -71,17 +71,17 @@ export async function insertSavedActivity(input: {
         ? [{ pageId: page.pageId, activityId: String(action.id), question: action.question }] : []));
     if (duplicates.length) return { applied: false, saved: false, requiresMapping: true, duplicateCandidates: duplicates };
     const response = args.response;
-    if (unit.kind === "checkpoint" && ["single", "multiple", "judge"].includes(response.kind)) throw new Error("Use a teacher-led open response");
     if (["short_answer", "discussion", "practice", "pbl"].includes(args.response.kind) && suppliedAnswer === undefined)
       throw new Error("Supply referenceAnswer:{summary,keyPoints} answering the actual activity question, including the requested example. referenceEvidence proves the source; it is not the answer. Keep response.kind unchanged");
     const selectedAnswers = response.answerIndices.map(index => response.options[index]);
     const referenceAnswer = suppliedAnswer as { summary: string; keyPoints: string[] } | undefined ?? { summary: selectedAnswers.join("; "), keyPoints: selectedAnswers };
+    const identity = createHash("sha256").update(plan!.sha256 + ":" + unit.id).digest("hex").slice(0, 40);
+    const pageId = `activity-${identity}`, activityId = `question-${identity}`;
+    const quiz = mappedQuiz(unit.kind, activityId, args.question, response, referenceAnswer);
     await input.review({ activityTitle: unit.title, question: args.question, response, referenceAnswer, referenceEvidence,
       activityPage: { independent: true, visibleText: [args.question, ...response.options] },
       pageText: sourceText.join("\n"), savedNarration, planEvidence: unit.evidence });
     await check();
-    const identity = createHash("sha256").update(plan!.sha256 + ":" + unit.id).digest("hex").slice(0, 40);
-    const pageId = `activity-${identity}`, activityId = `question-${identity}`;
     const checkpoint = { id: activityId, type: "interaction_checkpoint", checkpointId: activityId, checkpointKind: "chapter_summary",
       chapterId: pageId, chapterTitle: args.question, question: args.question, response,
       referenceAnswer,
@@ -104,7 +104,8 @@ export async function insertSavedActivity(input: {
     const authoring = coursewareAuthoringUrl();
     if (!authoring) throw new Error("Assessment authoring module is unavailable");
     const { createMaicInteractionCanvas } = await import(/* @vite-ignore */ authoring) as typeof import("@pi-desktop/courseware-runtime/authoring");
-    const scene = { id: pageId, stageId: document.stage.id, order: after + 1, title: args.question,
+    const scene = quiz ? { id: pageId, stageId: document.stage.id, order: after + 1, title: args.question,
+      type: "quiz", content: quiz, actions: [] } : { id: pageId, stageId: document.stage.id, order: after + 1, title: args.question,
       type: "slide",
       content: { type: "slide", canvas: createMaicInteractionCanvas(pageId, unit.title, args.question, 1000, ratio) },
       actions: [{ ...maicCheckpoint, context: { ...maicCheckpoint.context, sourceSceneIds: [precedingScene.id] } }] };

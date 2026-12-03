@@ -91,6 +91,7 @@ test('course completion requires current saved content review on all three route
     assert.equal((await run({})).contentReview.ready,true);assert.equal(calls,1);
     audioReady=false;
     const beforeAudio=await run({});assert.equal(beforeAudio.contentReview?.ready,true);assert.equal(beforeAudio.completion.ready,false);
+    assert.deepEqual(beforeAudio.completion.issues,[]);assert.equal(beforeAudio.completion.verificationPending,true);
     audioReady=true;
     classroom='b';assert.equal((await run({})).reviewPending,true);classroom='a';
     revision='2';assert.equal((await run({})).reviewPending,true);

@@ -31,7 +31,7 @@ export function assertNativeCoursewareReady(view: DeliveryTeachingView) {
       !page.actions.some(action => action.type === "speech" && typeof action.text === "string" && action.text.trim()))
     issues.push({ code: "NARRATION_MISSING", pageId: page.pageId, pageNumber: index + 1, repair: "narration", repairable: !page.locked });
   if (issues.length || !enrichment.ready)
-    throw new Error(`Complete courseware before synchronizing: ${[...issues.map(issue => `${issue.code} on ${issue.pageId}`), ...enrichment.issues.map(issue => issue.code)].join(", ")}`);
+    throw new Error(`Complete courseware before synchronizing: ${[...issues.map(issue => issue.message ?? `${issue.code} on ${issue.pageId}${issue.actionId ? " / " + issue.actionId : ""}`), ...enrichment.issues.map(issue => [issue.code, issue.pageId, issue.sourceId].filter(Boolean).join(" / "))].join(", ")}`);
 }
 
 /** Export verified source and native teaching in the platform's playback format. */
@@ -56,7 +56,7 @@ async function buildSavedNative(input: Parameters<typeof exportNativeDelivery>[0
   await check();
   const args = { sessionId, projectId: saved.project.projectId };
   const carrier = await readNativeTeachingPackage(saved.bytes);
-  const useSavedPlayback = playback && carrier && (saved.project.teachingRevision !== carrier.revision ||
+  const useSavedPlayback = playback && !saved.scriptPackage && carrier && (saved.project.teachingRevision !== carrier.revision ||
     isInitialGeneratedTeaching(carrier) && (await host.call<{ revision: string | null }>("courseware.classroom.get", args)).revision);
   const native = input.legacyTeaching || useSavedPlayback ? undefined : carrier;
   const context = await host.call<DeliveryTeachingView & {

@@ -17,7 +17,7 @@ export function coursewareOnlineDeployment(environment: NodeJS.ProcessEnv = proc
   };
   const hostUrl = pin(host, "/courseware-online.html"), apiUrl = pin(api, "/api.js");
   const communityPluginConfigUrl = plugin ? pin(plugin, "/config.json") : undefined;
-  if (new URL(apiUrl).pathname !== "/web-apps/apps/api/documents/api.js" ||
+  if (!["/web-apps/apps/api/documents/api.js", "/deckwise-office/web-apps/apps/api/documents/api.js"].includes(new URL(apiUrl).pathname) ||
       (communityPluginConfigUrl && new URL(communityPluginConfigUrl).origin !== new URL(hostUrl).origin))
     throw new Error("COURSEWARE_ONLINE_INVALID_DEPLOYMENT");
   return { hostUrl, apiUrl, ...(communityPluginConfigUrl ? { communityPluginConfigUrl } : {}) };

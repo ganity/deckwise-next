@@ -13,6 +13,6 @@ export { detachLinkedSpeechAnimations } from "./conversion/lib/courseware/native
 export { projectNativeGroups } from "./conversion/lib/courseware/native-groups";
 export { prepareMaicAssessmentSpeech } from './maic-assessment-speech';
 
-export { validSpeechAnimationSequence } from "./speech-animation-sequence";
+export { speechAnimationConflict, validSpeechAnimationSequence } from "./speech-animation-sequence";
 
 export { inspectNativePlayback } from './conversion/lib/courseware/native-playback-preflight';

@@ -38,6 +38,7 @@ export function savedContentReview(input: {
   classroom: { open(input: {sessionId: string}): Promise<ClassroomView> };
   taskRoute(): Promise<"plain" | "scene" | "import" | "unknown">;
   progress: import("../../courseware-progress.mjs").CoursewareProgress;
+  openPreview?(source: SavedCourseware, check: () => Promise<void>): Promise<{page(page: number): Promise<string>; close(): Promise<void>}>;
 }) {
   const { saved, sessionId } = input;
   // The preview is a pure function of the saved file, page and parser evidence.
@@ -74,6 +75,7 @@ export function savedContentReview(input: {
   async function readPages(source: SavedCourseware, raw: ReviewMapping, classroom: ClassroomView, selected: number[], check:()=>Promise<void>) {
     const {project,host,jobId}=source;
     let visuals:Awaited<ReturnType<typeof createNarrationVisuals>> | undefined;
+    let preview:Awaited<ReturnType<NonNullable<typeof input.openPreview>>> | undefined;
     try {
       const pages=[];
       for (const pageNumber of selected) {
@@ -89,11 +91,19 @@ export function savedContentReview(input: {
         const previewKey=createHash("sha256").update(JSON.stringify([project.source.sha256,pageNumber,evidence])).digest("hex");
         let image=previews.get(previewKey);
         if (!image) {
-          visuals ??= await createNarrationVisuals(source.bytes);
-          const rendered=await visuals.page(pageNumber,evidence); await check();
-          const raster=rendered.images[0];
-          if (!raster || rendered.diagnostic) throw new Error(`Saved content review requires a full-page preview for page ${pageNumber}`);
-          image=`data:image/png;base64,${raster.bytes.toString("base64")}`;
+          try {
+            if(input.openPreview){
+              preview ??= await input.openPreview(source,check);
+              image = await preview.page(pageNumber);
+            }else{
+              visuals ??= await createNarrationVisuals(source.bytes);
+              const rendered=await visuals.page(pageNumber,evidence);
+              const raster=rendered.images[0];
+              if(!raster||rendered.diagnostic)throw Error(rendered.diagnostic??'整页图为空');
+              image=`data:image/png;base64,${raster.bytes.toString("base64")}`;
+            }
+            await check();
+          }catch(error){throw Error(`第 ${pageNumber} 页整页审核图无法生成：${error instanceof Error?error.message:String(error)}`,{cause:error});}
           if (previews.size>=5) previews.delete(previews.keys().next().value!);
           if (image.length<=2*1024*1024) previews.set(previewKey,image);
         }
@@ -106,7 +116,7 @@ export function savedContentReview(input: {
           image});
       }
       return pages;
-    } finally { await visuals?.dispose(); }
+    } finally { await preview?.close(); await visuals?.dispose(); }
   }
   function artworkSignature(taskType:string, page: Awaited<ReturnType<typeof readPages>>[number]) {
     const {actions,focus,...artwork}=page;

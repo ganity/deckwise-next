@@ -1,3 +1,4 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test,type StubRequest} from 'nsh/test';
 const base='http://127.0.0.1:8795';
 test('locking and binding speech each stay completed if the following refresh fails',async()=>{
@@ -5,7 +6,7 @@ test('locking and binding speech each stay completed if the following refresh fa
  const project={source:{revision:'source-1'},teachingRevision:'teaching-1',pages:[{pageId:'page-1',title:'第一页',locked:false,actions:[{id:'speech-1',type:'speech',text:'讲解内容'}]}]};let locks=0,adopts=0,archives=0,fail=false;
  const job={intentId:'intent-1',actionId:'speech-1',model:'测试语音',phase:'submitted',task:{state:'ready'}};
  const app=await open('./App.tsx',{width:1440,height:960,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=write-branches']:{body:{entries:[],busy:false,session,model:{mode:'managed',modelId:'test'},editor:{}}},
   [base+'/api/workflow?id=write-branches']:{body:{task:{taskType:'import',sourcePath:'lesson.pptx'}}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
@@ -23,7 +24,7 @@ test('generated narration is not generated twice when refresh fails',async()=>{
  const session={id:'generate-refresh',title:'生成后刷新',projectPath:'/isolated/generate-refresh',mode:'agent'};
  const project={source:{revision:'source-1',sha256:'hash'},teachingRevision:'teaching-1',pages:[{pageId:'page-1',title:'第一页',locked:false,actions:[]}]};let generated=0;
  const app=await open('./App.tsx',{width:1440,height:960,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=generate-refresh']:{body:{entries:[],busy:false,session,model:{mode:'managed',modelId:'test'},editor:{}}},
   [base+'/api/workflow?id=generate-refresh']:{body:{task:{taskType:'import',sourcePath:'lesson.pptx'}}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
@@ -36,7 +37,7 @@ test('a saved narration is not resubmitted when its refresh fails',async()=>{
  const session={id:'save-refresh',title:'保存后刷新',projectPath:'/isolated/save-refresh',mode:'agent'};
  const project={source:{revision:'source-1'},teachingRevision:'teaching-1',pages:[{pageId:'page-1',title:'第一页',locked:false,actions:[{id:'speech-1',type:'speech',text:'原讲解'}]}]};let writes=0,fail=false;
  const app=await open('./App.tsx',{width:1440,height:960,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=save-refresh']:{body:{entries:[],busy:false,session,model:{mode:'managed',modelId:'test'},editor:{}}},
   [base+'/api/workflow?id=save-refresh']:{body:{task:{taskType:'import',sourcePath:'lesson.pptx'}}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
@@ -51,7 +52,7 @@ test('saved narration refresh waits until the editing dialog is closed',async()=
  const makeProject=(text:string,revision:string)=>({source:{revision:'source-1'},teachingRevision:revision,pages:[{pageId:'page-1',title:'第一页',locked:false,actions:[{id:'speech-1',type:'speech',text}]}]});
  let project=makeProject('原来的讲解','teaching-1'),entries:any[]=[],reads=0,polls=0;
  const app=await open('./App.tsx',{width:1440,height:960,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=refresh-narration']:()=>{polls++;return {body:{entries,busy:false,session,model:{mode:'managed',modelId:'test'},editor:{}}};},
   [base+'/api/workflow?id=refresh-narration']:{body:{task:{taskType:'import',sourcePath:'lesson.pptx'}}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
@@ -66,7 +67,7 @@ test('native teaching page edits narration without exposing action JSON',async()
  const session={id:'narration-session',title:'讲解课件',projectPath:'/isolated/narration',mode:'agent'};
  const project={source:{revision:'source-1'},teachingRevision:'teaching-1',pages:[{pageId:'page-1',title:'第一页',locked:false,actions:[{id:'speech-1',type:'speech',text:'原来的讲解'},{id:'wait-1',type:'wait',durationMs:1000}]}]};let written:any;
  const app=await open('./App.tsx',{width:1440,height:960,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'讲解项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'讲解项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=narration-session']:{body:{entries:[],busy:false,session,model:{mode:'managed',modelId:'test'},editor:{}}},
   [base+'/api/workflow?id=narration-session']:{body:{task:{taskType:'import',sourcePath:'lesson.pptx'}}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
@@ -81,7 +82,7 @@ test('native teaching page edits narration without exposing action JSON',async()
 test('history restore requires confirmation and identifies a history record',async()=>{
  const session={id:'history-teaching',title:'历史课件',projectPath:'/isolated/history',mode:'agent'},project={source:{revision:'source-1'},teachingRevision:'teaching-1',pages:[{pageId:'target',title:'第一页',locked:false,actions:[]}]};let restored:any,restoreCount=0;
  const app=await open('./App.tsx',{width:1440,height:960,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'历史项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'历史项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=history-teaching']:{body:{entries:[],busy:false,session,model:{mode:'managed',modelId:'test'},editor:{}}},
   [base+'/api/workflow?id=history-teaching']:{body:{task:{taskType:'import',sourcePath:'lesson.pptx'}}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
@@ -99,7 +100,7 @@ test('saved media adopts the original order and clears it from the teaching libr
  let adopted;
  const app = await open('./App.tsx', { width: 1440, height: 960, network: {
   [base+'/api/bootstrap']: { body: { settings: { theme: 'light' }, projects: [{ name: '项目', path: session.projectPath }],
-    sessions: [session], groups: [], providers: [], auth: { status: 'signedOut' } } },
+    sessions: [session], groups: [], providers: [], auth: authenticated } },
   [base+'/api/chat/state?id=media-adoption']: { body: { entries: [], busy: false, session, model: { mode: 'managed', modelId: 'test' }, editor: {} } },
   [base+'/api/workflow?id=media-adoption']: { body: { task: { taskType: 'import', sourcePath: 'lesson.pptx' } } },
   ['POST '+base+'/api/rpc']: { body: {} },

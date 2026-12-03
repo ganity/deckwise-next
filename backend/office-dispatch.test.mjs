@@ -4,12 +4,17 @@ import {Readable} from 'node:stream';
 import {readFile,mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {setTimeout as delay} from 'node:timers/promises';
+import {setImmediate as flush, setTimeout as delay} from 'node:timers/promises';
+import {runInNewContext} from 'node:vm';
 import {createOffice} from '../office.mjs';
 
 test('opening a Host-backed presentation enables the sidebar without initializing embedded teaching', async t => {
  const office = createOffice({rootDir:process.cwd(), dataDir:process.cwd(), imported:true,
-  commitExport:async()=>assert.fail('opening must not export'), nativeTeaching:async()=>({})});
+  commitExport:async()=>assert.fail('opening must not export'), nativeTeaching:async ({operation}) => {
+   await office.getContext();
+   if (operation === 'media:list') return (await office.nativeTeachingRoute('media:list', {}, 1, () => true)).value;
+   return operation === 'open' ? {} : [];
+  }});
  t.after(()=>office.close());
  const call = async (path, method, value) => {
   const request = Readable.from(value === undefined ? [] : [Buffer.from(JSON.stringify(value))]);
@@ -19,7 +24,12 @@ test('opening a Host-backed presentation enables the sidebar without initializin
   return body;
  };
  const {token} = await call('/api/editor/connect', 'POST', {});
- const event = message => call('/api/editor/event?token='+token, 'POST', {message});
+ const suffix = '?token='+token;
+ const event = async message => {
+  await call('/api/editor/event'+suffix, 'POST', {message});
+  await flush();
+ };
+ const poll = () => call('/api/editor/next'+suffix+'&catalog=1', 'GET');
  await event({type:'document:ready'});
  const next = async () => {
   for (let i=0; i<200; i++) {
@@ -43,7 +53,40 @@ test('opening a Host-backed presentation enables the sidebar without initializin
  assert.equal(command.payload.nativeTeaching, false);
  // The sidebar requests its current page before emitting its ready event.
  await event({type:'document:teaching-request',id:'first-page',payload:{operation:'open'}});
+ const first = await next();
+ assert.equal(first.type, 'document:get-context');
+ await event({id:first.id, type:'document:context', payload:office.binding()});
  assert.deepEqual(await next(), {type:'document:teaching-response',id:'first-page',payload:{result:{}}});
+
+ for (const operation of ['tts:models', 'tts:list', 'media:list', 'open'])
+  await event({type:'document:teaching-request', id:operation, payload:{operation}});
+ const {command:page, catalogCommand:models} = await poll();
+ assert.equal(page.type, 'document:get-context');
+ assert.equal(models.type, 'document:get-context');
+ await event({id:page.id, type:'document:context', payload:office.binding()});
+ const {command:pageReply, catalogCommand:tasks} = await poll();
+ assert.equal(pageReply.id, 'open');
+ assert.deepEqual(pageReply.payload, {result:{}});
+ assert.equal(tasks.type, 'document:get-context');
+
+ // The three catalog reads can finish independently, including nested editor calls.
+ const {catalogCommand:media} = await poll();
+ assert.equal(media.type, 'document:get-context');
+ await event({id:media.id, type:'document:context', payload:office.binding()});
+ const {command:idle, catalogCommand:mediaContext} = await poll();
+ assert.equal(idle, null);
+ assert.equal(mediaContext.type, 'document:get-context');
+ await event({id:mediaContext.id, type:'document:context', payload:office.binding()});
+ const {catalogCommand:mediaRoute} = await poll();
+ assert.equal(mediaRoute.type, 'document:native-teaching');
+ assert.equal(mediaRoute.payload.routeOperation, 'media:list');
+ await event({id:mediaRoute.id, type:'document:native-teaching-result', payload:{routed:{value:[]}}});
+ assert.equal((await poll()).catalogCommand?.id, 'media:list');
+
+ await event({id:models.id, type:'document:context', payload:office.binding()});
+ await event({id:tasks.id, type:'document:context', payload:office.binding()});
+ assert.equal((await poll()).catalogCommand?.id, 'tts:models');
+ assert.equal((await next()).id, 'tts:list'); // Older adapters still receive a single command.
 });
 
 test('cancelled PPT edit is not dispatched after asynchronous context read',async()=>{
@@ -166,6 +209,74 @@ test('native slideshow Quiz uses the narrow container layout as well as the side
  assert.ok(!body.includes('.deckwise-teaching-sidebar [data-teaching-quiz] [data-classroom-instant-layout] .grid'));
 });
 
+test('native teaching refresh keeps the current read during same-page layout events', async t => {
+ const office=createOffice({rootDir:process.cwd(),dataDir:process.cwd(),nativeTeaching:async()=>({})});
+ t.after(()=>office.close());
+ const html=await readFile('resources/wiseoffice/module.html','utf8');
+ const url=html.match(/src="(\.\/assets\/module-[^"]+\.js)"/)[1].slice(1);
+ let body='';
+ assert.equal(await office.handle({method:'GET',url},{writeHead(){},end(value){body=String(value);}},()=>{}),true);
+ const refreshSource=body.match(/i=lc\(\{isActive:\(\)=>!a&&\(o\|\|s\),(refresh:[\s\S]+?)\}\);let ht=/)[1];
+ let target={page:1,editGeneration:1},revision='rev-1',mounts=0;
+ const reads=[];
+ const scope={innerWidth:0,innerHeight:600,a:false,o:true,s:false,mt:()=>mounts++,pt:null,_e:null,d:false,
+  qo:()=>false,Ls:()=>true,Rs:()=>({revision}),xo:{getContext:()=>target},e:null,c:true,p:target,
+  l:false,I:false,ve:null,le:null,ue:'idle',m:null,He:page=>reads.push(page.page),ec:()=>[]};
+ const {refresh}=runInNewContext(`({${refreshSource}})`,scope);
+ refresh();
+ assert.equal(mounts,0);
+ scope.innerWidth=800;
+ refresh();
+ assert.deepEqual(reads,[]);
+ scope.c=false;
+ scope.m={pageNumber:1,project:{teachingRevision:revision}};
+ refresh();
+ assert.deepEqual(reads,[]);
+ revision='rev-2';
+ refresh();
+ target={...target,page:2};
+ refresh();
+ assert.deepEqual(reads,[1,2]);
+ assert.ok(!body.includes('await He(xo.getContext(e),n,!1)'));
+});
+
+
+test('embedded narration appears during loading and ignores a superseded slide',async t=>{
+ const office=createOffice({rootDir:process.cwd(),dataDir:process.cwd(),nativeTeaching:async()=>({})});
+ t.after(()=>office.close());
+ const html=await readFile('resources/wiseoffice/module.html','utf8');
+ const url=html.match(/src="(\.\/assets\/module-[^"]+\.js)"/)[1].slice(1);
+ let body='';
+ assert.equal(await office.handle({method:'GET',url},{writeHead(){},end(value){body=String(value);}},()=>{}),true);
+ const start=body.indexOf('await v;\n              if(!n&&!o');
+ const end=body.indexOf('try{let g=w.then(',start);
+ assert.ok(start>=0&&end>start);
+ const preview=body.slice(start,end);
+ const local={pageNumber:2,pageId:'native-page-2',project:{pages:[
+  {pageId:'native-page-2',actions:[{type:'speech',text:'Page two'},{type:'interaction_checkpoint'}]},
+ ]}};
+ const result=Promise.withResolvers();
+ const painted=[];
+ let page=2;
+ const scope={v:Promise.resolve(),n:null,o:false,a:false,u:1,x:1,t:{page:2},e:null,c:true,
+  Ls:()=>true,ac:()=>result.promise,xo:{getContext:()=>({page})},structuredClone,
+  m:null,h:[],g:'[]',E:null,_:null,b:'',y:'',lt:()=>painted.push({busy:scope.c,view:scope.m,actions:scope.h})};
+ const load=()=>runInNewContext(`(async()=>{${preview}})()`,scope);
+ const stale=load();
+ await Promise.resolve();
+ page=3;
+ result.resolve({value:local});
+ await stale;
+ assert.deepEqual(painted,[]);
+ page=2;
+ await load();
+ assert.equal(painted[0]?.view,local);
+ assert.equal(painted[0]?.busy,true);
+ assert.deepEqual(painted[0]?.actions,[{type:'speech',text:'Page two'}]);
+ scope.ac=async()=>({value:{...local,assessment:{}}});
+ await load();
+ assert.equal(painted[1]?.view,null);
+});
 
 test('embedded teaching requests preserve native progress when canonical body actions are empty',async t=>{
  const {packNativeTeachingPptx}=await import('../.tools/business/pptx-worker/authoring.mjs');

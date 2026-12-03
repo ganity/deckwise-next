@@ -15,7 +15,7 @@ export async function readSceneCourseDraft(host: Host, payload: unknown): Promis
   const relativePath = sceneCoursePlanRelativePath(sessionId);
   const capture = async () => {
     const [{ task }, { session }] = await Promise.all([
-      host.call<{ task: { taskType: string; generatedPath?: string; storyFirst?: boolean; educationContext?: { bodyPageLimit?: number } } | null }>("courseware.task.get", { sessionId }),
+      host.call<{ task: { taskType: string; generatedPath?: string; scriptPages?: import("@pi-desktop/shared").CoursewareScriptPage[]; storyFirst?: boolean; educationContext?: { bodyPageLimit?: number } } | null }>("courseware.task.get", { sessionId }),
       host.call<{ session: { projectPath?: string } | null }>("session.get", { id: sessionId, messageLimit: 1 }),
     ]);
     if (task?.taskType !== "scene" || task.generatedPath || !session?.projectPath || !isAbsolute(session.projectPath))
@@ -44,6 +44,8 @@ export async function readSceneCourseDraft(host: Host, payload: unknown): Promis
     if (size > 256 * 1024) throw new Error("Scene course plan exceeds limits");
     const bytes = buffer.subarray(0, size);
     const plan = parseSceneCoursePlan(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (before.task.scriptPages && plan.pages.filter(page => !page.quiz && !page.teaching?.question).length !== before.task.scriptPages.length)
+      throw new Error(`Plan exactly ${before.task.scriptPages.length} script body pages; interaction pages are additional`);
     const bodyPageLimit = before.task.educationContext?.bodyPageLimit;
     if (bodyPageLimit !== undefined && plan.bodyPageLimit !== bodyPageLimit)
       throw new Error(`Plan bodyPageLimit must match the saved body-page requirement ${bodyPageLimit}; Quiz and checkpoint pages are additional, not deducted. Correct the draft before submission.`);

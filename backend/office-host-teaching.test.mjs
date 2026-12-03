@@ -43,14 +43,21 @@ test('media previews cross the HTTP bridge as Uint8Array',async()=>{
  const owner={},commands=[];
  const bridge=nativeTeachingBridge(async()=>({bytes:new Uint8Array([0,128,255]),mimeType:'audio/mpeg'}),(id,payload)=>commands.push({type:'document:teaching-response',id,payload}),()=>owner);
  bridge.ready();await bridge.receive('preview',{},owner);
- const wire=JSON.stringify({command:commands[0]});let delivered;
+ const catalogCommand={type:'document:teaching-response',id:'media:list',payload:{result:[]}};
+ const wire=JSON.stringify({command:commands[0],catalogCommand}), delivered=[];
  const window={addEventListener(){},sessionStorage:{getItem(){return null;},removeItem(){}}};
- const fetch=async url=>({ok:true,status:200,json:async()=>url.includes('/connect')?{token:'test'}:JSON.parse(wire)});
+ const fetch=async url=>{
+  if(url.includes('/connect'))return {ok:true,status:200,json:async()=>({token:'test'})};
+  assert.equal(new URL(url,'http://localhost').searchParams.get('catalog'),'1');
+  return {ok:true,status:200,json:async()=>JSON.parse(wire)};
+ };
  runInNewContext(await readFile(new URL('../office-host.js',import.meta.url),'utf8'),{window,fetch,crossOriginIsolated:true,SharedArrayBuffer,Uint8Array,atob,console,setTimeout(){}});
- window.deckwiseEditorHost.onCommand(value=>{delivered=value;});
+ window.deckwiseEditorHost.onCommand(value=>delivered.push(value));
  await new Promise(resolve=>setImmediate(resolve));
- assert.ok(delivered.payload.result.bytes instanceof Uint8Array);
- assert.deepEqual([...delivered.payload.result.bytes],[0,128,255]);
+ assert.equal(delivered[0].id,'preview');
+ assert.ok(delivered[0].payload.result.bytes instanceof Uint8Array);
+ assert.deepEqual([...delivered[0].payload.result.bytes],[0,128,255]);
+ assert.deepEqual(delivered[1],catalogCommand);
 });
 
 test('reopen clears only the exact committed classroom draft',async()=>{

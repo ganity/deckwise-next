@@ -1,4 +1,4 @@
-import type { EnglishCatalog } from "../en/index.js";
+import { en, type EnglishCatalog } from "../en/index.js";
 
 export const de = {
   importCourseware: {
@@ -53,6 +53,7 @@ export const de = {
     "audioRequired": "Generate all narration audio before synchronizing.",
     "unsupported": "Some teaching steps cannot be converted completely. Review and fix them in playback first."
 },
+  coursewareScript: en.coursewareScript,
   coursewareStory: {
     creationMode: "Erstellungsweise",
     direct: "Kursmaterial direkt erstellen",
@@ -281,6 +282,8 @@ export const de = {
     "qrAlt": "DeckWise WeChat sign-in QR code",
     "scanPrompt": "Scan with WeChat",
     "waiting": "Waiting for confirmation on your phone…",
+    qrCountdown: "Noch {{time}}",
+    qrExpired: "Der QR-Code ist abgelaufen. Bitte neu laden.",
     "refreshQr": "Refresh QR code"
   },
   "common": {

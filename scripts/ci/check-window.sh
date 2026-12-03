@@ -12,10 +12,10 @@ cleanup() {
   rm -rf "$sandbox"
 }
 trap cleanup EXIT
-archives=(release/*-linux-x64.tar.gz)
+archives=(release/*-linux-x86_64.tar.gz)
 [[ ${#archives[@]} -eq 1 && -f "${archives[0]}" ]]
 tar -xzf "${archives[0]}" -C "$sandbox"
-folder=$(basename "${archives[0]}" .tar.gz)
+folder=$(basename "${archives[0]}" -linux-x86_64.tar.gz)-linux-x64
 "$sandbox/$folder/bin/bun" -e "import net from 'node:net'; const s=net.createServer(); s.listen(8795,'127.0.0.1',()=>s.close());"
 export DECKWISE_NEXT_DATA_DIR="$sandbox/data"
 export XDG_CONFIG_HOME="$sandbox/config"

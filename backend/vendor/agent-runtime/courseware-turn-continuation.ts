@@ -1,4 +1,4 @@
-import { coursewareMediaRecovery } from "@pi-desktop/shared";
+import { coursewareMediaRecovery, isLocatedCoursewareIssue } from "@pi-desktop/shared";
 import type { AgentToolResult, AgentTurnContext } from "@earendil-works/pi-agent-core";
 import { createHash } from "node:crypto";
 import type { CoursewareWorkflowCheckpoint } from "@pi-desktop/shared";
@@ -107,6 +107,9 @@ export class CoursewareTurnContinuation {
     if (this.active && this.savedGoal === "course" && browserTool(name) && args.action === "navigate" &&
         typeof args.url === "string" && /^https?:\/\/(?:127\.0\.0\.1|localhost):(?:8795|8792)\/?(?:[?#].*)?$/iu.test(args.url))
       return "The saved course is in its teaching stage. Read courseware_media_context for the affected pages, speech, effects and playback issues. The desktop home page cannot report these.";
+    if (browserTool(name) && args.action === "screenshot" && typeof args.path === "string" &&
+        /(?:^|[\\/])\.deckwise-ppt[\\/]projects[\\/].*[\\/]svg_output[\\/][^\\/]+\.svg$/iu.test(args.path))
+      return "Use courseware_presentation_preview to review the authored SVG in the built-in preview. If it reports a defect, fix the SVG and rerun the quality checks and the same preview.";
     if (this.previewBlocked && browserTool(name) && ["screenshot", "snapshot", "console"].includes(String(args.action)))
       return "Repeated unchanged preview reads are blocked. Use an actual page click/navigation, repair the existing SVG, or continue finalize/export from the saved project. A URL hash alone may not change the displayed slide. After five identical previews, fix the existing source before another visual read. Do not create another project.";
     if (!scenePlanPath(args.path ?? args.file_path)) return;
@@ -225,7 +228,8 @@ export class CoursewareTurnContinuation {
         this.planning = value.awaitingPlanApproval === true;
       }
       if (["courseware_scene_compile", "courseware_presentation_adopt"].includes(result.toolName) && value.generated === true) {
-        const continueTeaching = call?.type === "toolCall" && call.arguments.continueTeaching !== false;
+        const continueTeaching = call?.type === "toolCall" && (result.toolName === "courseware_presentation_adopt"
+          ? call.arguments.continueTeaching === true : call.arguments.continueTeaching !== false);
         if (!continueTeaching) { this.reset(); this.generated = true; continue; }
         this.generated = true;
         this.planning = false;
@@ -279,6 +283,16 @@ export class CoursewareTurnContinuation {
       return;
     }
     this.observe(turn);
+    const editorUnavailable = turn.toolResults.some(result => {
+      if (result.isError)
+        return result.content?.some(block => block.type === "text" && block.text.includes("COURSEWARE_EDITOR_UNAVAILABLE:"));
+      return record(result.details) && typeof result.details.teachingStartError === "string" &&
+        result.details.teachingStartError.includes("COURSEWARE_EDITOR_UNAVAILABLE:");
+    });
+    if (editorUnavailable && controls.canWait()) {
+      this.stop();
+      return "COURSEWARE_EDITOR_UNAVAILABLE: 后台课件编辑器无法启动。向用户说明课件已保存、哪些编辑或教学操作尚未完成，以及可以连接当前课件的 WiseOffice 编辑器后继续。结束本轮，不再调用工具或重新生成。";
+    }
     const repeatedActivity = turn.toolResults.find(result => result.toolName === "courseware_activity_insert" && record(result.details) &&
       result.details.saved === false && (result.details.code === "ACTIVITY_REVIEW_UNCHANGED" ||
       result.details.code === "ACTIVITY_REVIEW_REJECTED" &&
@@ -291,7 +305,7 @@ export class CoursewareTurnContinuation {
 
     if (this.previewStalled && controls.canWait() && turn.message.stopReason !== "error" && turn.message.stopReason !== "aborted") {
       this.previewStalled = false;
-      return "Three identical courseware previews show no visual progress. Do not screenshot this unchanged page again. If the page is wrong, repair its existing SVG; if it is correct, continue the same project's finalize/export. To inspect a different slide, click the actual viewer navigation or screenshot its exact SVG path; changing a URL hash is not proof of navigation. Preserve all saved assets and do not restart generation.";
+      return "Three identical courseware previews show no visual progress. Use the built-in SVG review or scene image preview. If the page is wrong, repair the current source. If it is correct, continue the same project's finalize/export. Preserve all saved assets and do not restart generation.";
     }
     if (this.planning && controls.canWait() && turn.message.stopReason !== "error" && turn.message.stopReason !== "aborted" &&
         (!turn.message.content.some(block => block.type === "toolCall") || turn.toolResults.some(result =>
@@ -533,7 +547,12 @@ export class CoursewareTurnContinuation {
               (snapshot.reviewPending === true || snapshot.teachingReady === true && completion?.ready === true) && !record(snapshot.contentReview))
             return "Saved courseware needs its final content review. Pi owns the review decision. Call courseware_content_review with phase:evidence for up to five page numbers, inspect every returned page image and its saved factual claims in speech/questions, then submit that batch with phase:submit, only missing referenced objects or direct factual contradictions. Repeat for pendingPageNumbers returned by partial submissions. Do not claim acceptance before the final submitted receipt says completion.ready:true. Do not ask the user to review.\n" + JSON.stringify(coursewareStatusSummary(snapshot));
           if (completion && completion.ready !== true) {
-            const allIssues = Array.isArray(completion.issues) ? completion.issues : [];
+            const allIssues = Array.isArray(completion.issues) ? completion.issues.filter(isLocatedCoursewareIssue) : [];
+            if (!allIssues.length) {
+              this.unfinishedSnapshot = { ...snapshot, completion: { ...completion, issues: [], verificationPending: true } };
+              this.stop();
+              return "The saved courseware check has not verified readiness and identified no specific defect. Report verification as pending. Do not start repairs or new media jobs.";
+            }
             // Resolve object evidence separately so an alias repair never rewrites speech or audio.
             const reviewed = record(snapshot.contentReview);
             const blocked = allIssues.filter(issue => !record(issue) || issue.repairable !== true);

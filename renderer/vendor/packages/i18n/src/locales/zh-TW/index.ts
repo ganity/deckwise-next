@@ -1,4 +1,4 @@
-import type { EnglishCatalog } from "../en/index.js";
+import { en, type EnglishCatalog } from "../en/index.js";
 
 export const zhTW = {
   importCourseware: {
@@ -53,6 +53,7 @@ export const zhTW = {
     "audioRequired": "请先生成完整讲解音频，再同步平台。",
     "unsupported": "课件中有无法完整转换的教学步骤，请先在预览中检查并修复。"
 },
+  coursewareScript: en.coursewareScript,
   coursewareStory: {
     creationMode: "創作方式",
     direct: "直接產生課件",
@@ -281,6 +282,8 @@ export const zhTW = {
     qrAlt: "DeckWise 微信登入 QR Code",
     scanPrompt: "請使用手機微信掃一掃",
     waiting: "等待手機確認…",
+    qrCountdown: "剩餘 {{time}}",
+    qrExpired: "QR Code 已過期，請重新整理",
     refreshQr: "重新整理 QR Code",
   },
   common: {

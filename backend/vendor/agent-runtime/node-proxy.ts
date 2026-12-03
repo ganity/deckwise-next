@@ -178,6 +178,17 @@ function createCustomProxyDispatchers(
   };
 }
 
+export async function testProxyConnection(settings: NetworkProxySettings, url: string): Promise<void> {
+  const pair = settings.mode === "custom" ? createCustomProxyDispatchers(settings) : null;
+  const dispatcher = pair?.dispatcher ?? (settings.mode === "system" ? new EnvHttpProxyAgent() : new Agent());
+  try {
+    const response = await undiciFetch(url, { dispatcher, method: "HEAD", signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  } finally {
+    await Promise.allSettled([dispatcher.destroy(), pair?.direct.destroy()]);
+  }
+}
+
 /** Build an authenticated SOCKS dispatcher backed by Electron's system/PAC resolver. */
 function createSystemProxyDispatcher(
   relayUrl: string,

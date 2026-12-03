@@ -501,3 +501,93 @@ async fn scene_task_attaches_only_the_initialized_generated_source() {
     .await
     .is_err());
 }
+
+#[tokio::test]
+async fn paginated_script_persists_for_both_routes_and_cannot_change_body_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = AppState::open(dir.path()).unwrap();
+    app.handshook = true;
+    let (tx, _) = mpsc::unbounded_channel();
+    let script = json!([{ "pageNumber": 1, "segments": ["Hello.  1.25 kg."] }, { "pageNumber": 2, "segments": ["Original words."] }]);
+    for route in ["plain", "scene"] {
+        let session = sessions::create_session(
+            &app.db,
+            None,
+            Some("agent".into()),
+            None,
+            None,
+            Some(dir.path().to_string_lossy().into()),
+        )
+        .unwrap();
+        let state = Arc::new(Mutex::new(app));
+        let saved = handle_request(
+            state.clone(),
+            "courseware.task.set",
+            json!({"sessionId":session.id,"taskType":route,"scriptPages":script}),
+            tx.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["task"]["scriptPages"], script);
+        assert_eq!(saved["task"]["educationContext"]["bodyPageLimit"], 2);
+        assert!(handle_request(
+            state.clone(),
+            "courseware.story.begin",
+            json!({"sessionId":session.id}),
+            tx.clone(),
+        )
+        .await
+        .is_err());
+        assert!(handle_request(state.clone(), "courseware.task.updateEducation", json!({"sessionId":session.id,"expectedEducationContext":{"bodyPageLimit":2},"educationContext":{"bodyPageLimit":3}}), tx.clone()).await.is_err());
+        app = Arc::try_unwrap(state).ok().unwrap().into_inner();
+        drop(app);
+        app = AppState::open(dir.path()).unwrap();
+        app.handshook = true;
+        assert_eq!(
+            app.db
+                .kv_get("coursewareTask.v1", &session.id)
+                .unwrap()
+                .unwrap()["scriptPages"],
+            script
+        );
+    }
+}
+
+#[tokio::test]
+async fn script_rejects_import_story_gaps_and_empty_pages_before_task_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = AppState::open(dir.path()).unwrap();
+    app.handshook = true;
+    let session = sessions::create_session(
+        &app.db,
+        None,
+        Some("agent".into()),
+        None,
+        None,
+        Some(dir.path().to_string_lossy().into()),
+    )
+    .unwrap();
+    let state = Arc::new(Mutex::new(app));
+    let (tx, _) = mpsc::unbounded_channel();
+    for request in [
+        json!({"taskType":"import","scriptPages":[{"pageNumber":1,"segments":["One"]}]}),
+        json!({"taskType":"scene","storyFirst":true,"scriptPages":[{"pageNumber":1,"segments":["One"]}]}),
+        json!({"taskType":"plain","scriptPages":[{"pageNumber":2,"segments":["Two"]}]}),
+        json!({"taskType":"plain","scriptPages":[{"pageNumber":1,"segments":[]}]}),
+    ] {
+        let mut request = request;
+        request["sessionId"] = json!(session.id);
+        assert!(
+            handle_request(state.clone(), "courseware.task.set", request, tx.clone())
+                .await
+                .is_err()
+        );
+    }
+    assert!(state
+        .lock()
+        .await
+        .db
+        .kv_get("coursewareTask.v1", &session.id)
+        .unwrap()
+        .is_none());
+}

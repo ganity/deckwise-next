@@ -102,3 +102,5 @@ export * from "./courseware-presentation.js";
 export { resolveCoursewareRequiredObjects } from './courseware-required-objects.js';
 
 export { sequenceSpeechFocus } from './speech-focus-timeline.js';
+
+export * from "./courseware-script-generation.js";

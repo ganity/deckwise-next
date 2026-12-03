@@ -1,8 +1,9 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import { expect, open, test } from 'nsh/test';
 const base='http://127.0.0.1:8795';
 const project={id:1,name:'验证项目',path:'/isolated/project'};
 const session={id:'native-session',title:'八页正文课件',projectPath:project.path,mode:'agent'};
-const bootstrap={settings:{theme:'light',enterToSend:true},projects:[project],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'},workspace:{path:project.path}};
+const bootstrap={settings:{theme:'light',enterToSend:true},projects:[project],sessions:[session],groups:[],providers:[],auth:authenticated,workspace:{path:project.path}};
 
 test('plugin launcher displays notifications retained during background refresh',async()=>{
  const network:any={[base+'/api/bootstrap']:{body:bootstrap},['POST '+base+'/api/plugins']:{body:{plugins:[],commands:[],events:[{type:'toast',message:'插件加载完成'},{type:'toast',message:'第二条通知'}]}}};
@@ -53,8 +54,29 @@ test('task hover action opens the same session menu',async()=>{
   [base+'/api/bootstrap']:{body:bootstrap},
   ['POST '+base+'/api/session/sidebar']:request=>{const input=JSON.parse(request.body??'{}');sidebar={...sidebar,sessions:{[input.id]:{[input.key]:input.value}}};return {body:sidebar};},
  }});
- await app.waitFor('label:八页正文课件');await app.hover('label:八页正文课件');await app.press('label:任务操作 八页正文课件');await app.chooseMenuItem('置顶');
+ await app.waitFor('label:八页正文课件');await app.hover('label:八页正文课件');await app.press('label:任务操作 八页正文课件');await app.chooseMenuItem('置顶任务');
  await app.waitFor('text:置顶任务');await app.waitFor('text:验证项目');expect(sidebar.sessions[session.id].pinned).toBe(true);
+});
+
+test('task full name appears in the conversation header and on hover in the sidebar',async()=>{
+ const title='影子从哪来 · 三页真实实验';
+ const lesson={...session,title};
+ const app=await open('./App.tsx',{width:800,height:800,network:{
+  [base+'/api/bootstrap']:{body:{...bootstrap,sessions:[lesson]}},
+  [base+'/api/chat/state?id='+lesson.id]:{body:{session:lesson,entries:[],busy:false,model:{mode:'managed',modelId:'test'},editor:{}}},
+  ['POST '+base+'/api/rpc']:{body:{}},
+ }});
+ const task='label:'+title;
+ const text='text:'+title;
+ await app.waitFor(task);
+ await app.press(task);
+ await app.waitFor('id:conversation-topbar');
+ await app.hover('label:搜索');
+ await app.waitUntil(()=>app.count(text)===2);
+ await app.hover(task);
+ await app.waitUntil(()=>app.count(text)===3);
+ await app.hover('label:搜索');
+ await app.waitUntil(()=>app.count(text)===2);
 });
 
 test('project expansion follows its saved sidebar preference',async()=>{
@@ -384,14 +406,113 @@ test('new project can start from several folders or Git',async()=>{
   ['POST '+base+'/api/project/create']:request=>{input=JSON.parse(request.body??'{}');created=true;return {body:{project}};},
  }});
  await app.waitFor('label:＋ 新建任务');await app.press('label:＋ 新建任务');
- await app.press('label:项目来源');await app.keyboard.press('down');await app.keyboard.press('down');await app.keyboard.press('enter');
+ await app.press('label:Git 仓库');
  await app.waitFor('label:Git 仓库地址');await app.waitFor('label:克隆位置');
- await app.press('label:项目来源');await app.keyboard.press('up');await app.keyboard.press('enter');
- await app.waitFor('label:项目文件夹');await app.press('label:添加文件夹');
- await app.waitUntil(()=>app.value('label:项目文件夹')===folders.join('\n'));
+ await app.paste('label:Git 仓库地址',{text:'https://example.com/team/courseware.git'});
+ expect(app.value('label:Git 仓库地址')).toBe('https://example.com/team/courseware.git');
+ await app.waitUntil(()=>app.value('label:项目名称')==='courseware');
+ await app.press('label:本地文件夹');await app.press('label:添加文件夹');
+ await app.waitFor('text:主目录');await app.waitFor('label:移除文件夹 materials');
  await app.type('label:项目名称','联合项目');await app.press('label:保存');
  await app.waitFor('text:新建课件任务');
  expect(input).toEqual({name:'联合项目',source:'local',folders});
+});
+
+test('account settings display the signed-in education profile',async()=>{
+ let signedOut=false;
+ const app=await open('./App.tsx',{width:1200,height:800,network:{
+  [base+'/api/bootstrap']:{body:{...bootstrap,auth:{...authenticated,profile:{...authenticated.profile,userName:'林老师',tenantName:'示例学校'}}}},
+  ['POST '+base+'/api/rpc']:{body:{}},
+  ['POST '+base+'/api/auth/logout']:()=>{signedOut=true;return {body:{status:'signedOut'}};},
+  ['POST '+base+'/api/auth/start']:{body:{status:'signedOut',message:'请刷新二维码'}},
+ }});
+ await app.waitFor('label:设置');await app.press('label:设置');await app.press('label:账户');
+ await app.waitFor('text:林老师');await app.waitFor('text:示例学校');await app.waitFor('text:管理员');await app.waitFor('text:教育版');await app.waitFor('label:退出登录');
+ await app.press('label:退出登录');await app.waitFor('id:auth-gate');expect(signedOut).toBe(true);
+ expect(app.shows('id:settings-content')).toBe(false);
+ await app.waitUntil(()=>app.requests().some(request=>request.url.endsWith('/api/auth/start')));
+});
+
+test('settings migration searches archived projects and restores them from Settings',async()=>{
+ const other={...project,name:'已归档备课',path:'/isolated/archived'};
+ const sidebar={showArchived:false,projects:{[other.path]:{archived:true}},sessions:{}};
+ let write:any;
+ const app=await open('./App.tsx',{width:1320,height:960,network:{
+  [base+'/api/bootstrap']:{body:{...bootstrap,projects:[project,other],sessionSidebar:sidebar}},
+  ['POST '+base+'/api/session/sidebar']:request=>{
+   write=JSON.parse(request.body??'{}');
+   return {body:{...sidebar,projects:{[other.path]:{archived:false,pinned:write.key==='pinned'}}}};
+  },
+ }});
+ await app.waitFor('label:设置');await app.press('label:设置');await app.press('label:项目设置');
+ await app.waitFor('text:已归档备课');
+ await app.type('label:搜索项目','已归档备课');
+ await app.waitFor('text:验证项目',{state:'gone'});
+ await app.press('label:恢复项目');
+ await app.waitUntil(()=>!!write);
+ expect(write).toEqual({projectPath:other.path,key:'archived',value:false});
+ await app.press('label:置顶项目');
+ await app.waitFor('label:取消置顶');
+ expect(write).toEqual({projectPath:other.path,key:'pinned',value:true});
+ await app.press('label:清除搜索');await app.waitFor('text:验证项目');
+});
+
+test('settings migration scans and imports selected history into a project',async()=>{
+ let sent:any;
+ const app=await open('./App.tsx',{width:1320,height:960,network:{
+  [base+'/api/bootstrap']:{body:bootstrap},
+  ['POST '+base+'/api/import/sessions/scan']:{body:{sessions:[
+   {id:'test-1',source:'pi',title:'旧备课记录',updatedAt:'2026-11-01',messageCount:3},
+   {id:'test-2',source:'codex',title:'其他记录',updatedAt:'2026-11-01',messageCount:5},
+  ]}},
+  ['POST '+base+'/api/import/session']:request=>{sent=JSON.parse(request.body??'{}');return {body:{sessionId:'copied',imported:true}};},
+ }});
+ await app.waitFor('label:设置');await app.press('label:设置');await app.press('label:导入');
+ await app.press('label:扫描本机会话');await app.press('label:选择 旧备课记录');await app.press('label:导入所选会话（1）');
+ await app.waitFor('text:已导入 1 个，跳过 0 个，失败 0 个');
+ expect(sent).toEqual({candidateId:'test-1',projectPath:project.path});
+ await app.press('label:导入模型配置');await app.waitFor('label:扫描本机配置');
+});
+
+test('settings migration records a new shortcut from the keyboard',async()=>{
+ let keybindings:any;
+ const app=await open('./App.tsx',{platform:'linux',width:1320,height:960,network:{
+  [base+'/api/bootstrap']:()=>({body:{...bootstrap,settings:{...bootstrap.settings,keybindings}}}),
+  ['POST '+base+'/api/rpc']:request=>{
+   const {method,params}=JSON.parse(request.body??'{}');
+   if(method==='settings.set')keybindings=params.keybindings;
+   return {body:{}};
+  },
+ }});
+ await app.waitFor('label:设置');await app.press('label:设置');await app.press('label:快捷键');
+ await app.press('label:更改“切换侧边栏”快捷键');
+ await app.waitFor('label:快捷键组合');
+ await app.keyboard.press('mod+k');
+ await app.waitFor('text:已分配给“搜索”。');
+ expect(keybindings).toBe(undefined);
+ await app.keyboard.press('escape');
+ await app.waitFor('label:快捷键组合',{state:'gone'});
+ await app.press('label:更改“切换侧边栏”快捷键');
+ await app.keyboard.press('mod+shift+y');
+ await app.waitUntil(()=>!!keybindings);
+ expect(keybindings.toggleSidebar).toBe('Mod+Shift+Y');
+ await app.waitFor('label:快捷键组合',{state:'gone'});
+});
+
+test('settings migration connects proxy testing, command shell and version checks',async()=>{
+ const networkProxy={mode:'custom',url:'http://127.0.0.1:7890/'};
+ const shell={id:'bash',label:'Bash',dialect:'posix',available:true,isDefault:true};
+ let tested:any;
+ const app=await open('./App.tsx',{width:1320,height:960,network:{
+  [base+'/api/bootstrap']:{body:{...bootstrap,settings:{...bootstrap.settings,networkProxy}}},
+  ['POST '+base+'/api/settings/proxy-test']:request=>{tested=JSON.parse(request.body??'{}');return {body:{ok:true}};},
+  ['POST '+base+'/api/rpc']:request=>({body:JSON.parse(request.body??'{}').method==='commandShells.list'?{configuredId:shell.id,effective:shell,choices:[shell],fallback:false}:{}}),
+ }});
+ await app.waitFor('label:设置');await app.press('label:设置');
+ await app.waitFor('label:代理 URL');await app.press('label:测试');
+ await app.waitFor('text:已连接');expect(tested).toEqual({networkProxy:{mode:'custom',url:'http://127.0.0.1:7890'}});
+ await app.press('label:AI 偏好');await app.waitFor('label:命令 Shell');await app.waitFor('text:Bash');
+ await app.press('label:关于');await app.press('label:检查更新');await app.waitFor('text:此安装未启用应用内更新');
 });
 
 test('creating a project from a conversation opens its empty home',async()=>{
@@ -404,7 +525,7 @@ test('creating a project from a conversation opens its empty home',async()=>{
  };
  const app=await open('./App.tsx',{width:1440,height:960,network});
  await app.waitFor('label:八页正文课件');await app.press('label:八页正文课件');await app.waitFor('text:旧会话内容');
- await app.press('label:新建项目');await app.type('label:项目名称','新项目');await app.press('label:保存');
+ await app.press('label:新建项目');await app.press('label:空项目');await app.type('label:项目名称','新项目');await app.press('label:保存');
  await app.waitFor('id:home-hero');await app.waitFor('text:旧会话内容',{state:'gone'});
  await app.press('label:＋ 新建任务');await app.press('label:创建任务');await app.waitUntil(()=>!!createdTask);expect(createdTask.projectPath).toBe(createdProject.path);expect(createdTask.taskType).toBe('plain');
 });
@@ -492,7 +613,8 @@ test('new native task keeps body quota separate from interaction pages',async()=
     [base+'/api/chat/state?id=native-session']:{body:{entries:[],busy:false,failure:null,model:{mode:'managed',modelId:'real'},editor:{}}},
   }});
   await app.waitFor('id:home-hero');await app.press('label:＋ 新建任务');
-  expect(app.value('label:正文页数（Quiz 和互动另外增加）')).toBe('8');
+  expect(app.value('label:正文页数（Quiz 和互动另外增加）')).toBe('');
+  await app.type('label:课件需求','保留创建时填写的需求');
   await app.press('label:场景式课件生成');await app.press('label:任务与模型设置');await app.press('label:模型服务商');
   await app.press('text:DeckWise AI');await app.press('label:模型');await app.press('text:教学模型');
   await app.press('label:创建任务');await app.waitUntil(()=>!!created);
@@ -500,7 +622,43 @@ test('new native task keeps body quota separate from interaction pages',async()=
   expect(created.taskType).toBe('scene');
   expect(created.providerId).toBe(provider.id);
   expect(created.modelId).toBe('teaching-pro');
+  expect(created.creation.brief).toBe('保留创建时填写的需求');
 });
+
+test('task types stay visible and teaching requirements show the creation details',async()=>{
+ const plain={...session,taskType:'plain',title:'一个标题很长的普通课件任务，用来验证标签在右侧依然可见'};
+ const scene={...session,id:'scene',taskType:'scene',title:'影子的故事'};
+ const imported={...session,id:'import',taskType:'import',title:'导入的旧课件'};
+ let approved=false;
+ const app=await open('./App.tsx',{width:1440,height:1000,network:{
+  [base+'/api/bootstrap']:{body:{...bootstrap,settings:{theme:'dark'},sessions:[plain,scene,imported]}},
+  [base+'/api/chat/state?id='+scene.id]:{body:{session:scene,entries:[],busy:false,model:{mode:'managed',modelId:'test'},editor:{}}},
+  [base+'/api/workflow?id='+scene.id]:()=>({body:{task:{taskType:'scene',storyFirst:true,educationContext:{
+   schoolStage:'primary',grade:'三年级',subject:'other',customSubjectName:'科学实验',bodyPageLimit:6,
+   textbookVersion:'教科版',chapter:'光和影',lessonType:'探究课',visualStyle:'纸质剪影',
+  },creation:{mode:'story',brief:'在操场上观察影子的变化。',usesDefaultModel:true,modelId:'teaching-pro'}},
+   plan:approved?{sha256:'plan',approvedSha256:'plan',title:'光和影',pages:[{pageId:'cover',title:'封面',visibleText:[]}]}:undefined,
+  }}),
+  [base+'/api/chat/state?id='+imported.id]:{body:{session:imported,entries:[],busy:false,model:{mode:'managed',modelId:'test'},editor:{}}},
+  [base+'/api/workflow?id='+imported.id]:{body:{task:{taskType:'import',imported:true,sourcePath:'/isolated/project/示例课件.pptx'}}},
+  ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
+  ['POST '+base+'/api/scene']:{body:[]},
+ }});
+ await app.waitFor('text:PM');await app.waitFor('label:场景');await app.waitFor('label:导入');
+ await app.press('label:影子的故事');await app.press('label:展开工作面板');await app.press('label:课件规划');
+ await app.waitFor('text:先设计教学故事');
+ for(const value of ['验证项目','使用默认模型 · teaching-pro','在操场上观察影子的变化。','小学','科学实验','6 页','教科版','光和影','探究课','纸质剪影'])await app.waitFor('text:'+value);
+ await app.screenshot('.tools/results/task-teaching-requirements.png');
+ await app.press('label:编辑教学要求');await app.waitFor('label:正文页数（互动和 Quiz 额外增加）');
+ await app.press('label:取消');approved=true;
+ await app.waitFor('id:scene-preview-workspace',{timeout:15000});await app.press('label:教学要求');
+ await app.waitFor('text:先设计教学故事');expect(app.shows('label:编辑教学要求')).toBe(false);
+ await app.press('label:关闭');await app.press('label:导入的旧课件');
+ if(app.shows('label:展开工作面板'))await app.press('label:展开工作面板');
+ await app.press('label:课件规划');
+ await app.waitFor('text:导入现有 PPT');await app.waitFor('text:示例课件.pptx');
+ expect(app.shows('label:编辑教学要求')).toBe(false);
+},60000);
 
 test('every native page is reachable, including teaching controls',async()=>{
  const generic={tasks:[],servers:[],skills:[],plugins:[],subagents:[],pulls:[],entries:[],projects:[],commands:[],tools:[]};
@@ -512,12 +670,11 @@ test('every native page is reachable, including teaching controls',async()=>{
   ['POST '+base+'/api/canvas']:{body:{projectId:'canvas:native-session',revision:null,document:null}},['POST '+base+'/api/team']:{body:{projects:[]}},['POST '+base+'/api/review']:{body:{diff:''}},['POST '+base+'/api/pulls']:{body:{pulls:[]}},
  }});
  await app.waitFor('id:home-hero');await app.press('label:八页正文课件');await app.waitFor('text:DeckWise AI · real');await app.press('label:展开工作面板');
- for(const label of ['课件规划','故事方案']){
-  await app.press('label:'+label);
- }
+ await app.press('label:课件规划');
+ for(const label of ['教学故事','教学讲稿'])expect(app.shows('label:'+label)).toBe(false);
  for(const label of ['课件概览','教学与讲解','Quiz 与互动'])expect(app.shows('label:'+label)).toBe(false);
  expect(app.shows('label:课堂编辑')).toBe(false);
- for(const label of ['文件','变更审阅','团队课件','媒体画布','SVG 编辑']){await app.press('label:添加工具');await app.press('label:'+label);}
+ for(const label of ['文件','变更审阅','教学团队','媒体画布','SVG 编辑']){await app.press('label:添加工具');await app.press('label:'+label);}
  await app.press('label:关闭工作面板');await app.press('label:Pull Requests');await app.press('label:定时任务');await app.press('label:设置');
  for(const label of ['通用','AI 偏好','快捷键','模型与服务商','导入','项目设置','账户','关于','插件','Skills','MCP','子 Agent','Skill 市场','MCP 市场','插件启动器','插件市场'])await app.press('label:'+label);
  expect(app.requests().some(request=>request.url.endsWith('/api/classroom'))).toBe(false);
@@ -669,20 +826,21 @@ test('native media canvas draws draggable nodes and saves their positions',async
  await app.screenshot('.tools/results/native-canvas.png');
 });
 
-test('story can be reviewed beside the PPT without leaving the editor',async()=>{
- let continuation:any;
+test('switching to a teaching story and back preserves the open PPT',async()=>{
+ let continuation:any,opens=0;
  const story={revision:1,sha256:'abc',approvedSha256:'abc',bound:true,draft:{title:'故事标题',summary:'故事摘要',objectives:['学习目标'],setting:'故事背景',characters:[{name:'小熊',description:'主角'}],assumptions:[],beats:[{id:'b1',title:'第一幕',event:'走进森林',objective:'学习目标',activity:'讨论',assessment:{kind:'quiz',question:'森林里有什么？',referenceAnswer:'树木'}}]}};
  story.draft.beats.push(...Array.from({length:10},(_,index)=>({...story.draft.beats[0],id:'later-'+index,title:'后续教学环节 '+(index+1)})));
  const app=await open('./App.tsx',{width:1440,height:960,network:{
   [base+'/api/bootstrap']:{body:bootstrap},['POST '+base+'/api/rpc']:{body:{}},
-  [base+'/api/workflow?id=native-session']:{body:{task:{taskType:'import',sourcePath:'lesson.pptx'},story}},
+  [base+'/api/workflow?id=native-session']:{body:{task:{taskType:'scene',storyFirst:true,sourcePath:'lesson.pptx'},story}},
   [base+'/api/chat/state?id=native-session']:{body:{entries:[],busy:false,session,model:{mode:'managed',modelId:'real'},editor:{ready:true,connected:true,canSave:true}}},
-  ['POST '+base+'/api/editor/open']:{body:{url:'http://127.0.0.1:8795/module.html',nativeWebview:{available:false}}},
+  ['POST '+base+'/api/editor/open']:()=>{opens++;return {body:{url:'http://127.0.0.1:8795/module.html',nativeWebview:{available:false}}};},
   ['POST '+base+'/api/editor/theme']:{body:{ok:true}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
   ['POST '+base+'/api/chat/input']:request=>{continuation=JSON.parse(request.body??'{}');return {body:{ok:true}};},
  }});
  await app.waitFor('id:home-hero');await app.press('label:八页正文课件');await app.press('label:展开工作面板');await app.press('label:课件编辑');
- await app.waitFor('label:编辑器故事方案');await app.press('label:编辑器故事方案');await app.waitFor('text:故事摘要');
+ await app.waitFor('id:office-toolbar >> label:教学故事');await app.waitUntil(()=>opens===1);
+ await app.press('label:教学故事');await app.waitFor('text:故事摘要');
  expect(app.shows('text:走进森林')).toBe(true);expect(app.shows('text:学习目标')).toBe(false);
  await app.press('label:故事情境与角色');await app.waitFor('text:故事背景');expect(app.shows('text:小熊')).toBe(true);
  await app.press('label:教学设计');await app.waitFor('text:学习目标');expect(app.shows('text:走进森林')).toBe(false);
@@ -692,7 +850,7 @@ test('story can be reviewed beside the PPT without leaving the editor',async()=>
  await app.press('label:故事内容');await app.waitFor('text:故事摘要');
  expect(app.shows('label:确认故事并继续')).toBe(false);expect(app.shows('label:改为直接生成')).toBe(false);
  await app.press('label:恢复当前阶段');await app.waitUntil(()=>!!continuation);expect(continuation.sessionId).toBe('native-session');
- await app.press('label:关闭故事方案');await app.waitFor('text:故事摘要',{state:'gone'});expect(app.shows('id:office-surface')).toBe(true);
+ await app.press('label:课件编辑');await app.waitFor('id:office-surface');expect(opens).toBe(1);
 });
 
 test('changed teaching audience must update the saved story before approval',async()=>{
@@ -708,7 +866,7 @@ test('changed teaching audience must update the saved story before approval',asy
   ['POST '+base+'/api/chat/input']:request=>{continuation=JSON.parse(request.body??'{}');return {body:{ok:true}};},
  }});
  await app.waitFor('label:八页正文课件');await app.press('label:八页正文课件');await app.press('label:展开工作面板');
- await app.press('label:故事方案');await app.waitFor('text:保留的故事');
+ await app.press('label:教学故事');await app.waitFor('text:保留的故事');
  expect(app.shows('label:确认故事并继续')).toBe(false);
  await app.press('label:按新教学要求更新故事');await app.waitUntil(()=>!!continuation);
  expect(continuation.text).toContain('保存后等待我确认');expect(continuation.sessionId).toBe('native-session');
@@ -726,7 +884,7 @@ test('closing inspection cancels a running saved PPTX check',async()=>{
   ['POST '+base+'/api/editor/inspect']:request=>{const input=JSON.parse(request.body??'{}');if(input.action==='cancel')cancel=input.checkId==='check-1';return {body:{checkId:'check-1',revision:0,status:'RUNNING'}};},
  }});
  await app.waitFor('id:home-hero');await app.press('label:八页正文课件');await app.press('label:展开工作面板');await app.press('label:课件编辑');
- await app.press('label:检查');await app.press('label:检查已保存课件');await app.waitFor('label:取消检查');
+ await app.press('label:更多编辑操作');await app.chooseMenuItem('检查');await app.press('label:检查已保存课件');await app.waitFor('label:取消检查');
  await app.press('label:关闭检查');await app.waitUntil(()=>cancel);expect(app.shows('label:取消检查')).toBe(false);
 });
 

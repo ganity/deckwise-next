@@ -118,7 +118,7 @@ function prepareMaterials(materials: NativeMaterials, view: Pick<CoursewareTeach
       if (!unit || typeof unit.id !== "string" || !/^[\w.-]{1,128}$/u.test(unit.id) || unitIds.has(unit.id)) throw new Error(`${field}.id must be a unique unit identifier`);
       unitIds.add(unit.id);
       if (typeof unit.title !== "string" || !unit.title.trim() || unit.title.length > 200) throw new Error(`${field}.title must contain 1-200 characters`);
-      if (!["teaching", "checkpoint"].includes(unit.kind)) throw new Error(`${field}.kind must be teaching or checkpoint`);
+      if (!["teaching", "quiz", "checkpoint"].includes(unit.kind)) throw new Error(`${field}.kind must be teaching, quiz or checkpoint`);
       if (!unit || typeof unit.evidence !== "string" || !unit.evidence.trim() || !plan.text.includes(unit.evidence)) throw new Error(`${field}.evidence: quote the exact source passage for this unit`);
       if (!Array.isArray(unit.pageIds) || new Set(unit.pageIds).size !== unit.pageIds.length) throw new Error(`${field}.pageIds must be an array of unique current page IDs`);
       for (const id of unit.pageIds) if (!pages.some(p => p.pageId === id)) throw new Error(`${field}.pageIds: page ${id} is unavailable; update this unit using current page IDs`);

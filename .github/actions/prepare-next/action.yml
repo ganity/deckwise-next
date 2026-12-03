@@ -50,6 +50,27 @@ runs:
       run: |
         sudo apt-get update
         sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev xvfb xdotool dbus-x11 ffmpeg poppler-utils libreoffice
+    - name: Install NSIS
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+    - uses: msys2/setup-msys2@v2
+      if: runner.os == 'Windows'
+      with:
+        msystem: UCRT64
+        install: curl make mingw-w64-ucrt-x86_64-gcc xz
+    - name: Build bundled ffprobe on Windows
+      if: runner.os == 'Windows'
+      shell: msys2 {0}
+      run: bash scripts/ci/build-ffprobe.sh
+    - name: Build bundled ffprobe on Linux and macOS
+      if: runner.os != 'Windows'
+      shell: bash
+      run: bash scripts/ci/build-ffprobe.sh
     - name: Install locked dependencies
       shell: bash
       run: |

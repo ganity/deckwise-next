@@ -76,10 +76,10 @@
   }
   async function poll() {
     try {
-      const response = await fetch(endpoint("next"));
+      const response = await fetch(endpoint("next?catalog=1"));
       if (response.status === 403) { stopped = true; freezeEditor(); throw new Error("Host session ended; reconnect the saved courseware from the Office panel"); }
       if (!response.ok) throw new Error(`Office poll failed (${response.status})`);
-      const { command } = await response.json();
+      const { command, catalogCommand } = await response.json();
       if (command?.type === 'deckwise:reload') {
         const saved = command.savedDraft;
         if (saved && typeof saved.projectId === 'string') {
@@ -148,6 +148,7 @@
         delete result.bytesBase64;
       }
       if (command && !command.type.startsWith('deckwise:') && listener) listener(command);
+      if (catalogCommand && listener) listener(catalogCommand);
     } catch (error) {
       console.error("DeckWise Next Office bridge", error);
     }

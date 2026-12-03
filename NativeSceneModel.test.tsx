@@ -1,10 +1,11 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 
 test('page image defaults to an eligible model',async()=>{
  const base='http://127.0.0.1:8795',session={id:'one',title:'课件任务',projectPath:'/isolated/project',mode:'agent'};
  const plan={sha256:'plan',approvedSha256:'plan',title:'规划',pages:[{pageId:'cover',title:'封面',visibleText:[]}]};let prepared:any;
  const app=await open('./App.tsx',{width:1440,height:960,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=one']:{body:{session,entries:[],busy:false,model:{mode:'managed',modelId:'test'},editor:{}}},
   [base+'/api/workflow?id=one']:{body:{task:{taskType:'scene'},plan}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
@@ -21,7 +22,7 @@ test('settled cover is archived and previewed without another submission',async(
  const row={intentId:'cover-1',pageId:'cover',planSha256:'plan',current:true,phase:'submitted',model:'图片模型',target:{kind:'visualMaster'}};
  const image={...row,asset:{sha256:'asset-1'}};let settled=false,archives=0,submissions=0;
  const app=await open('./App.tsx',{width:1440,height:960,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=one']:{body:{session,entries:[],busy:false,model:{mode:'managed',modelId:'test'},editor:{}}},
   [base+'/api/workflow?id=one']:{body:{task:{taskType:'scene'},plan}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
@@ -38,7 +39,7 @@ test('image list and task errors are visible and refresh retries without submitt
  const row={intentId:'image-1',pageId:'cover',planSha256:'plan',current:true,phase:'submitted',model:'图片模型'};
  let listFails=true,statusFails=true,submissions=0;
  const app=await open('./App.tsx',{width:1440,height:960,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=one']:{body:{session,entries:[],busy:false,model:{mode:'managed',modelId:'test'},editor:{}}},
   [base+'/api/workflow?id=one']:{body:{task:{taskType:'scene'},plan}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
@@ -55,7 +56,7 @@ test('switching pages previews the selected page image',async()=>{
  const plan={sha256:'plan',approvedSha256:'plan',title:'规划',pages:[{pageId:'cover',title:'封面',visibleText:[]},{pageId:'second',title:'第二页',visibleText:[]},{pageId:'quiz',title:'练习',quiz:{},visibleText:[]}]};
  const rows=[{intentId:'first',pageId:'cover',planSha256:'plan',current:true,phase:'ready',model:'封面模型',target:{kind:'visualMaster'},asset:{sha256:'first-hash'}},{intentId:'second',pageId:'second',planSha256:'plan',current:true,phase:'ready',model:'第二页模型',target:{kind:'visualMaster'},asset:{sha256:'second-hash'}}];let previews:string[]=[];
  const app=await open('./App.tsx',{width:1440,height:960,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=one']:{body:{session,entries:[],busy:false,model:{mode:'managed',modelId:'test'},editor:{}}},
   [base+'/api/workflow?id=one']:{body:{task:{taskType:'scene'},plan}},
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},
@@ -71,7 +72,7 @@ test('a changed plan replaces the displayed page',async()=>{
  const base='http://127.0.0.1:8795',session={id:'one',title:'课件任务',projectPath:'/isolated/project',mode:'agent'};
  let plan={sha256:'first',approvedSha256:'first',title:'规划',pages:[{pageId:'cover',title:'旧封面',visibleText:[]}]};
  const app=await open('./App.tsx',{width:1440,height:960,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   [base+'/api/chat/state?id=one']:{body:{session,entries:[],busy:false,model:{mode:'managed',modelId:'test'},editor:{}}},
   [base+'/api/workflow?id=one']:()=>({body:{task:{taskType:'scene'},plan}}),
   ['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/editor/close']:{body:{closed:true}},['POST '+base+'/api/scene']:{body:[]},

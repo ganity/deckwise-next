@@ -1,9 +1,11 @@
-import {mount} from 'nsh';
+import {mount, View} from 'nsh';
 import {Application, Tray, Window} from 'nsh/desktop';
 import trayIcon from './assets/tray.svg';
-import {NativeDesktop} from './native/Desktop';
+import {AuthGate} from './native/AuthGate';
+import {BackgroundOffice} from './native/BackgroundOffice';
 
 function DeckWiseApp() {
+  let close:(()=>void)|undefined;
   Application.setQuitMode('explicit');
   Application.on('reopen', () => Window.get('main')?.focus());
   Tray.set({
@@ -26,9 +28,12 @@ function DeckWiseApp() {
       restoreBounds
       titleBar={{style: 'hidden', height: 46}}
       closeOnPress={false}
-      onClosePress={() => Window.get('main')?.hide()}
+      onClosePress={() => {if(close)close();else Window.get('main')?.hide();}}
     >
-      <NativeDesktop/>
+      <View class="flex-1" style={{overflow:'hidden'}}>
+        <AuthGate registerClose={handler=>{close=handler;}}/>
+        <BackgroundOffice/>
+      </View>
     </Window>
   );
 }

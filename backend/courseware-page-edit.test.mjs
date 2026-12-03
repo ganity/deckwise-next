@@ -26,6 +26,37 @@ test('moving the answer reveal changes only its cue; a lost acknowledgement reco
   await assert.rejects(applyTeachingEdit({...args,operationId:'another'},current,()=>assert.fail()),/版本/);
 });
 
+test('one page read supports sequential spotlight, highlight and animation saves', async t=>{
+  const progress=new CoursewareProgress(':memory:');
+  t.after(()=>progress.close());
+  const page={pageId:'p3',actions:[{id:'speech',type:'speech',text:'看右边。',durationMs:7000}]};
+  const project={projectId:'lesson',source:{sha256:'initial'},teachingRevision:'1',pages:[{}, {}, page]};
+  const objects=[{objectId:'screen',importElementId:'element'}];
+  const current={project,page,objects};
+  const args={kind:'addCue',pageNumber:3,actionId:'speech',objectId:'screen',atMs:5200,endMs:6100};
+  const read=await applyTeachingEdit({pageNumber:3},current);
+  let pageToken=read.pageToken;
+  for (const effectType of ['spotlight','highlight','element_animation']) {
+    const edit={...args,operationId:effectType,cueId:effectType,effectType,pageToken};
+    const journal=progress.editJournal('session',edit.operationId);
+    const result=await applyTeachingEdit(edit,current,async actions=>{
+      const revision=String(Number(current.project.teachingRevision)+1);
+      current.page={...current.page,actions};
+      current.project={...current.project,pages:[{}, {}, current.page],source:{sha256:'hash-'+revision},teachingRevision:revision};
+      return {project:current.project,objects};
+    },journal);
+    assert.match(result.pageToken,/^[0-9a-f]{64}$/);
+    assert.notEqual(result.pageToken,pageToken);
+    assert.deepEqual(await applyTeachingEdit(edit,current,()=>assert.fail('duplicate save'),journal),result);
+    pageToken=result.pageToken;
+  }
+  assert.deepEqual(current.page.actions[0].visualCues.map(cue=>cue.effect.type),['spotlight','highlight','element_animation']);
+  assert.equal((await applyTeachingEdit({pageNumber:3},current)).pageToken,pageToken);
+  current.page.actions[0].durationMs=5000;
+  await assert.rejects(applyTeachingEdit({...args,cueId:'stale',operationId:'stale',effectType:'highlight',pageToken},current,
+    ()=>assert.fail('stale write')),/版本已改变/);
+});
+
 test('new and retargeted highlight cues use the playback target list',()=>{
   const page={actions:[{id:'speech',type:'speech',durationMs:1000}]};
   const objects=[{objectId:'one'},{objectId:'two'}];
@@ -46,7 +77,7 @@ test('a page-bound draft stores timed-by-audio intent and rejects stale pages or
   await applyTeachingEdit(edit,current,async actions=>{
     assert.deepEqual(actions[0].attention,attention);
     assert.equal(actions[1].attention,undefined);
-    return project;
+    return {project,objects};
   });
   assert.throws(()=>editTeachingPage(page,[],edit),/对象/);
   await assert.rejects(applyTeachingEdit(edit,{...current,page:{...page,pageId:'q'}},()=>assert.fail()),/版本/);
@@ -89,7 +120,7 @@ test('a corrected sentence can be voiced with its newly chosen target and no old
   const host={call:async()=>({session:{mode:'agent',projectPath:'/lesson'}})};
   workflow.read=async()=>({task:{taskType:'import'}});
   workflow.pageTeaching=async edit=>applyTeachingEdit(edit,current,async actions=>{
-    page.actions=actions;return project;
+    page.actions=actions;return {project,objects:current.objects};
   });
   workflow.media={execute:async(_session,_name,input)=>{
     assert.deepEqual(input.actionIds,['s']);
@@ -212,7 +243,7 @@ test('one saved page read supports independent sentence edits and reports a conf
   const edit=(actionId,originalText,text,operationId)=>applyTeachingEdit({
     kind:'sentence',pageNumber:1,pageToken,actionId,originalText,text,operationId
   },current,async actions=>{
-    page.actions=actions;project.teachingRevision=String(++writes);return project;
+    page.actions=actions;project.teachingRevision=String(++writes);return {project,objects:current.objects};
   },progress.editJournal('s',operationId));
   await edit('a','甲','新甲','first');
   assert.equal(page.actions[1].audioAssetId,'old');

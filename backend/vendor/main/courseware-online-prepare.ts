@@ -6,6 +6,7 @@ import { isCoursewareProject, type CoursewareOnlineLaunch, type CoursewareOnline
 import type { DesktopAuthSession } from "./auth-session";
 import type { PptEditorController } from "./ppt-editor";
 import { COURSEWARE_ONLINE_MAX_SOURCE_BYTES, type CoursewareOnlineEditingClient, type CoursewareOnlineSourceVersion } from "./courseware-online-editing";
+import { readNativeTeachingPackage } from "./courseware-native-package";
 import { readLiveSource, sourceHash } from "./courseware-source-files";
 import { onlineTeachingSeed, projectOnlineMapping, projectOnlineTeaching, type CoursewareOnlineTeachingPins, type CoursewareOnlineTeachingSeed } from "./courseware-online-seed";
 import { preflightCoursewareOnlineAudio, adoptCoursewareOnlineAudio } from "./courseware-online-audio";
@@ -50,7 +51,7 @@ export class CoursewareOnlinePreparation {
     if (this.current?.public.reviewId === reviewId) { this.generation++; this.current = null; }
   }
 
-  async review(sessionId: string, projectId: string, includeTeaching = false): Promise<CoursewareOnlinePreparationReview> {
+  async review(sessionId: string, projectId: string, includeTeaching = false, requireSavedNarration = false): Promise<CoursewareOnlinePreparationReview> {
     if (this.busy) throw new Error("COURSEWARE_ONLINE_PREPARATION_BUSY");
     if (!/^[\w.-]{1,128}$/u.test(sessionId) || !uuid.test(projectId) || typeof includeTeaching !== "boolean") throw new Error("COURSEWARE_ONLINE_INVALID_REQUEST");
     const generation = ++this.generation;
@@ -71,7 +72,15 @@ export class CoursewareOnlinePreparation {
       await this.assertOwner(captured);
       const bytes = await this.readSource(captured);
       await this.step(captured, this.options.editor.verifyTeachingSource(workspace));
-      if (includeTeaching) captured.seed = await this.readSeed(captured);
+      if (includeTeaching) {
+        if (requireSavedNarration) {
+          const native = await this.step(captured, readNativeTeachingPackage(bytes).catch(() => undefined));
+          if (native?.documentId !== captured.snapshot.documentId ||
+              !native.pages.some(page => page.actions.some(action => action.type === "speech")))
+            throw new Error("请先保存含讲解词的课件，再同步到团队");
+        }
+        captured.seed = await this.readSeed(captured);
+      }
       const { receipt } = await this.step(captured, host.call<{ receipt: Receipt | null }>("courseware.onlinePrepare.get", this.identity(captured)));
       if (receipt && receipt.phase !== "bound") {
         if (receipt.projectId !== projectId || receipt.sourceSha256 !== captured.snapshot.sha256 || receipt.byteLength !== bytes.length) throw conflict();

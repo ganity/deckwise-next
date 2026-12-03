@@ -1,8 +1,9 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795';
 const project={name:'教学项目',path:'/isolated/project'},session={id:'composer-session',title:'新建任务',projectPath:project.path,mode:'agent'};
 function fixture(){
- const bootstrap={settings:{theme:'dark'},projects:[project],sessions:[] as typeof session[],groups:[],providers:[],auth:{status:'signedOut'},workspace:{path:project.path}};
+ const bootstrap={settings:{theme:'dark'},projects:[project],sessions:[] as typeof session[],groups:[],providers:[],auth:authenticated,workspace:{path:project.path}};
  const network:any={
   [base+'/api/bootstrap']:()=>({body:bootstrap}),[base+'/api/fonts']:{body:[]},['POST '+base+'/api/rpc']:{body:{}},
   ['POST '+base+'/api/composer/pick']:{body:{canceled:true}},
@@ -37,21 +38,6 @@ test('unavailable managed model permits switching without an extra composer row'
  await app.press('label:模型与思考级别');await app.press('label:选择模型');await app.press('label:自定义服务 · custom-model');
  await app.waitUntil(()=>app.enabled('label:发送'));
  expect(app.value('label:消息')).toBe('保留这个需求');
-});
-
-test('account login refreshes managed model readiness on the home composer',async()=>{
- const {bootstrap,network}=fixture();
- let authenticated=false;
- network[base+'/api/bootstrap']=()=>({body:{...bootstrap,managedModelReady:authenticated,
-  auth:{status:authenticated?'authenticated':'signedOut'}}});
- network['POST '+base+'/api/auth/start']={body:{status:'waitingForScan',ticket:'test-ticket'}};
- network['POST '+base+'/api/auth/poll']=()=>{authenticated=true;return {body:{status:'authenticated'}};};
- const app=await open('./App.tsx',{width:1200,height:800,network});
- await app.waitFor('label:新任务需求');await app.type('label:新任务需求','继续制作课件');
- await app.press('label:设置');await app.press('label:账户');await app.press('label:获取登录二维码');await app.waitFor('text:账户已连接');
- await app.press('label:返回对话');await app.waitFor('label:新任务需求');
- expect(app.value('label:新任务需求')).toBe('继续制作课件');
- await app.waitUntil(()=>app.enabled('label:发送'));
 });
 
 test('home plus opens the attachment picker; cancel creates neither a task nor a conversation',async()=>{

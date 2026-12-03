@@ -1,7 +1,8 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795',project={path:'/isolated/project',name:'教学项目'},session={id:'queue-chat',projectPath:project.path,title:'队列会话',mode:'agent'};
 function fixture(){
- const bootstrap={settings:{theme:'dark'},projects:[project],sessions:[session],providers:[],groups:[],auth:{status:'signedOut'}};
+ const bootstrap={settings:{theme:'dark'},projects:[project],sessions:[session],providers:[],groups:[],auth:authenticated};
  const state:any={session,busy:true,runId:31,queued:[],entries:[{id:'user',role:'user',text:'原来的要求'}],model:{mode:'managed',modelId:'test'},editor:{}};
  const network:any={[base+'/api/bootstrap']:{body:bootstrap},[base+'/api/fonts']:{body:[]},[base+'/api/chat/state?id='+session.id]:()=>({body:state}),['POST '+base+'/api/rpc']:{body:{}},['POST '+base+'/api/chat/stop']:()=>{state.busy=false;state.queued=[];return {body:{aborted:true}};}};
  return {state,network};

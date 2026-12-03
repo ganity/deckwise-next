@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { isCoursewareSceneTeaching, type CoursewareSceneTeaching, type CoursewarePlannedQuiz, type CoursewareProject } from "@pi-desktop/shared";
+import { isGenerationScript, isCoursewareEnrichment, isCoursewareSceneTeaching, type CoursewareSceneTeaching, type CoursewarePlannedQuiz, type CoursewareProject } from "@pi-desktop/shared";
 import { parseMaicClassroom } from "@pi-desktop/courseware-runtime/node";
 import { coursewareAuthoringUrl } from "./courseware-runtime";
 import { readNativeTeachingPackage } from "./courseware-native-package";
@@ -46,6 +46,31 @@ export function nativePages(pages: NativeGenerationPage[]) {
   });
 }
 
+/** Bind supplied body scripts before assessments can shift their physical page positions. */
+export function nativeGenerationTeaching(inputPages: NativeGenerationPage[], scriptPages?: import("@pi-desktop/shared").CoursewareScriptPage[]) {
+  const pages = nativePages(inputPages);
+  let enrichment: import("@pi-desktop/shared").CoursewareEnrichment | undefined;
+  if (scriptPages) {
+    if (!isGenerationScript(scriptPages)) throw new Error("Invalid saved narration script");
+    const body = inputPages.filter(page => !page.quiz && !page.teaching?.question);
+    if (body.length !== scriptPages.length) throw new Error(`Expected ${scriptPages.length} script body pages, received ${body.length}. Assessments are additional.`);
+    const segments: NonNullable<import("@pi-desktop/shared").CoursewareEnrichment["script"]>["segments"] = [];
+    for (const [index, source] of scriptPages.entries()) {
+      const page = pages.find(page => page.pageId === body[index].pageId)!;
+      page.narration = "";
+      page.actions.unshift(...source.segments.map((text, segmentIndex) => {
+        const id = `script-${index + 1}-${segmentIndex + 1}`;
+        segments.push({ id, text, sourceLine: segments.length + 1, sourcePageNumber: source.pageNumber, pageId: page.pageId, actionId: id });
+        return { id, type: "speech", text, source: "external" };
+      }));
+    }
+    enrichment = { schemaVersion: "deckwise-teaching-enrichment/1", originalPages: body.map((page, index) =>
+      ({ pageId: page.pageId, pageNumber: index + 1 })), script: { sha256: hash(Buffer.from(JSON.stringify(scriptPages))), policy: "preserve", segments, silentPageIds: [] } };
+    if (!isCoursewareEnrichment(enrichment)) throw new Error("Invalid supplied script bindings");
+  }
+  return { pages, enrichment };
+}
+
 /** Publish complete native bytes first; attach only the verified generated path to the task. */
 export async function publishNativeGeneratedCourse(input: {
   workspace: string; sessionId: string; title: string; pptx: Uint8Array; pages: NativeGenerationPage[]; host: Host;
@@ -58,14 +83,15 @@ export async function publishNativeGeneratedCourse(input: {
 }) {
   const check = async () => { input.signal?.throwIfAborted(); await input.assertCurrent?.(); input.signal?.throwIfAborted(); };
   await check();
-  const { task } = await input.host.call<{ task?: { generatedPath?: string; educationContext?: CoursewareProject["educationContext"] } }>("courseware.task.get", { sessionId: input.sessionId });
+  const { task } = await input.host.call<{ task?: { generatedPath?: string; scriptPages?: import("@pi-desktop/shared").CoursewareScriptPage[]; educationContext?: CoursewareProject["educationContext"] } }>("courseware.task.get", { sessionId: input.sessionId });
   await check();
   const educationContext = task?.educationContext;
   const url = coursewareAuthoringUrl();
   if (!url) throw new Error("Installed native courseware compiler is unavailable");
   const authoring = await import(/* @vite-ignore */ url) as typeof import("@pi-desktop/courseware-runtime/authoring");
   if (typeof authoring.packNativeTeachingPptx !== "function") throw new Error("Installed courseware compiler requires the native generation update");
-  const bytes = await authoring.packNativeTeachingPptx({ source: input.pptx, title: input.title, pages: nativePages(input.pages),
+  const { pages, enrichment } = nativeGenerationTeaching(input.pages, task?.scriptPages);
+  const bytes = await authoring.packNativeTeachingPptx({ source: input.pptx, title: input.title, pages, ...(enrichment ? { enrichment } : {}),
     generation: { ...(educationContext ? { educationContext } : {}), sourceSha256: hash(input.pptx), pages: input.pages.map(({ pageId, title, narration, teaching, quiz }) => ({ pageId, title, narration, teaching, quiz })) } });
   await check();
   const native = await readNativeTeachingPackage(bytes);

@@ -2,7 +2,7 @@ import { contentReviewKey } from "./courseware-saved-review";
 import { chatSettingAttachments, materializePptSettings, resolveChatSettingImages } from "./courseware-visual-settings";
 import { coursewareMediaRecovery } from "@pi-desktop/shared";
 import { setTimeout as delay } from "node:timers/promises";
-import { sceneAssetBlockers, type CoursewareEducationContext, type CoursewareSceneImageView, type CoursewareWorkflowView } from "@pi-desktop/shared";
+import { isLocatedCoursewareIssue, sceneAssetBlockers, type CoursewareEducationContext, type CoursewareSceneImageView, type CoursewareWorkflowView } from "@pi-desktop/shared";
 import { sceneCoverCandidate } from "../../courseware-scene-cover";
 import type { DesktopAuthSession } from "./auth-session";
 import { readSceneCourseDraft } from "./courseware-scene-draft";
@@ -13,8 +13,8 @@ import { preparePresentation } from "./courseware-presentation-prepare";
 import { adoptPresentation } from "./courseware-presentation";
 
 type Host = { progress?: import("../../courseware-progress.mjs").CoursewareProgress; call<T>(method: string, params: unknown): Promise<T> };
-type Task = { storyFirst?: boolean; taskType: "plain" | "scene" | "import"; educationContext?: CoursewareEducationContext;
-  importPath?: string; generatedPath?: string; canonicalProjectId?: string };
+type Task = { scriptPages?: import("@pi-desktop/shared").CoursewareScriptPage[]; storyFirst?: boolean; taskType: "plain" | "scene" | "import"; educationContext?: CoursewareEducationContext;
+  importPath?: string; generatedPath?: string; canonicalProjectId?: string; creation?: NonNullable<CoursewareWorkflowView["task"]>["creation"] };
 export function hasSavedCourseware(task?: Pick<Task, "importPath" | "generatedPath" | "canonicalProjectId"> | null): boolean {
   return !!(task?.importPath || task?.generatedPath || task?.canonicalProjectId);
 }
@@ -49,7 +49,7 @@ export class CoursewareChatWorkflow {
     private auth: Pick<DesktopAuthSession, "getCoursewarePrincipal" | "coursewareMedia">,
     private generation: SceneCourseGenerationServices, private dataDir?: string) {}
 
-  private async teachingStart(pageNumber:number, active:()=>boolean) {
+  private async teachingStart(pageNumber:number, active:()=>boolean, suppliedScript = false) {
     if (!this.pageTeaching || !this.auth?.coursewareMedia?.getTtsModels) return {};
     try {
       const first=await this.pageTeaching({pageNumber},active);
@@ -61,10 +61,13 @@ export class CoursewareChatWorkflow {
       }
       const models=await this.auth.coursewareMedia.getTtsModels();
       if (!active()) throw Error("Teaching turn ended");
-      return {teachingStart:{pages,models,next:"Write the requested speech now using these objects and voices. For two consecutive blank pages use one voiced draft with followingPage."}};
+      return {teachingStart:{pages,models,next:suppliedScript ? "Use the existing script speech IDs to generate requested audio and attach synchronized cues. Preserve the supplied words." : "Write the requested speech now using these objects and voices. For two consecutive blank pages use one voiced draft with followingPage."}};
     } catch (error) {
       if (!active()) throw error;
-      return {teachingStartError:String(error),next:"Read the first missing page and the current voice catalog."};
+      const teachingStartError = String(error);
+      return teachingStartError.includes("COURSEWARE_EDITOR_UNAVAILABLE:")
+        ? {teachingStartError}
+        : {teachingStartError,next:"Read the first missing page and the current voice catalog."};
     }
   }
 
@@ -103,7 +106,8 @@ export class CoursewareChatWorkflow {
           row.hasSavedSpeech = page.actions.some(a => a.type === "speech" && typeof a.text === "string" && !!a.text.trim());
       }
     }
-    return { ...(pageProgress?.length ? { pageProgress } : {}), ...(task?.storyFirst ? { story } : {}), ...(compilation ? { compilation } : {}), task: task ? { taskType: task.taskType, ...(task.storyFirst ? { storyFirst: true } : {}), ...(task.educationContext ? { educationContext: task.educationContext } : {}),
+    return { ...(pageProgress?.length ? { pageProgress } : {}), ...(task?.storyFirst ? { story } : {}), ...(compilation ? { compilation } : {}), task: task ? { taskType: task.taskType, ...(task.scriptPages ? { scriptPages: task.scriptPages } : {}), ...(task.storyFirst ? { storyFirst: true } : {}), ...(task.educationContext ? { educationContext: task.educationContext } : {}),
+      ...(!canDispatch && task.creation ? { creation: task.creation } : {}),
       imported: !!task.importPath, generated: !!task.generatedPath || !!task.canonicalProjectId,
       ...(task.canonicalProjectId ? { canonicalProjectId: task.canonicalProjectId } : {}),
       ...((task.generatedPath ?? task.importPath) ? { sourcePath: task.generatedPath ?? task.importPath } : {}) } : null, plan };
@@ -121,7 +125,6 @@ export class CoursewareChatWorkflow {
     check();
     if (session?.mode !== "agent") throw new Error("Courseware workflow tools require Agent mode");
     if (name === "courseware_story_begin" || name === "courseware_story_save") {
-      if (name === "courseware_story_save" && record(input.story) && Array.isArray(input.story.beats) && input.story.beats.some(beat => record(beat) && record(beat.assessment) && beat.assessment.kind === "quiz")) throw new Error("New courseware cannot generate quiz pages");
       const method = name === "courseware_story_begin" ? "courseware.story.begin" : "courseware.story.save";
       if (Object.hasOwn(input, "sessionId")) throw new Error("Story session is Host-owned");
       const result = await host.call(method, { ...input, sessionId }); check(); return result;
@@ -160,10 +163,10 @@ export class CoursewareChatWorkflow {
       if (view.task?.taskType !== "plain" || !session.projectPath) throw new Error("Presentation teaching requires an ordinary PPT Master task");
       if (name === "courseware_presentation_adopt") {
         const result=await adoptPresentation({ host, workspace: session.projectPath, sessionId, args: input, check });
-        return input.continueTeaching!==false ? {...result,...await this.teachingStart(1,canDispatch)} : result;
+        return input.continueTeaching===true ? {...result,...await this.teachingStart(1,canDispatch,!!view.task?.scriptPages)} : result;
       }
       if (view.task.generated || view.task.imported) throw new Error("Edit the saved presentation in Office");
-      return preparePresentation({ workspace: session.projectPath, args: input, bodyPageLimit: view.task.educationContext?.bodyPageLimit,
+      return preparePresentation({ workspace: session.projectPath, args: input, bodyPageLimit: view.task.educationContext?.bodyPageLimit, scriptBodyPageCount: view.task.scriptPages?.length,
         checkCounts: this.checkPresentationCounts, check });
     }
     if (name === "courseware_playback_sync") {
@@ -291,7 +294,7 @@ export class CoursewareChatWorkflow {
         const activitiesOnly = saved.classroom.scenes.length > 0 && saved.classroom.scenes.every(scene => scene.content.type === "quiz" || scene.metadata?.independentAssessment);
         const ready = activitiesOnly && !questionAudio.missing.length;
         return { canonicalOnly: true, projectId, sourceSha256, questionAudio, teachingRevision: questionAudio.revision, pages: [], jobs: [],
-          narrationReady: ready, audioReady: ready, teachingReady: ready, completion: { ready, issues: activitiesOnly ? questionAudio.missing : [{ code: "EDITABLE_PRESENTATION_REQUIRED", repairable: false, message: "Open the editable presentation to verify body narration and audio" }] } };
+          narrationReady: ready, audioReady: ready, teachingReady: ready, completion: { ready, issues: questionAudio.missing, ...(!activitiesOnly ? { verificationPending: true, message: "正文讲解和配音待核验，请打开可编辑课件。" } : {}) } };
       }
       if (!this.media) throw new Error("Saved courseware media is unavailable");
       if (reviewing && !this.contentReview) throw new Error("Content review service unavailable");
@@ -345,25 +348,25 @@ export class CoursewareChatWorkflow {
         const playbackIssues = Array.isArray(playback?.issues) ? playback.issues.filter(record).map(issue => {
           const page = pages.find(page => page.pageNumber === issue.pageNumber);
           const repairable = !!page && !page.locked && result.embeddedEditorRequired !== true &&
-            ["NATIVE_CUE_REPAIR_REQUIRED", "EFFECT_BINDING_MISMATCH", "EFFECT_TARGET_UNSUPPORTED", "ANIMATION_TARGET_CONFLICT", "NATIVE_SPEECH_ANIMATION_MISSING"].includes(String(issue.code));
+            ["NATIVE_CUE_REPAIR_REQUIRED", "EFFECT_BINDING_MISMATCH", "EFFECT_TARGET_UNSUPPORTED", "ATTENTION_BEFORE_ENTRANCE", "ANIMATION_TARGET_CONFLICT", "NATIVE_SPEECH_ANIMATION_MISSING"].includes(String(issue.code));
           return { ...issue, pageId: page?.pageId ?? issue.pageId, repair: repairable ? "narration" : "source", repairable };
         }) : [];
-        const issues = [...(Array.isArray(completion?.issues) ? completion.issues : []), ...(contentReview?.issues ?? []), ...playbackIssues, ...missingQuestions];
-        if (reviewPending) issues.push({ code: "CONTENT_REVIEW_PENDING", repair: "review", repairable: true, message: "已通过播放预检，当前保存版本仍需内容审核，请调用 courseware_content_review。" });
+        const issues = [...(Array.isArray(completion?.issues) ? completion.issues : []), ...(contentReview?.issues ?? []), ...playbackIssues, ...missingQuestions].filter(isLocatedCoursewareIssue);
+        if (reviewPending) issues.push({ code: "CONTENT_REVIEW_PENDING", repair: "review", repairable: true, message: playbackReady ? "已通过播放预检，当前保存版本仍需内容审核。" : "当前保存的讲解仍需在配音前审核。" });
         if (completion && (!teachingReady || completion.ready !== true) && !issues.length) {
           const jobs = Array.isArray(result.jobs) && result.jobs.length > 0;
           const originals = Array.isArray(result.unresolvedOriginals) && result.unresolvedOriginals.length > 0;
-          issues.push({ code: originals ? "ORIGINAL_MEDIA_UNRESOLVED" : jobs ? "MEDIA_JOB_PENDING" : "SAVED_ACCEPTANCE_UNVERIFIED",
-            repair: "source", repairable: false, message: originals ? "核对原媒体订单的绑定。" : jobs ? "继续查询已保存的媒体订单。" : "读取正文讲解、音频及播放预检结果，尚无完整验收凭证。" });
+          if (originals || jobs) issues.push({ code: originals ? "ORIGINAL_MEDIA_UNRESOLVED" : "MEDIA_JOB_PENDING",
+            repair: "source", repairable: false, message: originals ? "核对原媒体订单的绑定。" : "继续查询已保存的媒体订单。" });
         }
         const missing=resuming && pages.find(page=>page.independentAssessment!==true && Array.isArray(page.actions) &&
           !page.actions.some(action=>record(action) && action.type==="speech"));
-        const start=missing && Number.isSafeInteger(missing.pageNumber) ? await this.teachingStart(Number(missing.pageNumber),canDispatch) : {};
+        const start=missing && Number.isSafeInteger(missing.pageNumber) ? await this.teachingStart(Number(missing.pageNumber),canDispatch,!!view.task?.scriptPages) : {};
         return { ...result, ...start, ...(questionAudio ? { questionAudio } : {}), pages, audioReady, contentReviewAvailable: !!this.contentReview, reviewPending,
           ...(contentReview ? { contentReview } : {}),
           teachingReady,
           ...(completion ? { completion: { ...completion, ready: completion.ready === true && teachingReady,
-            issues } } : {}) };
+            ...((completion.ready !== true || !teachingReady) && !issues.length ? { verificationPending: true } : {}), issues } } : {}) };
       }
       return result;
     }
@@ -582,7 +585,7 @@ export class CoursewareChatWorkflow {
           if (!saved.task?.canonicalProjectId || !saved.task.generated) throw new Error("Compilation returned no saved editable courseware");
           return { generated: true, openClassroomRequired: true, canonicalProjectId: saved.task.canonicalProjectId };
         }
-        return { generated: true, path: result.path, sourceSha256: result.sha256, openEditorRequired: false, ...(input.continueTeaching!==false ? await this.teachingStart(1,canDispatch) : {}) };
+        return { generated: true, path: result.path, sourceSha256: result.sha256, openEditorRequired: false, ...(input.continueTeaching!==false ? await this.teachingStart(1,canDispatch,!!view.task?.scriptPages) : {}) };
       } catch (error) {
         this.compilation = { sessionId, planSha256: view.plan.sha256,
           state: !canDispatch() || /CANCELLED|cancelled|turn ended/.test(String(error)) ? "stopped" : "failed", message: String(error) };

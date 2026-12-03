@@ -7,6 +7,7 @@ type Media = { id: string; sha256: string; mimeType: string; byteLength: number;
 export type NativeTeachingPackage = { schemaVersion: "deckwise-native-teaching/1"; documentId: string; revision: string;
   enrichment?: import("@pi-desktop/shared").CoursewareEnrichment;
   assessments?: Record<string, unknown>;
+  hasManualAssessment?: boolean;
   generation?: { pages?: Array<{ pageId: string; title?: string; teaching?: { objective?: string }; quiz?: unknown }> };
   pages: CoursewareProject["pages"]; media: Media[];
   identity: { pages: Array<{ pageId: string; objects: Array<{ logicalId: string; sourceShapeId: string; sourceObjectName?: string }> }> } };
@@ -16,7 +17,7 @@ const invalid = () => new Error("Invalid native teaching package");
 export function hasEmbeddedTeaching(value: NativeTeachingPackage | undefined,
   saved?: { pages: Array<{ actions: Array<Record<string, unknown>> }> } | null): value is NativeTeachingPackage {
   if (!value) return false;
-  if (Object.keys(value.assessments ?? {}).length) return true;
+  if (value.hasManualAssessment || Object.keys(value.assessments ?? {}).length) return true;
   const actions = value.pages.flatMap(page => page.actions);
   // Older editors seeded notes on open, creating a second copy that could hide saved teaching.
   if (saved?.pages.some(page => page.actions.length) && !value.media.length && !value.generation &&
@@ -82,6 +83,27 @@ export async function readNativeTeachingPackage(bytes: Uint8Array): Promise<Nati
       return names[entity] ?? String.fromCodePoint(entity.startsWith("&#x") ? parseInt(entity.slice(3, -1), 16) : Number(entity.slice(2, -1)));
     });
     const value = JSON.parse(text) as NativeTeachingPackage;
+    if (!value || !Array.isArray(value.pages)) throw invalid();
+    let hasManualAssessment = false;
+    value.pages = value.pages.map(page => {
+      if (!page || typeof page !== "object" || Array.isArray(page)) throw invalid();
+      const { assessmentKind, manualAssessment, ...projectPage } = page as typeof page & {
+        assessmentKind?: string;
+        manualAssessment?: { id?: string; kind?: string; locale?: string; questionObjectId?: string; optionsObjectId?: string };
+      };
+      if (assessmentKind !== undefined && !["slide", "quiz", "checkpoint"].includes(assessmentKind)) throw invalid();
+      if (manualAssessment !== undefined) {
+        const id = (input: unknown) => typeof input === "string" && /^[\w.-]{1,128}$/.test(input);
+        if (!manualAssessment || !["quiz", "checkpoint"].includes(manualAssessment.kind ?? "") ||
+            manualAssessment.kind !== assessmentKind || !["en", "zh"].includes(manualAssessment.locale ?? "") ||
+            !id(manualAssessment.id) || !id(manualAssessment.questionObjectId) ||
+            (manualAssessment.kind === "quiz" ? !id(manualAssessment.optionsObjectId) : manualAssessment.optionsObjectId !== undefined))
+          throw invalid();
+        hasManualAssessment = true;
+      }
+      return projectPage;
+    });
+    value.hasManualAssessment = hasManualAssessment;
     if (!value || value.schemaVersion !== "deckwise-native-teaching/1" || typeof value.documentId !== "string" ||
         typeof value.revision !== "string" || !isCoursewareProject({ schemaVersion: "deckwise-courseware/1", projectId: value.documentId,
           taskType: "plain", title: "Native teaching", source: { revision: value.revision, sha256: value.pages?.flatMap(p => p.actions ?? []).find(a => a.type === "native_animation")?.sourceSha256 ?? "0".repeat(64) },

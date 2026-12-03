@@ -45,7 +45,7 @@ for(const name of ['courseware_scene_compile','courseware_presentation_adopt','c
           {code:'NARRATION_MISSING',pageNumber:1,pageId:'body',repair:'narration',repairable:true}]}}};
     };
     const controls={execute,canWait:()=>true};
-    continuation.observe(compiled(name,name==='courseware_media_context'?true:undefined));
+    continuation.observe(compiled(name,true));
     const next=await continuation.finish(closing,controls);
     assert.equal(narrationReady,false);
     assert.match(next,/courseware_page_teaching_edit/);
@@ -62,10 +62,27 @@ for(const name of ['courseware_scene_compile','courseware_presentation_adopt','c
   });
 }
 
+test('ordinary PPTX adoption without a teaching request finishes at the saved file',async()=>{
+  const continuation=new CoursewareTurnContinuation();
+  continuation.observe(compiled('courseware_presentation_adopt',undefined));
+  assert.equal(await continuation.finish(closing,{execute:()=>assert.fail('PPTX delivery started teaching'),canWait:()=>true}),undefined);
+});
+
+test('an unavailable background editor ends the teaching tool loop with a recovery message',async()=>{
+  const continuation=new CoursewareTurnContinuation();
+  continuation.observe(compiled('courseware_presentation_adopt',true));
+  const turn={message:{role:'assistant',stopReason:'toolUse',content:[]},toolResults:[
+    {toolName:'courseware_page_teaching_get',isError:true,content:[{type:'text',text:'COURSEWARE_EDITOR_UNAVAILABLE: renderer sandbox failed'}]},
+  ]};
+  const instruction=await continuation.finish(turn,{execute:()=>assert.fail('attempted another tool'),canWait:()=>true});
+  assert.match(instruction,/COURSEWARE_EDITOR_UNAVAILABLE/);
+  assert.equal(continuation.reportOnly,true);
+});
+
 test('automatic continuation chooses all missing body pages from current diagnostics, up to five per batch',async()=>{
   const continuation=new CoursewareTurnContinuation(),calls=[];
   let remaining=[1,3,5,6,7,8];
-  continuation.observe(compiled('courseware_presentation_adopt'));
+  continuation.observe(compiled('courseware_presentation_adopt',true));
   const next=await continuation.finish(closing,{canWait:()=>true,execute:async(name,args)=>{
     if(name==='courseware_narration_propose'){
       calls.push(args);
@@ -94,7 +111,7 @@ test('cancelled work never starts a background repair',async()=>{
 for (const withObjectIssue of [false, true]) test(`automatic continuation resumes interrupted teaching repair (object evidence: ${withObjectIssue})`,async()=>{
   const continuation=new CoursewareTurnContinuation(),calls=[];
   let repaired=false;
-  continuation.observe(compiled('courseware_presentation_adopt'));
+  continuation.observe(compiled('courseware_presentation_adopt',true));
   const instruction=await continuation.finish(closing,{canWait:()=>true,execute:async(name,args)=>{
     if(name==='courseware_narration_propose'){
       calls.push(args);repaired=true;return {details:{saved:true,failures:[]}};
@@ -113,7 +130,7 @@ for (const withObjectIssue of [false, true]) test(`automatic continuation resume
 });
 
 test('a terminal narration result ends repetition before another model tool loop',async()=>{
- const c=new CoursewareTurnContinuation();c.observe(compiled('courseware_presentation_adopt'));
+ const c=new CoursewareTurnContinuation();c.observe(compiled('courseware_presentation_adopt',true));
  const instruction=await c.finish({message:{role:'assistant',stopReason:'toolUse',content:[{type:'toolCall',id:'n',name:'courseware_narration_propose',arguments:{pageNumbers:[3]}}]},
    toolResults:[{toolName:'courseware_narration_propose',toolCallId:'n',isError:false,details:{saved:false,failures:[{pageNumber:3,retriable:false,code:'COURSEWARE_NARRATION_OUTPUT_INVALID'}]}}]},
    {canWait:()=>true,execute:async name=>{
@@ -124,7 +141,7 @@ test('a terminal narration result ends repetition before another model tool loop
 
 test('obsolete assessment jobs never resume while checking completed body work',async()=>{
  const c=new CoursewareTurnContinuation();
- c.observe(compiled('courseware_presentation_adopt'));
+ c.observe(compiled('courseware_presentation_adopt',true));
  c.observe({message:{role:'assistant',stopReason:'toolUse',content:[]},toolResults:[{toolName:'courseware_media_assessments',toolCallId:'obsolete',isError:false,details:{state:'submitted'}}]});
  await c.finish(closing,{canWait:()=>true,execute:async name=>{
   assert.equal(name,'courseware_media_context');
@@ -134,7 +151,7 @@ test('obsolete assessment jobs never resume while checking completed body work',
 
 test('a terminal body-page failure still resumes its body peer and ignores retired question jobs',async()=>{
  const c=new CoursewareTurnContinuation(),calls=[];
- c.observe(compiled('courseware_presentation_adopt'));
+ c.observe(compiled('courseware_presentation_adopt',true));
  const request={mode:'prepare',kind:'image',sceneId:'quiz',questionId:'q',optionValue:'B',model:'scene-master',
   projectId:'course',expectedRevision:'before',expectedSourceRevision:sourceSha256};
  c.observe({message:{role:'assistant',stopReason:'toolUse',content:[{type:'toolCall',id:'image',name:'courseware_media_assessments',arguments:request}]},
@@ -192,9 +209,16 @@ test('teaching continuation routes desktop home navigation back to saved page st
  const c=new CoursewareTurnContinuation(),name='plugin_pi_browser_Browser';
  const home={action:'navigate',url:'http://127.0.0.1:8795/'};
  assert.equal(c.draftWriteError(name,home),undefined);
- c.observe(compiled('courseware_presentation_adopt'));
+ c.observe(compiled('courseware_presentation_adopt',true));
  assert.match(c.draftWriteError(name,home),/courseware_media_context/);
  assert.equal(c.draftWriteError(name,{...home,url:'http://127.0.0.1:8795/player'}),undefined);
+});
+
+test('authored slide screenshots route back to the built-in SVG preview',()=>{
+ const continuation=new CoursewareTurnContinuation(),name='plugin_pi_browser_Browser';
+ const screenshot={action:'screenshot',path:'.deckwise-ppt/projects/lesson/svg_output/01.svg'};
+ assert.match(continuation.draftWriteError(name,screenshot),/courseware_presentation_preview/);
+ assert.equal(continuation.draftWriteError(name,{...screenshot,path:'examples/logo.svg'}),undefined);
 });
 
 for (const trigger of ['courseware_presentation_adopt','courseware_scene_compile','courseware_teaching_resume']) {
@@ -253,4 +277,16 @@ test('accepted factual content and playable media close with advisory focus find
     completion:{ready:true},contentReview:{ready:true},quality:{issues:[{pageNumber:1,code:'FOCUS_MISSING',repairable:true}]}};
   assert.match(await c.finish(closing,{canWait:()=>true,execute:async()=>({details:snapshot})}),/remains playable/);
   assert.equal(c.reportOnly,true);
+});
+
+test('an inconclusive saved check ends the turn without claiming success or starting repairs',async()=>{
+  const continuation=new CoursewareTurnContinuation(),calls=[];
+  continuation.observe(compiled('courseware_presentation_adopt',true));
+  const instruction=await continuation.finish(closing,{canWait:()=>true,execute:async name=>{
+    calls.push(name);
+    return {details:{projectId:'course',sourceSha256,teachingRevision:'r',jobs:[],completion:{ready:false,issues:[]}}};
+  }});
+  assert.deepEqual(calls,['courseware_media_context']);
+  assert.match(instruction,/verification as pending/);
+  assert.equal(continuation.reportOnly,true);
 });

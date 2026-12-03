@@ -20,7 +20,7 @@
 |---|---|---|
 | home | Desktop 首页 | 真实项目/任务入口、原版图片资源 |
 | conversation | NativeChat + Composer | Pi Durable 流式对话、工具、权限、停止、模型切换、独立提示词优化、附件导入与搜索；通用选择器当前仅 Linux |
-| projects | Desktop 项目页 | 项目/任务增删改、文件夹、独立工作区 |
+| projects | Desktop 项目页 | 本地多文件夹、Git 克隆、空项目、项目搜索/置顶/归档恢复和任务管理 |
 | plugins | Extensions 插件 | 原插件 Node IPC 运行、启停和权限。预览编辑使用本机 Chromium 提供 CDP 工具 |
 | skills | Extensions Skills | 全局和项目文档的导入、启停、编辑和移动。Agent 按有效作用域读取 |
 | mcp | Extensions MCP | 全局/项目 stdio/HTTP 配置、环境变量、请求头、连接、真实工具 |
@@ -29,19 +29,21 @@
 | mcp-market | Extensions MCP 市场 | 原精选目录、在线搜索、模板参数解析与安装 |
 | pulls | Workbench Pull Requests | 项目中实际 `gh pr list`；需要已安装并登录 gh |
 | scheduled | Workbench 定时任务 | 原 Host 计划、手动/定时执行、运行记录、Pi Durable 恢复 |
-| settings-general | Settings 通用 | 外观、字体、实际字号；语言切换尚未完成界面翻译 |
-| settings-ai | Settings AI 偏好 | 发送方式、默认模式/权限、上下文配置、教学入口；已打开 Harness 的部分配置需重启生效 |
-| settings-shortcuts | Settings 快捷键 | 支持修改、禁用、恢复默认与冲突提示。组合键通过文本录入。历史前进、后退和打开项目已接通。 |
+| settings-general | Settings 通用 | 外观、字体、字号、网络代理和窗口关闭行为；语言切换尚未完成界面翻译 |
+| settings-ai | Settings AI 偏好 | 命令 Shell、链接打开方式、语音、发送方式、默认模式/权限和上下文配置 |
+| settings-shortcuts | Settings 快捷键 | 可直接按组合键录制，也支持文本录入、禁用、恢复默认和冲突校验 |
 | settings-agent | Settings 模型 | 真实 Provider、独立密钥、默认模型、上下文/输出上限、图片能力 |
 | settings-import | Settings 导入 | PPTX、Pi/Codex/Claude Code/OpenCode 历史文件；历史工具只保留为数据 |
 | settings-projects | Settings 项目设置 | 真实项目管理入口与存储位置 |
-| settings-account | Settings 账户 | 独立二维码登录/轮询/退出；需人工完成微信认证 |
-| settings-about | Settings 关于 | 当前版本、来源和迁移验收记录 |
+| settings-account | Settings 账户 | 显示头像、姓名、学校、角色及版本；支持二维码登录和退出 |
+| settings-about | Settings 关于 | 当前版本、日志目录、更新检查和业务内核诊断 |
 | files | Workbench 文件 | 实际项目浏览、文本/图片、新建与保存、内容哈希冲突检查、离页保存保护 |
 | workflow | Workbench 课件规划 + SceneAssets | 原工作流、正文额度、规划 SHA 审批、样张/页面图片生命周期 |
 | story | Workbench 故事方案 | 原方案与 revision/SHA 审批 |
 | review | Workbench 变更审阅 | 实际 Git diff；项目须为 Git 仓库 |
-| team | Workbench 团队 | 真实团队列表/创建/成员角色/移除接口；未完成线上验收 |
+| team-directory | 左栏教学团队 / 团队管理 | 课件按团队分组，支持创建、邀请预览与加入、成员角色、所有权移交和归档 |
+| team | Workbench 团队课件 | 平台项目、独立协作者权限、共享与正式发布的固定课堂播放；归属前显示授权和将被撤销的协作者 |
+| team-online | 在线课件 | 以平台授予的编辑或只读权限打开 WiseOffice。可从左栏独立打开，无需新建本地任务 |
 | canvas | Canvas 媒体画布 | 原生网格/节点/拖动、草稿 CAS、图片/音乐报价/订单/归档、音乐采用教学页 |
 | teaching | Teaching 教学 | 讲解生成/审阅/历史、动作写入、锁定、确认、TTS 归档绑定；音乐/视频槽通过 Chat 原工作流 |
 | ppt | 右侧课件工作区的唯一 PPT 编辑实例 | 真实 WiseOffice、有限 SDK 工具、PPTX 与教学数据配对提交、离页保存 |
@@ -62,6 +64,14 @@
 | courseware-import | Workbench / Settings 导入弹窗 | 复制原文件、真实 PPTX worker 解析、不可变 revision 与项目绑定 |
 | auth | Settings 原生账户区 | 原二维码认证业务；未复用 Electron 窗口 |
 | launcher | PluginLauncher 原生启动器 | 真实插件命令；文件管理面板转原生文件页；其他 HTML 面板需适配 |
+
+### 团队课件
+
+从任务菜单或课件编辑区发起归属时，先保存 PPT 和讲解词。确认后，主进程先同步整课，再按已核对的名单授权，最后绑定本地任务。重试沿用同一远程项目。
+
+在线课件读取与桌面版发行配置相同的 WiseOffice 服务地址，也可通过 `DECKWISE_DOCS_ONLINE_ENTRY_URL`、`DECKWISE_DOCS_API_URL` 和可选的 `DECKWISE_DOCS_PLUGIN_CONFIG_URL` 配置测试部署。Linux 内嵌浏览器沙箱不可用时可从课件弹窗打开系统浏览器。
+
+当前迁移沿用 Next 的本机课件大小限制和固定课堂传输。原版大文件分片、在线源文件逐页审阅、所有者发布暂停恢复面板仍待迁移。
 
 ## 已验证的关键闭环
 

@@ -165,6 +165,29 @@ export function createTeachingHandler({domain,core,auth,agents,sessionId,workspa
   });
   const dispatch=async payload=>{
     owned(sessionId);
+    if(payload?.operation==='lesson:prepare'){
+      if(!editor.usesEmbeddedTeaching())return {continuous:false};
+      const {sourceSha256}=payload.args??{};
+      if(typeof sourceSha256!=='string'||sourceSha256!==editor.sourceHash())return {continuous:false};
+      const view=await handler({...payload,operation:'open',args:{}});
+      const project=view?.project;
+      if(!domain.isCoursewareProject(project)||project.source.sha256!==sourceSha256||view.assessment||view.embeddedAssessment||
+        view.nativeDraft?.draft||project.pages.some(page=>page.actions.some(action=>action.type==='interaction_checkpoint')))
+        return {continuous:false};
+      const identity={sessionId,projectId:project.projectId};
+      const context=await core.call('courseware.project.context',identity);
+      if(domain.assessmentPageIds(context,project).size||context.teachingRequirements?.some(page=>['quiz','interactive','pbl'].includes(page.teaching?.pageType)))
+        return {continuous:false};
+      for(let index=0;index<project.pages.length;index+=8){
+        const drafts=await Promise.all(project.pages.slice(index,index+8).map(({pageId})=>
+          core.call('courseware.teachingDraft.get',{...identity,pageId})));
+        owned(sessionId);
+        if(drafts.some(result=>result?.draft!==null))return {continuous:false};
+      }
+      owned(sessionId);
+      const status=editor.status();
+      return {continuous:status.nativeTeaching&&!status.dirty&&!status.saving&&editor.sourceHash()===sourceSha256};
+    }
     const result=await handler(payload);
     if(!result?.project||!domain.isCoursewareProject(result.project)||result.assessment||result.embeddedAssessment)return result;
     const savedClassroom=await core.call('courseware.classroom.get',{sessionId,projectId:result.project.projectId}).catch(()=>undefined);
@@ -181,7 +204,7 @@ export function createTeachingHandler({domain,core,auth,agents,sessionId,workspa
     owned(sessionId);
     await snapshot.prepare();
     owned(sessionId);
-    const review=await online.review(sessionId,projectId,true);
+    const review=await online.review(sessionId,projectId,true,true);
     try { return await online.confirm(review.reviewId); }
     finally { online.cancel(review.reviewId); }
   };

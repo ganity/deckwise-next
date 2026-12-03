@@ -30,17 +30,17 @@ impl Database {
             .as_ref()
             .and_then(|value| value["script"]["silentPageIds"].as_array());
         let mut issues = Vec::new();
-        let mut add = |page: &CoursewarePage,
-                       number: usize,
-                       code: &str,
-                       repair: &str,
-                       action_id: Option<&Value>| {
+        let page_issue = |page: &CoursewarePage,
+                          number: usize,
+                          code: &str,
+                          repair: &str,
+                          action_id: Option<&Value>| {
             let mut issue = json!({"pageId":page.page_id,"pageNumber":number,"code":code,
                 "repair":repair,"repairable":!page.locked});
             if let Some(id) = action_id {
                 issue["actionId"] = id.clone();
             }
-            issues.push(issue);
+            issue
         };
         for (i, page) in project.pages.iter().enumerate() {
             if assessments.contains(&page.page_id) {
@@ -53,52 +53,102 @@ impl Database {
                 .collect();
             if speeches.is_empty()
                 && !silent.is_some_and(|ids| ids.iter().any(|id| id == &page.page_id))
-                || speeches.iter().any(|a| {
-                    a["text"].as_str().is_none_or(|s| s.trim().is_empty())
-                        || project.task_type != "import"
-                            && (project.task_type == "scene" || requirements.is_some())
-                            && is_initial_narration(a)
-                })
             {
-                add(page, i + 1, "NARRATION_MISSING", "narration", None);
+                let mut issue = page_issue(page, i + 1, "NARRATION_MISSING", "narration", None);
+                issue["message"] = json!(format!("第 {} 页没有保存讲解。", i + 1));
+                issues.push(issue);
+            }
+            for speech in speeches {
+                let reason = if speech["text"].as_str().is_none_or(|s| s.trim().is_empty()) {
+                    "没有讲解文字"
+                } else if project.task_type != "import"
+                    && (project.task_type == "scene" || requirements.is_some())
+                    && is_initial_narration(speech)
+                {
+                    "仍是初始备注，尚未保存正式讲解"
+                } else {
+                    continue;
+                };
+                let mut issue = page_issue(
+                    page,
+                    i + 1,
+                    "NARRATION_MISSING",
+                    "narration",
+                    Some(&speech["id"]),
+                );
+                issue["message"] =
+                    json!(format!("第 {} 页讲解 {} {}。", i + 1, speech["id"], reason));
+                issues.push(issue);
             }
             for action in &page.actions {
-                let (code, repair) = match action["type"].as_str() {
+                let (code, repair, detail) = match action["type"].as_str() {
                     Some("speech") if action["audioAssetId"].as_str().is_none() => {
-                        ("AUDIO_MISSING", "tts")
+                        ("AUDIO_MISSING", "tts", "尚未绑定配音")
                     }
-                    Some("music_slot") => ("MUSIC_PENDING", "music"),
-                    Some("video_slot") => ("VIDEO_PENDING", "video"),
-                    _ if action.get("attention").is_some() => ("ATTENTION_PENDING", "tts"),
+                    Some("music_slot") => ("MUSIC_PENDING", "music", "仍是待填的音乐位置"),
+                    Some("video_slot") => ("VIDEO_PENDING", "video", "仍是待填的视频位置"),
+                    _ if action.get("attention").is_some() => {
+                        ("ATTENTION_PENDING", "tts", "讲解效果仍待同步")
+                    }
                     _ => continue,
                 };
-                add(page, i + 1, code, repair, Some(&action["id"]));
+                let mut issue = page_issue(page, i + 1, code, repair, Some(&action["id"]));
+                issue["message"] =
+                    json!(format!("第 {} 页的 {} {}。", i + 1, action["id"], detail));
+                issues.push(issue);
             }
             if let Some(teaching) = requirements
                 .as_ref()
                 .and_then(|r| r["pages"].as_array())
                 .and_then(|pages| pages.iter().find(|p| p["pageId"] == page.page_id))
             {
-                for effect in teaching["teaching"]["requiredEffects"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                {
-                    let satisfied =
-                        page.actions.iter().any(|action| {
-                            let pending = &action["attention"];
-                            (effect == "animation" && pending["animation"].is_string()
-                                || pending["type"] == *effect)
-                                || action["visualCues"].as_array().into_iter().flatten().any(
-                                    |cue| {
-                                        cue["effect"]["type"] == *effect
-                                            || effect == "animation"
-                                                && cue["effect"]["type"] == "element_animation"
-                                    },
-                                )
-                        });
-                    if !satisfied {
-                        add(page, i + 1, "EFFECT_MISSING", "narration", None);
+                if let Some(required) = teaching["teaching"]["requiredEffects"].as_array() {
+                    let effects = [
+                        ("spotlight", "聚光"),
+                        ("highlight", "高亮"),
+                        ("animation", "动画"),
+                    ];
+                    let observed: Vec<_> = effects
+                        .iter()
+                        .copied()
+                        .filter(|(kind, _)| {
+                            page.actions.iter().any(|action| {
+                                let pending = &action["attention"];
+                                pending["type"].as_str() == Some(*kind)
+                                    || *kind == "animation" && pending["animation"].is_string()
+                                    || action["visualCues"].as_array().into_iter().flatten().any(
+                                        |cue| {
+                                            let actual = cue["effect"]["type"].as_str();
+                                            actual == Some(*kind)
+                                                || *kind == "animation"
+                                                    && actual == Some("element_animation")
+                                        },
+                                    )
+                            })
+                        })
+                        .collect();
+                    for (kind, label) in effects {
+                        if required.iter().any(|effect| effect == kind)
+                            && !observed.contains(&(kind, label))
+                        {
+                            let mut issue =
+                                page_issue(page, i + 1, "EFFECT_MISSING", "narration", None);
+                            issue["requiredEffect"] = json!(kind);
+                            issue["observedEffects"] =
+                                json!(observed.iter().map(|(key, _)| key).collect::<Vec<_>>());
+                            let found = observed
+                                .iter()
+                                .map(|(_, name)| *name)
+                                .collect::<Vec<_>>()
+                                .join("、");
+                            issue["message"] = json!(format!(
+                                "第 {} 页缺少要求的{}。本页讲解中找到的效果：{}。",
+                                i + 1,
+                                label,
+                                if found.is_empty() { "无" } else { &found }
+                            ));
+                            issues.push(issue);
+                        }
                     }
                 }
             }
@@ -112,7 +162,7 @@ impl Database {
                     .find(|(_, p)| p.page_id == expected["pageId"])
                 else {
                     if !native_saved {
-                        issues.push(json!({"pageId":expected["pageId"],"code":"PAGE_MISSING","repair":"source","repairable":false}));
+                        issues.push(json!({"pageId":expected["pageId"],"code":"PAGE_MISSING","repair":"source","repairable":false, "message":format!("计划中的页面 {} 在已保存课件中找不到。", expected["pageId"])}));
                     }
                     continue;
                 };
@@ -141,7 +191,12 @@ impl Database {
                         None
                     };
                     if let Some(code) = code {
-                        issues.push(json!({"pageId":page.page_id,"pageNumber":i+1,"code":code,"repair":"narration","repairable":!page.locked}));
+                        let found = questions
+                            .iter()
+                            .map(|a| json!({"question":a["question"],"response":a["response"]}))
+                            .collect::<Vec<_>>();
+                        issues.push(json!({"pageId":page.page_id,"pageNumber":i+1,"code":code,"repair":"narration","repairable":!page.locked,
+                            "message":format!("第 {} 页要求的互动题为 {}。本页已保存的互动题为 {}。", i+1, question, json!(found))}));
                     }
                 }
                 if !teaching["video"].is_null()
@@ -150,7 +205,7 @@ impl Database {
                     let mut target = project.clone();
                     target.pages.retain(|p| p.page_id == page.page_id);
                     if self.portable_video_assets(workspace, &target)?.is_empty() {
-                        issues.push(json!({"pageId":page.page_id,"pageNumber":i+1,"code":"VIDEO_MISSING","repair":"narration","repairable":!page.locked}));
+                        issues.push(json!({"pageId":page.page_id,"pageNumber":i+1,"code":"VIDEO_MISSING","repair":"narration","repairable":!page.locked,"message":format!("第 {} 页要求视频，已保存页面没有对应视频。", i+1)}));
                     }
                 }
                 if !teaching["music"].is_null()
@@ -159,7 +214,7 @@ impl Database {
                         .iter()
                         .any(|a| a["type"] == "music_slot" || a["type"] == "audio_clip")
                 {
-                    issues.push(json!({"pageId":page.page_id,"pageNumber":i+1,"code":"MUSIC_MISSING","repair":"narration","repairable":!page.locked}));
+                    issues.push(json!({"pageId":page.page_id,"pageNumber":i+1,"code":"MUSIC_MISSING","repair":"narration","repairable":!page.locked,"message":format!("第 {} 页要求音乐，已保存页面没有对应音乐。", i+1)}));
                 }
             }
             if !native_saved
@@ -168,11 +223,14 @@ impl Database {
                     .is_some_and(|pages| pages.len() != project.pages.len())
             {
                 issues.push(
-                    json!({"code":"PAGE_COUNT_MISMATCH","repair":"source","repairable":false}),
+                    json!({"code":"PAGE_COUNT_MISMATCH","repair":"source","repairable":false,
+                        "message":format!("计划要求 {} 页，已保存 {} 页。", scene["pages"].as_array().unwrap().len(), project.pages.len())}),
                 );
             }
         }
-        let actions: Vec<_> = project.pages.iter()
+        let actions: Vec<_> = project
+            .pages
+            .iter()
             .filter(|page| !assessments.contains(&page.page_id))
             .flat_map(|page| &page.actions)
             .collect();

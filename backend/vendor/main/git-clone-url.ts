@@ -1,4 +1,4 @@
-import { isPublicHostname } from "@pi-desktop/shared";
+import { isPublicHostname } from "../../../renderer/vendor/packages/shared/src/public-network";
 
 export type GitCloneTarget = {
   url: string;

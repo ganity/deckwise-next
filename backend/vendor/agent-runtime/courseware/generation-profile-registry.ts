@@ -5,7 +5,7 @@ type GenerateClassroomInput = { edition?: Edition; workflowProfile?: string; int
 const isKindergartenSchoolStage = (stage?: string) => stage?.trim().toUpperCase() === "KINDERGARTEN";
 
 type WorkflowProfileId = 'enterprise_training_workflow' | 'school_classroom_workflow';
-type InteractionProfileId = 'subjective_checkpoint';
+type InteractionProfileId = 'subjective_checkpoint' | 'objective_quiz_first';
 
 export interface GenerationProfile {
   edition: Edition;
@@ -104,7 +104,7 @@ function resolveEducationProfile(
     throw invalidProfileError('workflowProfile', input.workflowProfile);
   }
 
-  if (input.interactionProfile !== 'subjective_checkpoint') {
+  if (input.interactionProfile !== 'objective_quiz_first' && input.interactionProfile !== 'subjective_checkpoint') {
     throw invalidProfileError('interactionProfile', input.interactionProfile);
   }
 
@@ -114,12 +114,12 @@ function resolveEducationProfile(
     interactionProfile: input.interactionProfile,
     ...(input.educationContext ? { educationContext: input.educationContext } : {}),
     workflow: {
-      allowQuizScenes: false,
-      allowInteractiveScenes: false,
+      allowQuizScenes: input.interactionProfile === 'objective_quiz_first',
+      allowInteractiveScenes: true,
       allowChapterInteraction: true,
     },
     interaction: {
-      objectiveQuizEnabled: false,
+      objectiveQuizEnabled: input.interactionProfile === 'objective_quiz_first',
       gameQuizEnabled: false,
     },
     prompt: {
@@ -145,7 +145,7 @@ export function resolveGenerationProfile(
           : input.workflowProfile,
       interactionProfile:
         !input.interactionProfile || input.interactionProfile === 'subjective_checkpoint'
-          ? 'subjective_checkpoint'
+          ? 'objective_quiz_first'
           : input.interactionProfile,
     });
   }

@@ -61,7 +61,7 @@ export function CoursewarePlayback(props:{s:Store;id:string;disabled?:boolean;au
     const [status,teams]=await Promise.all([call('share-status'),request('/api/team',{action:'list'})]);
     if(!current())return;
     shareStatus.set(status.intent??null);
-    projects.set([['','选择团队项目'],...teams.projects.filter((item:{role:string})=>item.role!=='VIEWER').map((item:{projectId:string;name?:string})=>[item.projectId,item.name??item.projectId] as [string,string])]);
+    projects.set([['','选择团队项目'],...teams.projects.filter((item:{role:string})=>item.role!=='VIEWER').map((item:{projectId:string;title?:string;name?:string})=>[item.projectId,item.title??item.name??item.projectId] as [string,string])]);
     sharing.set(true);
   });
   const recover=()=>run(async current=>{
@@ -75,7 +75,7 @@ export function CoursewarePlayback(props:{s:Store;id:string;disabled?:boolean;au
     const choice=await AlertDialog.show({title:destination==='formal'?'正式发布固定课堂':'共享固定课堂',description:projects().find(([value])=>value===teamProjectId)?.[1],
       actions:[{id:'cancel',label:'取消',role:'cancel'},{id:'confirm',label:'确认发布'}]});
     if(choice.action!=='confirm'||!current()||build()?.id!==id)return;
-    try{const result=await call('share',{id,teamProjectId,channel:destination});if(current()){shareStatus.set(result.intent??null);props.s.notice.set('固定课堂已发布到团队项目');}}
+    try{const result=await call('share',{id,teamProjectId,channel:destination});if(current()){shareStatus.set(result.intent??null);props.s.notice.set('固定课堂已发布到团队项目');void props.s.teams.refresh();}}
     catch(cause){if(current()){shareStatus.set(undefined);try{const result=await call('share-status');if(current())shareStatus.set(result.intent??null);}catch{sharing.set(false);}}throw cause;}
   });
 

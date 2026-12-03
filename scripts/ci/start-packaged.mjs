@@ -2,21 +2,25 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, cp, mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { access, cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const root = import.meta.dirname;
 const smoke = process.argv.includes('--smoke');
-const executable = {
-  darwin: 'desktop/DeckWise Next.app/Contents/MacOS/DeckWiseNext',
+const executable = resolve(root, {
+  darwin: '../../MacOS/DeckWiseNext',
   win32: 'desktop/DeckWise Next.exe',
-  linux: 'desktop/DeckWiseNext',
-}[process.platform];
-await access(join(root, executable));
+  linux: 'DeckWiseNext',
+}[process.platform]);
+await access(executable);
 process.chdir(root);
+const ffprobe = join(root, 'runtime', 'ffprobe', process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+await access(ffprobe);
+process.env.DECKWISE_NEXT_FFPROBE = ffprobe;
 const pythonRoot = join(root, 'runtime', 'python');
 const pythonCommand = process.platform === 'win32' ? 'python.exe' : 'python3';
 const python = join(pythonRoot, process.platform === 'win32' ? '' : 'bin', pythonCommand);
@@ -33,13 +37,37 @@ if (process.platform === 'linux') {
   process.env.DECKWISE_NEXT_DATA_DIR ??= join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'deckwise-next');
 }
 const directory = smoke ? await mkdtemp(join(tmpdir(), 'deckwise-package-')) : undefined;
+const installRoot = process.platform === 'darwin' ? resolve(root, '../../..') : root;
+const windowsUpdate = !smoke && process.platform === 'win32' && existsSync(join(root, 'DeckWiseUpdate.exe'))
+  ? (await import('./windows-update.mjs')).createWindowsUpdate(root)
+  : undefined;
 let app;
+let normalExit = false;
 try {
-  if (smoke) process.env.DECKWISE_NEXT_MODEL_MODE = 'faux';
-  app = await startServer({ port: smoke ? 0 : 8795, directory });
+  if (smoke) {
+    process.env.DECKWISE_NEXT_MODEL_MODE = 'faux';
+    const { probeMedia } = await import('./backend/media-codec.mjs');
+    const audio = await readFile(join(root, 'fixtures', 'packaged-audio.mp3'));
+    const video = await readFile(join(root, 'fixtures', 'packaged-video.mp4'));
+    const originalPath = process.env.PATH;
+    try {
+      process.env.PATH = '';
+      const durationMs = await probeMedia(directory, audio);
+      assert(durationMs >= 500 && durationMs <= 600, `Packaged MP3 duration mismatch: ${durationMs} ms`);
+      assert.deepEqual(await probeMedia(directory, video, true), { durationMs: 500, width: 160, height: 90 });
+      console.log('Bundled ffprobe read MP3 and MP4 metadata with empty PATH');
+    } finally {
+      process.env.PATH = originalPath;
+    }
+  }
+  app = await startServer({ port: smoke ? 0 : 8795, directory, installRoot, windowsUpdate });
   if (smoke) {
     const { devDependencies } = createRequire(import.meta.url)('./package.json');
     assert.equal(process.versions.bun, devDependencies.bun, 'Packaged Bun version mismatch');
+    const { target, pythonVersion } = createRequire(import.meta.url)('./runtime/runtime.json');
+    const pythonPlatform = { linux: 'linux', darwin: 'mac', win32: 'win' }[process.platform];
+    assert.equal(target, `${pythonPlatform}-${process.arch}`, 'Python runtime target mismatch');
+    assert.equal(pythonVersion, '3.14.7', 'Python runtime manifest version mismatch');
     const health = await fetch(app.url + '/health');
     assert(health.ok && (await health.json()).ok, 'Packaged Host failed health check');
     assert((await fetch(app.url + '/api/chat/sidebar-status')).ok, 'Packaged chat service unavailable');
@@ -90,14 +118,21 @@ try {
     const editor = await post('/api/editor/open', { sessionId });
     assert((await fetch(editor.url)).ok, 'Packaged editor could not open the imported file');
   } else {
-    const ui = spawn(join(root, executable), [], { cwd: join(root, 'desktop'), stdio: 'inherit' });
+    const ui = spawn(executable, [], { cwd: dirname(executable), stdio: 'inherit' });
     const stop = () => ui.kill();
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     const [code] = await once(ui, 'exit');
+    normalExit = code === 0;
     process.exitCode = code ?? 1;
   }
 } finally {
-  await app?.close();
-  if (directory) await rm(directory, { recursive: true, force: true });
+  let closed = false;
+  try {
+    await app?.close();
+    closed = true;
+  } finally {
+    windowsUpdate?.finish(normalExit && closed);
+    if (directory) await rm(directory, { recursive: true, force: true });
+  }
 }

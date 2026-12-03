@@ -1,11 +1,11 @@
-import { createServer } from 'node:http';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createOffice } from '../office.mjs';
 import { root, localPath, within } from './core.mjs';
 import { nativeSaver } from './native-save.mjs';
+import { openOfficeSurface } from './office-surface.mjs';
 
 const send = (res, status, value) => {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -23,8 +23,8 @@ export class BackgroundCourseware {
   worker;
   stopping = false;
 
-  constructor({ domain, core, directory, browser, visible, createHandler, readonlyOrigin }) {
-    Object.assign(this, { domain, core, directory, browser, visible, createHandler, readonlyOrigin });
+  constructor({ domain, core, directory, mount, visible, createHandler, readonlyOrigin }) {
+    Object.assign(this, { domain, core, directory, mount, visible, createHandler, readonlyOrigin });
   }
 
   serial(operation, sessionId, concurrent = false) {
@@ -85,7 +85,7 @@ export class BackgroundCourseware {
     if (typeof path !== 'string' || !path.toLowerCase().endsWith('.pptx')) return;
     const source = await localPath(path,this.directory);
     if (source !== path || !within(session.projectPath, source)) throw Error('课件不属于当前项目');
-    return { sessionId, workspace: session.projectPath, source, imported: Boolean(task.importPath) };
+    return { sessionId, workspace: session.projectPath, source, imported: Boolean(task.importPath), scriptDriven: Boolean(task.scriptPages) };
   }
 
   execute(sessionId, sourceSha256, canDispatch, operation, includeGenerated = false, allowEmpty = false) {
@@ -94,7 +94,7 @@ export class BackgroundCourseware {
       check();
       const target = await this.target(sessionId);
       check();
-      if (!target || !target.imported && !includeGenerated) return;
+      if (!target || !target.imported && !target.scriptDriven && !includeGenerated) return;
       const { domain } = this;
       const bytes = await domain.readLiveSource(target.workspace, target.source);
       check();
@@ -157,25 +157,10 @@ export class BackgroundCourseware {
     if (domain.sourceHash(await domain.readLiveSource(workspace, source)) !== sha256)
       throw Error('已恢复较新的课件版本，请重新读取教学状态');
 
-    const browser = await this.browser();
-    check();
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: false, serviceWorkers: 'block' });
-    const secret = randomUUID();
-    let editor, worker, origin;
-    const server = createServer(async (req, res) => {
-      if (!origin || req.headers.host !== new URL(origin).host || req.headers['x-deckwise-editor'] !== secret)
-        return send(res, 403, { error: '教学编辑器连接已失效' });
-      res.setHeader('cross-origin-opener-policy', 'same-origin');
-      res.setHeader('cross-origin-embedder-policy', 'require-corp');
-      res.setHeader('cross-origin-resource-policy', 'cross-origin');
-      try { if (!await editor.handle(req, res, send)) send(res, 404, { error: '课件接口不存在' }); }
-      catch (error) { if (!res.headersSent) send(res, 400, { error: error.message }); else res.destroy(); }
-    });
+    let editor, worker, unmount;
     const close = async () => {
       editor?.close();
-      if (server.listening) server.close();
-      server.closeAllConnections();
-      await context.close();
+      await unmount?.();
     };
     try {
       const dataDir = join(this.directory, 'editors', sessionId);
@@ -197,17 +182,13 @@ export class BackgroundCourseware {
       worker.handler = this.createHandler({ editor, sessionId, workspace, sourcePath: source,
         isCurrent: () => this.worker === worker && !this.stopping });
       this.worker = worker;
-      await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-      origin = `http://127.0.0.1:${server.address().port}`;
-      await context.route('**/*', route => {
-        const request = route.request(), base = new URL(request.url()).origin;
-        if (base === origin) return route.continue({ headers: { ...request.headers(), 'x-deckwise-editor': secret } });
-        if (base === readonlyOrigin) return route.continue();
-        return route.abort();
-      });
-      const page = await context.newPage();
-      await page.goto(origin + '/module.html?deckwise=1', { waitUntil: 'domcontentloaded', timeout: 20_000 });
-      await this.ready(editor, check);
+      try {
+        unmount = await openOfficeSurface(editor, this.mount, send);
+        await this.ready(editor, check);
+      } catch (error) {
+        check();
+        throw Error(`COURSEWARE_EDITOR_UNAVAILABLE: 后台 WiseOffice 未就绪。${error.message}`, { cause: error });
+      }
       if ((!allowEmpty && !editor.usesEmbeddedTeaching()) || editor.sourceHash() !== sha256) throw Error('教学编辑器打开了错误的课件版本');
     } catch (error) {
       if (this.worker === worker) this.worker = undefined;

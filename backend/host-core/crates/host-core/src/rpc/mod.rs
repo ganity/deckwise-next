@@ -2740,9 +2740,18 @@ async fn handle_request(
             let st = state.lock().await;
             let sessions = sessions::list_sessions(&st.db)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            let task_types = courseware_projects::list_task_types(&st.db)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             let sessions = sessions
                 .into_iter()
-                .map(|summary| remote_tools::session_value(&st.db, summary))
+                .map(|summary| {
+                    let task_type = task_types.get(&summary.id);
+                    let mut session = remote_tools::session_value(&st.db, summary)?;
+                    if let Some(task_type) = task_type {
+                        session["taskType"] = json!(task_type);
+                    }
+                    Ok(session)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(json!({ "sessions": sessions }))
         }

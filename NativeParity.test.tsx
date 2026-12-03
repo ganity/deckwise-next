@@ -1,3 +1,4 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 const base='http://127.0.0.1:8795';
 const project={name:'课件项目',path:'/isolated/project'},session={id:'lesson',title:'新建课件',projectPath:project.path,mode:'agent'};
@@ -22,7 +23,7 @@ test('imported PPT shows its saved teaching and sends selected materials only af
  const sourcePath=project.path+'/分数.pptx',material={name:'讲稿.txt',path:'/import/讲稿.txt',kind:'file'};
  const lessonPlan={name:'教案.txt',path:'/import/教案.txt',kind:'file'};let input:any,attachments=0,observedEditorPath='';
  let educationContext={schoolStage:'primary',grade:'三年级'};
- const state={session,entries:[] as any[],busy:false,model:{mode:'faux',modelId:'test'},editor:{sourcePath,ready:false,dirty:false}};
+ const state={session,entries:[] as any[],busy:false,model:{mode:'faux',modelId:'test'},editor:{sourcePath,ready:false,dirty:false,nativeTeaching:false}};
  const savedTeaching={body:{project:{teachingRevision:3,source:{sha256:'selected-source'},pages:[{pageId:'p1',title:'分一分',actions:[{type:'speech',text:'观察被分成几份。',audioAssetId:'audio-1'}]},{pageId:'p2',actions:[]}]}}};
  const app=await open('./App.tsx',{width:1440,height:960,network:{...network,
   ['POST '+base+'/api/rpc']:(request:any)=>{
@@ -54,7 +55,8 @@ test('imported PPT shows its saved teaching and sends selected materials only af
    if(args.action==='play')return {body:{url:base+'/classroom-preview?token=fixed-test'}};
    return {body:{canceled:true}};
   },
-  ['POST '+base+'/api/composer/pick']:{body:{token:'file-token'}},
+  ['POST '+base+'/api/composer/pick/start']:{body:{requestId:'pick-file'}},
+  ['POST '+base+'/api/composer/pick/status']:{body:{token:'file-token'}},
   ['POST '+base+'/api/composer/import']:()=>({body:{files:[attachments++===0?material:lessonPlan]}}),
   ['POST '+base+'/api/chat/input']:(request:any)=>{input=JSON.parse(request.body??'{}');state.entries.push({id:'1:0',role:'user',text:input.text});return {body:{submissionId:1}};},
  }});
@@ -69,6 +71,9 @@ test('imported PPT shows its saved teaching and sends selected materials only af
  await app.waitUntil(()=>observedEditorPath==='/different-project/分数.pptx');
  expect(app.enabled('label:开始完善课件')).toBe(false);
  state.editor.sourcePath='./分数.pptx';
+ await app.waitUntil(()=>observedEditorPath==='./分数.pptx');
+ expect(app.requests().filter(request=>request.url.endsWith('/api/editor/teaching-view')).length).toBe(0);
+ state.editor.nativeTeaching=true;
  await app.waitFor('text:共 2 页 · 讲解已保存 1 页 · 语音已保存 1 页 · 互动 0 页');
  expect(app.shows('id:import-courseware-start >> label:构建预览')).toBe(false);
  await app.press('label:预览已保存讲解');await app.waitFor('id:import-courseware-start >> label:构建预览');
@@ -107,37 +112,60 @@ test('imported PPT shows its saved teaching and sends selected materials only af
  await app.waitFor('id:import-courseware-start',{state:'gone'});expect(app.value('label:消息')).toBe('单独保留的对话草稿');
 },60000);
 function fixtures(settings:any={theme:'dark'}){
- const bootstrap={settings,projects:[project],groups:[],sessions:[] as typeof session[],providers:[],auth:{status:'signedOut'},workspace:{path:project.path}};
+ const bootstrap={settings,projects:[project],groups:[],sessions:[] as typeof session[],providers:[],auth:authenticated,workspace:{path:project.path}};
  return {bootstrap,network:{[base+'/api/bootstrap']:()=>({body:bootstrap}),[base+'/api/fonts']:{body:[]},['POST '+base+'/api/rpc']:{body:{}},[base+'/api/chat/state?id=lesson']:{body:{session,entries:[],busy:false,model:{mode:'faux',modelId:'test'},editor:{}}}}};
 }
 test('PPT editor sync presents conversion warnings before retrying with the review receipt',async()=>{
  const {bootstrap,network}=fixtures({theme:'light'});bootstrap.sessions.push(session);
  const syncs:any[]=[];
  let synced=false;
+ let published=false;
+ let assigned=false;
+ const teamId='science';
+ const teamReview={groupId:teamId,sourceSha256:'saved-source',recipients:[{userId:2,name:'林老师',role:'VIEWER'}]};
  const app=await open('./App.tsx',{width:1440,height:960,network:{...network,
   [base+'/api/workflow?id=lesson']:{body:{task:{taskType:'import',sourcePath:'/tmp/lesson.pptx'}}},
   [base+'/api/chat/state?id=lesson']:{body:{session,entries:[],busy:false,model:{mode:'faux',modelId:'test'},editor:{ready:true,connected:true,canSave:true}}},
   ['POST '+base+'/api/editor/open']:{body:{url:base+'/module.html'}},
   ['POST '+base+'/api/editor/theme']:{body:{ok:true}},
+  ['POST '+base+'/api/team/groups']:{body:[]},
+  ['POST '+base+'/api/team']:{body:{projects:[]}},
+  ['POST '+base+'/api/team/courseware-assignment']:(req:any)=>{
+   const input=JSON.parse(req.body??'{}');
+   if(input.action==='list')return {body:{groups:[{groupId:teamId,name:'科学组'}]}};
+   if(input.action==='review')return {body:teamReview};
+   expect(input.review).toEqual(teamReview);
+   assigned=true;
+   return {body:{}};
+  },
   ['POST '+base+'/api/classroom/delivery']:(req:any)=>{
    const input=JSON.parse(req.body??'{}');
-   if(input.action==='state')return {body:{dirty:!synced,synced}};
-   syncs.push(input);
+   if(input.action!=='state')syncs.push(input);
    if(input.reviewId)synced=true;
-   return {body:synced?{dirty:false,synced:true}:{dirty:true,review:{id:'review-1',diagnostics:[{code:'EFFECT_UNSUPPORTED',message:'平台将简化一处进入动画'}]}}};
+   if(input.action==='publish')published=true;
+   if(synced)return {body:{dirty:false,synced:true,revisionId:'draft-1',publishedRevisionId:published?'draft-1':undefined}};
+   if(input.action==='state')return {body:{dirty:true,synced:false}};
+   return {body:{dirty:true,review:{id:'review-1',diagnostics:[{code:'EFFECT_UNSUPPORTED',message:'平台将简化一处进入动画'}]}}};
   },
  }});
  await app.waitFor('id:project-navigation >> label:新建课件');await app.press('id:project-navigation >> label:新建课件');
  if(!app.shows('label:课件编辑'))await app.press('label:展开工作面板');
  await app.press('label:课件编辑');
- await app.waitFor('id:office-toolbar >> label:同步');
- await app.press('label:发布');await app.waitFor('text:请先同步最新课件，再发布');expect(syncs.length).toBe(0);
- await app.press('label:同步');
+ await app.press('id:office-toolbar >> label:团队');await app.waitFor('label:选择团队');
+ await app.press('label:选择团队');await app.press('text:科学组');
+ app.onDialog(()=> '确认归属');
+ await app.press('label:核对权限');await app.waitFor('text:归属 · 科学组');
+ expect(assigned).toBe(true);expect(syncs.length).toBe(0);
+ await app.press('id:office-toolbar >> label:发布');
+ await app.waitFor('text:待同步');expect(app.enabled('label:正式发布')).toBe(false);expect(syncs.length).toBe(0);
+ await app.press('id:office-toolbar >> label:同步');
  await app.waitFor('text:平台将简化一处进入动画');expect(syncs.length).toBe(1);
  expect(app.shows('text:课件已同步到培训平台')).toBe(false);
- await app.press('label:确认差异并同步');await app.waitFor('text:课件已同步到培训平台（平台草稿）');
+ await app.press('label:确认同步');await app.waitFor('text:课件已同步到培训平台（平台草稿）');
+ await app.waitFor('text:草稿已同步');
  expect(syncs.length).toBe(2);expect(syncs[1].reviewId).toBe('review-1');
- await app.press('label:发布');await app.waitFor('text:课件已发布到培训平台');
+ await app.press('label:正式发布');await app.waitFor('text:课件已发布到培训平台');
+ await app.waitFor('text:已发布');
  expect(syncs[2].action).toBe('publish');
 },60000);
 
@@ -145,13 +173,12 @@ test('WiseOffice requires a new confirmation after the cloud draft changes',asyn
  const {bootstrap,network}=fixtures({theme:'light'});bootstrap.sessions.push(session);
  const syncs:any[]=[];
  let cloudRevisionId='cloud-1';
- let teachingOpen=true,dirty=false,workflowReads=0,saves=0;
+ let dirty=false,workflowReads=0,saves=0;
  const app=await open('./App.tsx',{width:1440,height:960,network:{...network,
   [base+'/api/workflow?id=lesson']:()=>{workflowReads++;return {body:{task:{taskType:'import',sourcePath:'/tmp/lesson.pptx'}}};},
-  [base+'/api/chat/state?id=lesson']:()=>({body:{session,entries:[],busy:false,model:{mode:'faux',modelId:'test'},editor:{ready:true,connected:true,canSave:true,nativeTeaching:true,teachingOpen,dirty,teachingProgress:{audio:0,ready:0,total:12}}}}),
+  [base+'/api/chat/state?id=lesson']:()=>({body:{session,entries:[],busy:false,model:{mode:'faux',modelId:'test'},editor:{ready:true,connected:true,canSave:true,nativeTeaching:true,teachingOpen:true,dirty,teachingProgress:{audio:0,ready:0,total:12}}}}),
   ['POST '+base+'/api/editor/open']:{body:{url:base+'/module.html',nativeWebview:{available:false}}},
   ['POST '+base+'/api/editor/theme']:{body:{ok:true}},
-  ['POST '+base+'/api/editor/teaching']:req=>{teachingOpen=JSON.parse(req.body??'{}').open;return {body:{teachingOpen}};},
   ['POST '+base+'/api/editor/save']:()=>{saves++;dirty=false;return {body:{bytes:123}};},
   ['POST '+base+'/api/classroom/delivery']:(req:any)=>{
    const input=JSON.parse(req.body??'{}');
@@ -164,39 +191,44 @@ test('WiseOffice requires a new confirmation after the cloud draft changes',asyn
  await app.waitFor('id:project-navigation >> label:新建课件');await app.press('id:project-navigation >> label:新建课件');
  if(!app.shows('label:课件编辑'))await app.press('label:展开工作面板');
  await app.press('label:课件编辑');
- await app.waitFor('id:office-toolbar >> label:同步');
- await app.waitFor('id:office-toolbar >> label:刷新状态');
  await app.waitFor('id:office-toolbar >> label:发布');
+ await app.waitFor('id:office-toolbar >> label:同步');
+ expect(app.shows('id:office-toolbar >> label:教学')).toBe(false);
+ expect(app.shows('id:office-toolbar >> label:检查')).toBe(false);
  for(const label of ['同步到培训平台','发布到培训平台','构建固定版本','构建预览']){
   expect(app.shows('id:office-toolbar >> label:'+label)).toBe(false);
  }
  expect(app.shows('id:office-toolbar >> id:fixed-courseware')).toBe(false);
- await app.press('id:office-toolbar >> label:聚焦');await app.waitFor('id:office-toolbar >> label:返回对话');
- await app.waitFor('id:office-toolbar >> text:音频 0/12 页 · 教学审核 0/12 页');
+ await app.press('label:最大化工作面板');await app.waitFor('label:还原工作面板');
+ await app.waitUntil(()=>app.enabled('id:office-toolbar >> label:同步'));
+ expect(app.shows('id:office-surface >> text:编辑器就绪')).toBe(false);
+ expect(app.shows('id:office-surface >> text:音频 0/12 页 · 教学审核 0/12 页')).toBe(false);
+ expect(app.shows('id:office-error')).toBe(false);
  await app.screenshot('.tools/results/office-toolbar-sync-publish.png');
- await app.press('id:office-toolbar >> label:返回对话');
- await app.press('id:office-toolbar >> label:教学流程');await app.waitUntil(()=>!teachingOpen);
+ await app.press('label:还原工作面板');
  const beforeRefresh=workflowReads;
- await app.press('id:office-toolbar >> label:刷新状态');await app.waitUntil(()=>workflowReads>beforeRefresh);
+ await app.press('id:office-toolbar >> label:更多编辑操作');await app.chooseMenuItem('刷新状态');await app.waitUntil(()=>workflowReads>beforeRefresh);
  dirty=true;
- await app.waitFor('id:office-toolbar >> text:课件有未保存修改');
- for(const label of ['同步','发布'])expect(app.enabled('id:office-toolbar >> label:'+label)).toBe(false);
- await app.press('id:office-toolbar >> label:保存课件');
+ await app.waitUntil(()=>!app.enabled('id:office-toolbar >> label:同步'));
+ await app.press('id:office-toolbar >> label:发布');
+ expect(app.enabled('id:office-toolbar >> label:同步')).toBe(false);
+ expect(app.enabled('id:courseware-delivery >> label:正式发布')).toBe(false);
+ await app.press('id:office-toolbar >> label:保存');
  await app.waitUntil(()=>saves===1&&app.enabled('id:office-toolbar >> label:同步'));
  await app.press('id:office-toolbar >> label:同步');
- await app.waitFor('id:office-toolbar >> label:用本地版本覆盖云端草稿');
+ await app.waitFor('id:courseware-delivery >> label:覆盖草稿');
  expect(syncs.length).toBe(0);
- await app.press('label:用本地版本覆盖云端草稿');
+ await app.press('label:覆盖草稿');
  await app.waitFor('text:平台将简化一处进入动画');
  expect(syncs[0].expectedCloudRevisionId).toBe('cloud-1');
  cloudRevisionId='cloud-2';
- await app.press('label:确认差异并同步');
- await app.waitFor('label:确认差异并同步',{state:'gone'});
+ await app.press('label:确认同步');
+ await app.waitFor('label:确认同步',{state:'gone'});
  expect(syncs.length).toBe(1);
  await app.waitFor('text:云端草稿已变化，请重新同步并确认当前版本。');
  await app.press('id:office-toolbar >> label:同步');
- await app.press('label:用本地版本覆盖云端草稿');
- await app.waitFor('label:确认差异并同步');
+ await app.press('label:覆盖草稿');
+ await app.waitFor('label:确认同步');
  expect(syncs[1].expectedCloudRevisionId).toBe('cloud-2');
  expect(syncs[1].reviewId).toBe(undefined);
 },60000);
@@ -279,7 +311,7 @@ test('host reconnect clears the offline banner',async()=>{
 test('changing shortcut settings updates live bindings and can disable or reset them',async()=>{
  const {bootstrap,network}=fixtures();
  let saved:Record<string,string|null>={};
- const app=await open('./App.tsx',{width:1440,height:960,network:{...network,
+ const app=await open('./App.tsx',{platform:'linux',width:1440,height:960,network:{...network,
   [base+'/api/bootstrap']:()=>({body:{...bootstrap,settings:{...bootstrap.settings,keybindings:saved}}}),
   ['POST '+base+'/api/rpc']:request=>{
    const input=JSON.parse(request.body??'{}');if(input.method==='settings.set')saved=input.params.keybindings;
@@ -290,9 +322,9 @@ test('changing shortcut settings updates live bindings and can disable or reset 
  await app.keyboard.press('ctrl+[');await app.waitFor('text:字体大小');
  await app.keyboard.press('ctrl+]');await app.waitFor('label:更改“新建任务”快捷键');
  await app.press('label:更改“新建任务”快捷键');
- await app.clear('label:快捷键组合');await app.type('label:快捷键组合','Ctrl+K');await app.press('label:保存快捷键');
+ await app.clear('label:快捷键组合');await app.paste('label:快捷键组合',{text:'Ctrl+K'});await app.press('label:保存快捷键');
  await app.waitFor('text:已分配给“搜索”。');
- await app.clear('label:快捷键组合');await app.type('label:快捷键组合','Ctrl+Shift+N');await app.press('label:保存快捷键');
+ await app.clear('label:快捷键组合');await app.paste('label:快捷键组合',{text:'Ctrl+Shift+N'});await app.press('label:保存快捷键');
  await app.waitUntil(()=>saved.newTask==='Mod+Shift+N');await app.waitFor('label:快捷键组合',{state:'gone'});
  await app.keyboard.press('ctrl+n');expect(app.shows('text:新建课件任务')).toBe(false);
  await app.keyboard.press('ctrl+shift+n');await app.waitFor('text:新建课件任务');await app.keyboard.press('escape');
@@ -341,9 +373,9 @@ test('capability list preserves original level filters, description search and r
 });
 
 
-test('saved stories stay in the overview while the current production view remains available',async()=>{
+test('story and script tabs are scoped to the source used for the task',async()=>{
  const {bootstrap,network}=fixtures();bootstrap.sessions.push(session);
- let task:any={taskType:'plain'};
+ let task:any={taskType:'plain',storyFirst:true};
  const story={revision:1,sha256:'story',approvedSha256:'story',bound:false,draft:{
   title:'森林教学故事',summary:'一段故事',setting:'森林',characters:[],objectives:[],beats:[],assumptions:[],
  }};
@@ -353,11 +385,17 @@ test('saved stories stay in the overview while the current production view remai
   [base+'/api/workflow?id=lesson']:()=>({body:{task,story,plan:task.taskType==='scene'?{title:'森林场景规划',sha256:'plan',pages:[]}:null}}),
  }});
  await app.waitFor('label:新建课件');await app.press('label:新建课件');
- await app.waitFor('label:查看已保存的教学故事');await app.press('label:查看已保存的教学故事');
- await app.waitFor('text:森林教学故事');expect(app.shows('id:presentation-workspace')).toBe(true);
- task={taskType:'scene'};
+ await app.waitFor('label:教学故事');await app.press('label:教学故事');
+ await app.waitFor('text:森林教学故事');
+ expect(app.shows('label:教学讲稿')).toBe(false);
+ task={taskType:'scene',creation:{mode:'script',scriptName:'森林讲稿.txt'},scriptPages:[{pageNumber:1,segments:['先看森林里的树。','再观察树下的影子。']}]};
  await app.waitFor('text:森林场景规划');
- expect(app.shows('text:森林教学故事')).toBe(true);
+ expect(app.shows('label:教学故事')).toBe(false);
+ await app.press('label:教学讲稿');await app.waitFor('id:teaching-script >> text:再观察树下的影子。');
+ await app.waitFor('id:teaching-script >> text:森林讲稿.txt · 1 页正文');
+ task={taskType:'scene',creation:{mode:'script'}};
+ await app.waitFor('label:教学讲稿',{state:'gone'});
+ await app.waitFor('id:courseware-workflow-scroll');
 });
 
 test('an older assessment-only task opens courseware planning',async()=>{
@@ -372,3 +410,34 @@ test('an older assessment-only task opens courseware planning',async()=>{
  expect(app.shows('label:Quiz 与互动')).toBe(false);
  expect(app.requests().some(request=>request.url.endsWith('/api/classroom'))).toBe(false);
 });
+
+test('paginated script previews its words and creates a scene task with the supplied body count',async()=>{
+ const {bootstrap,network}=fixtures();
+ const pages=[{pageNumber:1,segments:['圆没有角。','观察圆的边。']},{pageNumber:2,segments:['用手指画一个圆。']}];
+ let created:any;
+ const app=await open('./App.tsx',{width:1440,height:960,network:{...network,
+  ['POST '+base+'/api/courseware/script/pick/start']:{body:{requestId:'script'}},
+  ['POST '+base+'/api/courseware/script/pick/status']:{body:{name:'圆.md',pages}},
+  ['POST '+base+'/api/session/create']:(request:any)=>{created=JSON.parse(request.body);bootstrap.sessions.push(session);return {body:{session}};},
+  [base+'/api/workflow?id=lesson']:{body:{task:{taskType:'scene',scriptPages:pages}}},
+ }});
+ await app.waitFor('id:home-hero');
+ await app.press('label:＋ 新建任务');
+ await app.press('label:普通 PPT 生成');
+ await app.press('label:按讲解词生成');
+ expect(app.enabled('label:创建任务')).toBe(false);
+ await app.press('label:上传讲解词（TXT / Markdown）');
+ await app.waitFor('text:圆.md · 2 页正文，交互页另计。');
+ await app.press('label:讲解词第 2 页');
+ await app.waitFor('text:用手指画一个圆。');
+ await app.press('label:已有 PPT 导入');
+ expect(app.shows('label:讲解词第 2 页')).toBe(false);
+ await app.press('label:场景式课件生成');
+ await app.press('label:创建任务');
+ await app.waitUntil(()=>!!created);
+ expect(created.taskType).toBe('scene');expect(created.storyFirst).toBe(false);
+ expect(created.scriptPages).toEqual(pages);expect(created.educationContext.bodyPageLimit).toBe(2);
+ await app.waitFor('label:消息');
+ expect(app.value('label:消息')).toContain('保留原文和顺序');
+ expect(app.requests().some(request=>request.url.endsWith('/api/chat/input'))).toBe(false);
+},60000);

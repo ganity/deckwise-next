@@ -1,3 +1,4 @@
+import {authenticated} from './fixtures/desktop-auth.mjs';
 import {expect,open,test} from 'nsh/test';
 
 test('restored candidates retry a failed status request and check every batch',async()=>{
@@ -5,7 +6,7 @@ test('restored candidates retry a failed status request and check every batch',a
  const entries=Array.from({length:101},(_,i)=>({id:`${i+1}:0`,role:'toolResult',toolName:'ppt_propose_page_fade',text:JSON.stringify({kind:'page-fade',reviewState:'needs-review',applied:false,saved:false,baseline:{sessionId:'editor',coursewareProjectId:'project-1'},candidateId:`candidate-${i}`,outputSha256:'a'.repeat(64)})}));
  const calls:any[]=[];
  const app=await open('./App.tsx',{width:1200,height:800,network:{
-  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{id:1,name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:{status:'signedOut'}}},
+  [base+'/api/bootstrap']:{body:{settings:{theme:'light'},projects:[{id:1,name:'项目',path:session.projectPath}],sessions:[session],groups:[],providers:[],auth:authenticated}},
   ['POST '+base+'/api/rpc']:{body:{}},
   [base+'/api/chat/state?id='+session.id]:{body:{entries,busy:false,session,model:{mode:'managed',modelId:'real'},editor:{}}},
   ['POST '+base+'/api/chat/candidate-status']:(request:any)=>{const candidates=JSON.parse(request.body).candidates;calls.push(candidates);return calls.length===1?{status:503,body:{error:'busy'}}:{body:{candidates:candidates.map((item:any)=>({candidateId:item.candidateId,status:'rejected'}))}};},

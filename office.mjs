@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
@@ -5,6 +6,8 @@ import { basename, extname, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertPptEditorCommandResponse, coursewareTeachingProgress, hasEmbeddedTeaching, isCoursewareProject, readNativeTeachingPackage, savedTeachingProgress, sourcePreviewTarget, captureSourcePagePreview } from './backend/domain.mjs';
 import { nativeTeachingBridge } from './backend/native-teaching-bridge.mjs';
+import { optimizeOfficeLessonPlayback } from './backend/office-lesson-playback.mjs';
+import teachingCopy from './backend/office-teaching-copy-bundle.json' with {type:'json'};
 
 // The fixed WiseOffice build also uses this predicate to select object mapping, playback, and undo.
 const embeddedTeachingMode = 'function Ls(){return Fs().length>0}';
@@ -16,7 +19,11 @@ const committedSourceShapes = 'for(let r of e.cSld?.spTree??[]){let e=r.getUniNv
 const playbackGuard = '||!!le||!h.length||u||!!_e';
 const playbackButton = 'let r=je(e,n);r.dataset.previewCommand=t';
 const pageLoading = 'xe(n),p=t,c=!0,m||Ae(';
+const loadTeachingPage = 'await v;try{let g=w.then(';
 const sidebarRefresh = 'let t=xo.getContext(e),n=Ls()?Rs():void 0;if(n&&m';
+const sidebarRefreshStart = 'refresh:()=>{if(!(a||!o&&!s)){if(mt(),';
+const configureSidebar = 'Z9.theme&&document.documentElement.setAttribute(`data-ran-theme`,Z9.theme),Z9.teachingOpen!==void 0&&W9?.setOpen(Z9.teachingOpen)';
+const retryPageForMedia = 'if(D.length&&r&&!Ee()&&!_e&&!l&&!le&&!F&&!ve&&!M?.contains(N?.activeElement??null)){Ae(`${R(`teachingMediaReload`)}…`),await He(xo.getContext(e),n,!1);return}';
 // Saving during media adoption may refresh the sidebar before its busy flag clears.
 const sidebarOperationComplete = 'ge=void 0,n===x&&Pe()}};function Ne()';
 const skipEmptyLessonPage = 'if(!h.length)continue;let t=!1,a=new Promise';
@@ -27,18 +34,54 @@ const classroomViewEffect = '}},[e,x]);let M=d?.scenes.find(e=>e.id===p)';
 const quizSaveTarget = 'if(a.readOnly||a.page!==i||a.editGeneration!==r)throw Error(`Quiz target changed; refresh before saving`)';
 const quizSaveReadback = 'if(t.getContext(n).editGeneration!==r)throw Error(`Quiz page changed during image preparation`)';
 const sidebarCss = '.deckwise-teaching-sidebar[hidden] { display:none; }';
+const legacyTeachingEnglish = {
+  previewPreparing: 'Preparing the slideshow…',
+  previewReadingContent: 'Loading questions for this slide…',
+  previewReadingMedia: 'Preparing narration and media…',
+  previewStarting: 'Starting the slideshow…',
+  speechRegenerate: 'Regenerate audio',
+  ttsNoModels: 'No narration service is available. Ask your administrator to configure one.',
+  ttsBusy: 'Generating narration…',
+  speechReady: 'Audio ready',
+  ttsFailed: 'Audio generation failed. Try again.',
+  ttsUnknown: 'Submission is unconfirmed. Checking its status will not submit it again or create a new charge.',
+  ttsInsufficientPoints: 'Insufficient points. Add points and try again.',
+  speechGenerate: 'Generate audio',
+};
+// The pinned module predates the localized teaching copy in Document.
+function localizeTeachingModule(source) {
+  const start=source.indexOf('`MAIC 课堂互动`');
+  const last='`PPT 正在自动保存，完成后将同步教学时间轴。`';
+  const end=source.indexOf(last,start)+last.length;
+  if(start<0||end<=start)throw Error('WiseOffice 教学文案入口需要随内嵌模块更新');
+  const literals=Object.keys(teachingCopy).sort((a,b)=>b.length-a.length)
+    .map(value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+  const teaching=source.slice(start,end).replace(new RegExp(literals.join('|'),'g'),message=>{
+    const [en,zh]=teachingCopy[message];
+    return `(deckwiseEditorUsesEnglish ? ${en} : ${zh})`;
+  }).replace(/\bH6\.(\w+)/g,(expression,key)=>Object.hasOwn(legacyTeachingEnglish,key)
+    ?`(deckwiseEditorUsesEnglish ? ${JSON.stringify(legacyTeachingEnglish[key])} : ${expression})`
+    :expression);
+  return 'const deckwiseEditorUsesEnglish = new URLSearchParams(location.search).get("locale")?.split("-")[0] === "en";\n'
+    +source.slice(0,start)+teaching+source.slice(end);
+}
 
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".wasm": "application/wasm", ".png": "image/png", ".svg": "image/svg+xml", ".ttf": "font/ttf", ".woff2": "font/woff2", ".woff": "font/woff", ".jpg": "image/jpeg", ".ico": "image/x-icon" };
 
-export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly = false, sourcePath, expectedSha256, documentId = "demo", projectId = "deckwise-next", commitExport, nativeTeaching, savedTeaching, imported = false, editorImages = false, initialTheme = 'light', readonlyOrigin, onSave, beforeConnect, background = false }) {
+const catalogOperations = new Set(['tts:models', 'tts:list', 'media:list']);
+
+export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly = false, sourcePath, expectedSha256, documentId = "demo", projectId = "deckwise-next", commitExport, nativeTeaching, savedTeaching, imported = false, useEmbeddedTeaching = imported, editorImages = false, initialTheme = 'light', readonlyOrigin, onSave, beforeConnect, background = false }) {
   const assets = resolve(rootDir, "resources/wiseoffice");
   const sourceFile = resolve(rootDir, sourcePath ?? process.env.DECKWISE_NEXT_PPTX ?? "fixtures/demo.pptx");
   if (!sourceFile.startsWith(sourceRoot + sep) || extname(sourceFile).toLowerCase() !== ".pptx") throw new Error("Office source must be a project-local PPTX copy");
   const savedFile = resolve(dataDir, "edited.pptx");
   let moduleCode;
+  let sourceTeachingIntegration;
   const pending = new Map();
   const consumedRequests = new Set();
   const queue = [];
+  const catalogQueue = [];
+  const catalogRequest = new AsyncLocalStorage();
   let client;
   let ready = false;
   let failure = "";
@@ -70,7 +113,7 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
   let teachingRequestSequence = 0;
   const teaching = nativeTeaching && nativeTeachingBridge(async payload => {
     const owner = client;
-    const sequence = ++teachingRequestSequence;
+    const sequence = catalogRequest.getStore() ? undefined : ++teachingRequestSequence;
     const result = await nativeTeaching(payload);
     const project = result?.project ?? teachingProject;
     if (client === owner && sequence === teachingRequestSequence &&
@@ -89,7 +132,10 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
     if (!result?.savedClassroom) return result;
     const { savedClassroom: _savedClassroom, ...response } = result;
     return response;
-  }, (id, payload) => queue.push({type:'document:teaching-response', id, payload}), () => client);
+  }, (id, payload) => {
+    const commands = catalogRequest.getStore() ? catalogQueue : queue;
+    commands.push({type:'document:teaching-response', id, payload});
+  }, () => client);
 
   function status() {
     const connected = Boolean(client && Date.now() - client.seen < 2000);
@@ -108,21 +154,24 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
     teachingCarrier = undefined;
     classroomSave = undefined;
     for (const item of pending.values()) { clearTimeout(item.timer); item.reject(new Error("Editor disconnected; do not replay uncertain edits")); }
-    pending.clear(); consumedRequests.clear(); queue.length = 0; ready = false; client = undefined;
+    pending.clear(); consumedRequests.clear(); queue.length = 0; catalogQueue.length = 0; ready = false; client = undefined;
   }
 
   function command(type, payload, responseType, id = randomUUID()) {
     if (!client) return Promise.reject(new Error("Open the Office panel first"));
     if (pending.has(id)) return Promise.reject(new Error("Editor request is already pending"));
+    const catalogRead = type === 'document:get-context' || (type === 'document:native-teaching' &&
+      payload.operation === 'route' && ['open', 'media:list'].includes(payload.routeOperation));
+    const commands = catalogRead && catalogRequest.getStore() ? catalogQueue : queue;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
-        const queued = queue.findIndex((item) => item.id === id);
-        if (queued >= 0) queue.splice(queued, 1);
+        const queued = commands.findIndex((item) => item.id === id);
+        if (queued >= 0) commands.splice(queued, 1);
         reject(Object.assign(new Error(`Office request timed out (${type}); inspect its result before retrying`), {code:"OFFICE_TIMEOUT"}));
       }, 60_000);
       pending.set(id, { responseType, resolve, reject, timer });
-      queue.push({ type, payload, id });
+      commands.push({ type, payload, id });
     });
   }
 
@@ -158,7 +207,7 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
   }
 
   async function reviewedContext() {
-    if(!imageService)return context();
+    if(!imageService || catalogRequest.getStore())return context();
     const owner=client, binding=owner?.binding;
     if (!binding) throw Error('Editor disconnected');
     const asset=await imageService?.metadata() ?? null;
@@ -299,13 +348,13 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
       const expected = session.reopening ? reopeningSha256 ?? expectedSha256 : expectedSha256;
       if (expected && openedSha256 !== expected) throw new Error('候选课件内容已变化，请重新审阅');
       const nativeCarrier = await readNativeTeachingPackage(bytes);
-      const carrier = imported ? nativeCarrier : undefined;
+      const carrier = useEmbeddedTeaching ? nativeCarrier : undefined;
       const saved = hasEmbeddedTeaching(carrier) ? await savedTeaching?.() : undefined;
       if (client !== session) return;
       if (sourceSha256 && sourceSha256 !== openedSha256) savedRevision++;
       sourceSha256 = openedSha256; dirty = false;
       embeddedTeaching = hasEmbeddedTeaching(carrier, saved?.source.sha256 === openedSha256 ? saved : undefined);
-      if (commitExport && hasEmbeddedTeaching(nativeCarrier) && (!imported || embeddedTeaching))
+      if (commitExport && hasEmbeddedTeaching(nativeCarrier) && (!useEmbeddedTeaching || embeddedTeaching))
         lastSaved = { file: sourceFile, bytes: bytes.length, sha256: openedSha256 };
       else lastSaved = null;
       teachingCarrier = embeddedTeaching ? carrier : undefined;
@@ -368,9 +417,11 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
       client.seen = Date.now();
       if (url.pathname === "/api/editor/disconnect" && request.method === "POST") { if(!frozen)disconnect(); return sendJson(response, 200, { ok: true }); }
       if (url.pathname === "/api/editor/next" && request.method === "GET") {
-        const next=queue.shift();
+        const separateCatalog = url.searchParams.get('catalog') === '1';
+        const next = queue.shift() ?? (separateCatalog ? undefined : catalogQueue.shift());
+        const catalogCommand = separateCatalog ? catalogQueue.shift() : undefined;
         if(next?.type==='document:save'&&next.id===saveIntent?.id)saveIntent.sent=true;
-        return sendJson(response,200,{command:next??null});
+        return sendJson(response,200,{command:next??null,...(catalogCommand ? {catalogCommand} : {})});
       }
       if (url.pathname === "/api/editor/event" && request.method === "POST") {
         if (frozen) return sendJson(response, 409, { error: '课件正在重新打开' });
@@ -384,7 +435,8 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
         else if (message?.type === 'document:teaching-request' && teaching && ready && !readOnly) {
           // The sidebar can ask for its first page before its separate ready event arrives.
           teaching.ready();
-          void teaching.receive(message.id, message.payload, client);
+          const isCatalog = catalogOperations.has(message.payload?.operation);
+          void catalogRequest.run(isCatalog, () => teaching.receive(message.id, message.payload, client));
         }
         else if (event.type === 'export-metadata') {
           if (!saveIntent?.sent || saveIntent.id!==event.id || saveIntent.owner!==client || saveIntent.exporting) throw new Error('没有匹配的保存请求');
@@ -456,9 +508,18 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
       response.end(request.method === "HEAD" ? undefined : readonlyOrigin?html.replace("frame-src 'self' blob:;",`frame-src 'self' blob: ${readonlyOrigin};`):html);
     } else {
       if (nativeTeaching && /^\/assets\/module-[\w-]+\.js$/.test(url.pathname)) {
+        sourceTeachingIntegration ??= readFile(resolve(assets, 'deckwise-maic-integration.json'), 'utf8').then(
+          text => JSON.parse(text).teachingIntegration === 'source',
+          error => { if (error.code === 'ENOENT') return false; throw error; },
+        );
+        if (await sourceTeachingIntegration) {
+          response.writeHead(200, {'content-type':'text/javascript', 'cache-control':'no-store'});
+          response.end(request.method === 'HEAD' ? undefined : await readFile(path));
+          return true;
+        }
         if (!moduleCode) {
           const source = await readFile(path, 'utf8');
-          if ([embeddedTeachingMode,sourceShapeTree,openedSourceShapes,savedShapeLineage,committedSourceShapes,playbackGuard,playbackButton,pageLoading,sidebarRefresh,sidebarOperationComplete,skipEmptyLessonPage,embeddedOpen,quizPlaybackMode,classroomEditorKey,classroomViewEffect,quizSaveTarget,quizSaveReadback,sidebarCss].some(marker=>source.split(marker).length !== 2))
+          if ([embeddedTeachingMode,sourceShapeTree,openedSourceShapes,savedShapeLineage,committedSourceShapes,playbackGuard,playbackButton,pageLoading,loadTeachingPage,sidebarRefreshStart,sidebarRefresh,configureSidebar,retryPageForMedia,sidebarOperationComplete,skipEmptyLessonPage,embeddedOpen,quizPlaybackMode,classroomEditorKey,classroomViewEffect,quizSaveTarget,quizSaveReadback,sidebarCss].some(marker=>source.split(marker).length !== 2))
             throw Error('WiseOffice 教学入口需要随内嵌模块更新');
           // Canonical Quiz pages can have assessment content without a native speech action.
           moduleCode = 'import {primeTeachingPlayback} from "/deckwise-runtime/teaching-preview.mjs?v=5";\n' + source.replace(embeddedTeachingMode, activeTeachingMode)
@@ -469,8 +530,8 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
             .replace(playbackGuard,'||!!le||(e.dataset.previewCommand!==`lesson`&&!h.length&&!m.assessment&&!m.embeddedAssessment)||u||!!_e')
             .replace(playbackButton,'let r=je(e,()=>{if(t===`play`||t===`show`||t===`lesson`)primeTeachingPlayback();n()});r.dataset.previewCommand=t')
             .replace(skipEmptyLessonPage,'if(!h.length&&!m.assessment&&!m.embeddedAssessment)continue;let t=!1,a=new Promise')
-            .replace(embeddedOpen,'if(Ls()&&!e.startsWith(`editor-image:`)){let native=await ac(e,n,r.page??1);if(native&&!native.value?.nativeService){if(e!==`open`)return native.value;let host=await new Promise((resolve,reject)=>{let id=crypto.randomUUID(),timer=setTimeout(()=>{Se.delete(id);reject(Error(`Teaching request timed out`))},6e4);Se.set(id,{resolve,reject,timer});t(`document:teaching-request`,{operation:e,args:n,context:r},id)});if(host?.project?.source?.sha256!==native.value?.project?.source?.sha256||host.pageNumber!==native.value.pageNumber||host.project.pages.length!==native.value.project.pages.length)throw Error(`Native assessment source changed; reload teaching`);return {...native.value,...(host.assessment?{assessment:host.assessment}:{}),...(host.embeddedAssessment?{embeddedAssessment:host.embeddedAssessment}:{})}}}return new Promise')
-            .replace(quizPlaybackMode,'onMode(e){if(_()){ue=e;if(e===`playing`&&k)Ae(`正在播放题目语音`);Ne()}}')
+            .replace(embeddedOpen,'if(Ls()&&e!==`lesson:prepare`&&!e.startsWith(`editor-image:`)){let native=await ac(e,n,r.page??1);if(native&&!native.value?.nativeService){if(e!==`open`)return native.value;let host=await new Promise((resolve,reject)=>{let id=crypto.randomUUID(),timer=setTimeout(()=>{Se.delete(id);reject(Error(`Teaching request timed out`))},6e4);Se.set(id,{resolve,reject,timer});t(`document:teaching-request`,{operation:e,args:n,context:r},id)});if(host?.project?.source?.sha256!==native.value?.project?.source?.sha256||host.pageNumber!==native.value.pageNumber||host.project.pages.length!==native.value.project.pages.length)throw Error(`Native assessment source changed; reload teaching`);return {...native.value,...(host.assessment?{assessment:host.assessment}:{}),...(host.embeddedAssessment?{embeddedAssessment:host.embeddedAssessment}:{})}}}return new Promise')
+            .replace(quizPlaybackMode,'onMode(e){if(_()){ue=e;if(e===`playing`&&k)Ae(deckwiseEditorUsesEnglish ? `Playing the question audio.` : `正在播放题目语音`);Ne()}}')
             .replace(quizSaveTarget,quizSaveTarget.replace('a.page!==i','a.page!==(e.selectedPage??i)'))
             .replace(quizSaveReadback,quizSaveReadback.replace('t.getContext(n).editGeneration!==r','t.getContext(n).editGeneration!==r||t.getContext(n).page!==(e.selectedPage??i)'))
             // Acknowledged saves update the classroom version without remounting its undo stack.
@@ -485,9 +546,42 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
               },[r,navigationVersion,l,y]);
               let M=d?.scenes.find(e=>e.id===p)`)
             .replace(pageLoading,'xe(n),p=t,c=!0,Pe(),m||Ae(')
-            .replace(sidebarRefresh,'let t=xo.getContext(e),n=Ls()?Rs():void 0;if(p?.page===t.page&&(l&&I||ve||le||ue===`waiting_interaction`)){if(l&&I)p=t;return}if(n&&m')
+            // Show the saved narration while the Host resolves the editable view and any assessment.
+            .replace(loadTeachingPage,`await v;
+              if(!n&&!o&&!a&&u===x&&Ls()){
+                try{
+                  const local=(await ac("open",{},t.page??1))?.value;
+                  const current=xo.getContext(e);
+                  if(!a&&u===x&&current.page===t.page&&local?.pageNumber===t.page){
+                    const page=local.project.pages.find(page=>page.pageId===local.pageId);
+                    const narration=local.assessment||local.embeddedAssessment
+                      ? []
+                      : page?.actions.filter(action=>action.type==="speech")??[];
+                    m=narration.length?local:null;
+                    h=structuredClone(narration);
+                    g=JSON.stringify(h);
+                    E=null;
+                    _=null;
+                    b=y="";
+                    lt();
+                  }
+                }catch{/* The authoritative read reports errors. */}
+              }
+              try{let g=w.then(`)
+            // Hidden native WebViews can retain "visible" document state with a zero-sized viewport.
+            .replace(sidebarRefreshStart,'refresh:()=>{if(!innerWidth||!innerHeight)return;if(!(a||!o&&!s)){if(mt(),')
+            .replace(sidebarRefresh,`let t=xo.getContext(e),n=Ls()?Rs():void 0;
+              if(c&&p?.page===t.page)return;
+              if(p?.page===t.page&&(l&&I||ve||le||ue===\`waiting_interaction\`)){if(l&&I)p=t;return}
+              if(n&&m`)
+            .replace(configureSidebar,`t.theme!==void 0&&document.documentElement.getAttribute("data-ran-theme")!==t.theme&&
+              document.documentElement.setAttribute("data-ran-theme",t.theme),
+              t.teachingOpen!==void 0&&W9?.setOpen(t.teachingOpen)`)
+            // Catalog failures already have their own status and do not invalidate the page.
+            .replace(retryPageForMedia,'')
             .replace(sidebarOperationComplete,'ge=void 0,!a&&Pe()}};function Ne()')
             .replace(sidebarCss,sidebarCss+'\n[data-teaching-quiz] [data-classroom-instant-layout] .grid { grid-template-columns:minmax(0,1fr)!important; }');
+          moduleCode = localizeTeachingModule(optimizeOfficeLessonPlayback(moduleCode));
         }
         response.writeHead(200, {'content-type':'text/javascript', 'cache-control':'no-store'});
         response.end(request.method === 'HEAD' ? undefined : moduleCode);
@@ -501,6 +595,24 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
     return true;
   }
 
+  async function renderSavedPages(page, modes, signal, assertCurrent) {
+    if(!readOnly||!status().ready||dirty||saving)throw Error('请从已保存课件开启只读预览');
+    const owner=client,current=await context();
+    const target=sourcePreviewTarget(current,sourceSha256,page);
+    const previews=[];
+    for(const omit of modes){
+      signal.throwIfAborted();await assertCurrent();
+      const {pngBase64,...result}=await command('document:render-page-preview',{binding:owner.binding,editGeneration:current.editGeneration,page,...(omit?{omitNativeText:true}:{})},'document:page-preview');
+      await assertCurrent();signal.throwIfAborted();
+      if(owner!==client||typeof pngBase64!=='string'||pngBase64.length>12*1024*1024)throw Error('只读预览已变化');
+      previews.push(await captureSourcePagePreview({...result,png:Buffer.from(pngBase64,'base64')},target,omit,signal));
+    }
+    const after=await context();
+    if(owner!==client||after.editGeneration!==current.editGeneration||
+      JSON.stringify(sourcePreviewTarget(after,sourceSha256,page))!==JSON.stringify(target))throw Error('只读预览已变化');
+    return {previews,pageCount:current.pageLineage.openedPageTokens.length};
+  }
+
   return {
     handle, status, save, savedResult, getContext:reviewedContext,
     async openReadonlyRenderer(url,id) {
@@ -511,22 +623,13 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
     closeReadonlyRenderer(id) {
       if(client)queue.push({type:'deckwise:readonly-renderer-close',payload:{id}});
     },
+    async renderSavedPage(page,signal,assertCurrent) {
+      return (await renderSavedPages(page,[false],signal,assertCurrent)).previews[0];
+    },
     async renderSavedPagePair(page,signal,assertCurrent) {
-      if(!readOnly||!status().ready||dirty||saving)throw Error('请从已保存课件开启只读预览');
-      const owner=client,current=await context();
-      const target=sourcePreviewTarget(current,sourceSha256,page);
-      const render=async omit=>{
-        signal.throwIfAborted();await assertCurrent();
-        const {pngBase64,...result}=await command('document:render-page-preview',{binding:owner.binding,editGeneration:current.editGeneration,page,...(omit?{omitNativeText:true}:{})},'document:page-preview');
-        await assertCurrent();signal.throwIfAborted();
-        if(owner!==client||typeof pngBase64!=='string'||pngBase64.length>12*1024*1024)throw Error('只读预览已变化');
-        return captureSourcePagePreview({...result,png:Buffer.from(pngBase64,'base64')},target,omit,signal);
-      };
-      const normal=await render(false),textless=await render(true),after=await context();
-      if(owner!==client||after.editGeneration!==current.editGeneration||
-        JSON.stringify(sourcePreviewTarget(after,sourceSha256,page))!==JSON.stringify(target)||
-        normal.image.width!==textless.image.width||normal.image.height!==textless.image.height)throw Error('只读预览已变化');
-      return {normal,textless,pageCount:current.pageLineage.openedPageTokens.length};
+      const {previews:[normal,textless],pageCount}=await renderSavedPages(page,[false,true],signal,assertCurrent);
+      if(normal.image.width!==textless.image.width||normal.image.height!==textless.image.height)throw Error('只读预览已变化');
+      return {normal,textless,pageCount};
     },
     async nativeTeachingRoute(operation,args,page,canDispatch) {
       const owner=client;
@@ -547,6 +650,11 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
       if(owner===client&&['write','adopt-audio','assessment-insert'].includes(operation)&&result?.routed)dirty=true;
       if(owner!==client||!canDispatch())throw Error('编辑器会话已改变');
       if(!result?.routed)return undefined;
+      const project = result.routed.value?.project;
+      if (operation === 'open' && Array.isArray(project?.pages)) {
+        result.routed.value.project = { ...project, pages: project.pages.map(
+          ({ assessmentKind: _assessmentKind, manualAssessment: _manualAssessment, ...page }) => page) };
+      }
       return operation==='narration-context'?{value:{...result.routed.value,editor:before}}:result.routed;
     },
     usesEmbeddedTeaching: () => embeddedTeaching,
