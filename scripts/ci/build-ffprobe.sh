@@ -2,14 +2,14 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-extra_flags=()
+set --
 case "$(uname -s)" in
   Linux) platform=linux; jobs=$(nproc); executable=ffprobe ;;
   Darwin) platform=macos; jobs=$(sysctl -n hw.logicalcpu); executable=ffprobe ;;
   *_NT-*)
     [[ "${MSYSTEM:-}" == UCRT64 ]] || { echo 'Use the MSYS2 UCRT64 shell to build ffprobe.' >&2; exit 1; }
     platform=windows; jobs=$(nproc); executable=ffprobe.exe
-    extra_flags=(--target-os=mingw32 --extra-ldflags=-static)
+    set -- --target-os=mingw32 --extra-ldflags=-static
     ;;
   *) echo 'Use Linux, macOS or the MSYS2 UCRT64 shell to build ffprobe.' >&2; exit 1 ;;
 esac
@@ -43,7 +43,7 @@ cd "ffmpeg-$version"
 ./configure --disable-autodetect --disable-network --disable-debug --disable-doc \
   --disable-x86asm --enable-small --disable-ffmpeg --disable-ffplay \
   --disable-avdevice --disable-avfilter --disable-swscale --disable-encoders --disable-muxers \
-  "${extra_flags[@]}"
+  "$@"
 make -j"$jobs" "$executable"
 ./"$executable" -version
 mkdir -p "$destination"
