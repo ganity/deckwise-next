@@ -1,6 +1,7 @@
 // Installed as start.mjs at the root of the distribution.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { access, cp, mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -76,7 +77,8 @@ try {
       '.tools/business/scene-preview/preview.js', '.tools/business/teaching-preview.mjs']) {
       await access(join(root, input));
     }
-    const workerRequire = createRequire(join(root, '.tools/business/pptx-worker/pptx-worker.mjs'));
+    const worker = join(root, '.tools/business/pptx-worker/pptx-worker.mjs');
+    const workerRequire = createRequire(worker);
     assert(workerRequire('sharp').versions.vips);
     assert.equal(workerRequire('@napi-rs/canvas').createCanvas(1, 1).width, 1);
     const post = async (route, input) => {
@@ -105,18 +107,29 @@ try {
     await checkPython([join(pptScripts, 'svg_quality_checker.py'), project.path, '--canonical-authoring', '--stage', 'final', '--json']);
     const exported = join(project.path, 'smoke.pptx');
     await checkPython([join(pptScripts, 'svg_to_pptx.py'), project.path, '-o', exported]);
-    const { jobId } = await post('/api/import', { sessionId, path: exported });
-    const deadline = Date.now() + 90_000;
-    let job;
-    do {
-      assert(Date.now() < deadline, 'Packaged PPTX worker timed out');
-      await new Promise(resolve => setTimeout(resolve, 100));
-      job = await post('/api/import/status', { jobId });
-    } while (job.status === 'RUNNING');
-    assert.equal(job.status, 'SUCCEEDED', JSON.stringify(job));
-    await post('/api/import/open', { sessionId, jobId });
-    const editor = await post('/api/editor/open', { sessionId });
-    assert((await fetch(editor.url)).ok, 'Packaged editor could not open the imported file');
+    if (process.platform === 'linux' && process.arch === 'x64') {
+      const { jobId } = await post('/api/import', { sessionId, path: exported });
+      const deadline = Date.now() + 90_000;
+      let job;
+      do {
+        assert(Date.now() < deadline, 'Packaged PPTX worker timed out');
+        await new Promise(resolve => setTimeout(resolve, 100));
+        job = await post('/api/import/status', { jobId });
+      } while (job.status === 'RUNNING');
+      assert.equal(job.status, 'SUCCEEDED', JSON.stringify(job));
+      await post('/api/import/open', { sessionId, jobId });
+      const editor = await post('/api/editor/open', { sessionId });
+      assert((await fetch(editor.url)).ok, 'Packaged editor could not open the imported file');
+    } else {
+      // The Host's resource-limited import endpoint currently supports Linux x64.
+      const output = join(directory, 'worker-output');
+      await promisify(execFile)(process.execPath, [worker, exported, output], { timeout: 90_000 });
+      const report = JSON.parse(await readFile(join(output, 'result.json'), 'utf8'));
+      const ir = JSON.parse(await readFile(join(output, 'slide-ir.json'), 'utf8'));
+      assert(report.status === 'PARSED' && ir.pages.length > 0, 'Packaged PPTX worker returned no slides');
+      assert.equal(report.sourceSha256, createHash('sha256').update(await readFile(exported)).digest('hex'));
+      console.log(`Bundled PPTX worker parsed ${ir.pages.length} slides`);
+    }
   } else {
     const ui = spawn(executable, [], { cwd: dirname(executable), stdio: 'inherit' });
     const stop = () => ui.kill();

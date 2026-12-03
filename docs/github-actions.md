@@ -17,6 +17,8 @@
 - Windows 运行 `DeckWise-Next-<版本>-windows-x64-Setup.exe`，完成后从开始菜单启动。安装在当前用户的 `AppData\Local\Programs\DeckWise Next`，可以通过 Windows 设置卸载。CI 实际安装、运行课件检查并卸载。Windows 安装文件尚未配置代码签名。
 - Linux 解压后运行顶层的 `DeckWise Next.sh`。桌面需要 GTK 4、WebKitGTK 6 和图形会话。
 
+安装检查会导出一份 PPTX。Linux x64 通过 Host 导入并在编辑器中打开，macOS 和 Windows 直接验证包内的解析 worker。Host 的限额导入接口目前仍只支持 Linux x64。
+
 ## 构建来源和权限
 
 [构建动作](../.github/actions/prepare-next/action.yml) 按 [配对提交](../resources/wiseoffice-source.json) 获取 ganity/deckwise 和 ganity/document。WiseOffice 从这两个版本生成，PPTX worker 在各平台构建并逐文件核对哈希。NSH 使用带 SHA-256 的指定版本。依赖目录、编译结果、安装包及用户会话均留在 Git 之外。
