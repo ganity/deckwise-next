@@ -32,7 +32,7 @@ Section
   RMDir /r "$INSTDIR\app.next"
   SetOutPath "$INSTDIR\app.next"
   ClearErrors
-  File /r "${PAYLOAD}/*"
+  File /r "${PAYLOAD}\*.*"
   IfErrors failed
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"

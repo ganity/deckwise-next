@@ -60,7 +60,7 @@ export async function packageInstaller({ dir, temp, unpacked, native, name, labe
   run(existsSync(sevenZip) ? sevenZip : '7z', ['a', '-tzip', updateArchive, basename(dir)], temp);
   const artifact = label + '-Setup.exe';
   const nsis = join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'NSIS', 'makensis.exe');
-  run(existsSync(nsis) ? nsis : 'makensis.exe', ['-WX', '-NOCD', `-DPAYLOAD=${basename(dir)}`, `-DOUTPUT=${artifact}`,
+  run(existsSync(nsis) ? nsis : 'makensis.exe', ['-WX', `-DPAYLOAD=${dir}`, `-DOUTPUT=${join(temp, artifact)}`,
     join(import.meta.dirname, 'desktop-installer.nsi')], temp);
 
   if (process.env.GITHUB_ACTIONS === 'true') {
