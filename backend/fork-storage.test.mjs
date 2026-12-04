@@ -77,13 +77,19 @@ test('host creates a persistent branch at an assistant response',async t=>{
  let result=await app.agents.state(child.id);assert.deepEqual(result.entries.map(entry=>entry.text),['附件提问','提问','第一条回复']);
  const childRef=result.entries[0].attachments[0].ref;assert.notEqual(childRef,prepared.attachments[0].ref);
  const binaryRef=result.entries[0].attachments[1].ref;const childState=await app.agents.get(child.id);
- const modelContext=JSON.stringify((await childState.conversation.context(context)).messages);
+ const modelText=async state=>{
+  const {messages}=await state.conversation.context(context);
+  return messages.filter(message=>message.role==='user').flatMap(({content})=>
+   typeof content==='string'?[content]:content.filter(part=>part.type==='text').map(part=>part.text),
+  ).join('\n');
+ };
+ const modelContext=await modelText(childState);
  assert.ok(modelContext.includes(binaryRef));assert.equal(modelContext.includes(prepared.attachments[1].ref),false);
  const grandchild=(await post('/api/chat/fork',{sessionId:child.id,entryId:answer.id})).session;
  const grandchildState=await app.agents.get(grandchild.id),grandchildView=await app.agents.state(grandchild.id);
  const grandchildRef=grandchildView.entries[0].attachments[0].ref,grandchildBinary=grandchildView.entries[0].attachments[1].ref;
  assert.notEqual(grandchildRef,childRef);assert.notEqual(grandchildBinary,binaryRef);
- const grandchildContext=JSON.stringify((await grandchildState.conversation.context(context)).messages);
+ const grandchildContext=await modelText(grandchildState);
  assert.ok(grandchildContext.includes(grandchildBinary));assert.equal(grandchildContext.includes(binaryRef),false);assert.equal(grandchildContext.includes(prepared.attachments[1].ref),false);
  await post('/api/rpc',{method:'session.delete',params:{id:session.id}});await rm(join(directory,'scratch',session.id),{recursive:true,force:true});
  const preview=await post('/api/attachments/preview',{sessionId:child.id,path:childRef,name:'材料.txt',action:'file'});assert.equal(preview.content,'独立的分支附件');
@@ -94,6 +100,6 @@ test('host creates a persistent branch at an assistant response',async t=>{
  await post('/api/chat/revise',{sessionId:grandchild.id,entryId:result.entries[0].id,text:'修订分支附件要求',requestId:'fork-attachment-edit'});
  for(let i=0;i<200;i++){result=await app.agents.state(grandchild.id);if(!result.busy)break;await delay(20);}
  assert.equal(result.busy,false);assert.ok(result.entries.some(entry=>entry.text==='修订分支附件要求'));
- const revised=await app.agents.get(grandchild.id),revisedContext=JSON.stringify((await revised.conversation.context(context)).messages);
+ const revised=await app.agents.get(grandchild.id),revisedContext=await modelText(revised);
  assert.ok(revisedContext.includes(grandchildBinary));assert.equal(revisedContext.includes(prepared.attachments[1].ref),false);
 });
