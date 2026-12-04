@@ -66,6 +66,11 @@ function checked(value: Journal, intentId?: string): Journal {
     throw new Error("COURSEWARE_SCENE_IMAGE_INVALID_JOURNAL");
   return value;
 }
+function masterReviewed(j: Journal): boolean {
+  return !!j.intent.asset && j.intent.masterReview?.status === "passed" &&
+    j.intent.masterReview.assetSha256 === j.intent.asset.sha256;
+}
+
 function view(j: Journal, task: CoursewareImageTask | null = null): CoursewareSceneImageView {
   return { intentId: j.intent.intentId, planSha256: j.intent.planSha256, pageId: j.intent.pageId,
     ...(j.intent.request.kind === "image-layers" ? { decomposition: true } : {}),
@@ -78,6 +83,7 @@ function view(j: Journal, task: CoursewareImageTask | null = null): CoursewareSc
       ...(j.intent.asset.layerMetadata ? { layerMetadata: j.intent.asset.layerMetadata } : {}),
       ...(j.intent.asset.sourceZIndex === undefined ? {} : { sourceZIndex: j.intent.asset.sourceZIndex }) } : null,
     selected: j.intent.selected ?? false,
+    ...(masterReviewed(j) ? { masterReviewed: true } : {}),
     task: task && { state: task.state, feeState: task.feeState, reservedPoints: task.reservedPoints,
       actualPoints: task.actualPoints, errorCode: task.errorCode,
       ...(task.upstreamResponse ? { upstreamResponse: task.upstreamResponse } : {}) } };
@@ -138,7 +144,7 @@ export class CoursewareSceneImages {
     const asset = selected?.intent.asset;
     const plan = await this.approved(c.host, c.scope.sessionId, j.intent.planSha256);
     const firstVisualPage = plan.pages.find(page => !page.quiz && !page.teaching?.question);
-    if (!selected?.current || !selected.intent.selected || selected.intent.planSha256 !== j.intent.planSha256 ||
+    if (!selected?.current || !(selected.intent.selected || j.intent.request.kind === "image-layers" && masterReviewed(selected)) || selected.intent.planSha256 !== j.intent.planSha256 ||
         selected.intent.pageId !== ((j.intent.target?.kind ?? "visualMaster") === "visualMaster" ? firstVisualPage?.pageId : j.intent.pageId) ||
         selected.intent.intentId === j.intent.intentId || (selected.intent.target?.kind ?? "visualMaster") !== "visualMaster" ||
         !asset || asset.sha256 !== ref.sha256 || asset.mimeType !== ref.mimeType || asset.byteLength !== ref.byteLength)
@@ -187,7 +193,7 @@ export class CoursewareSceneImages {
       if (!clean || !all.filter(peer => peer.intentId.startsWith(`${clean.intentId}-layer-`)).every(peer => rows.some(selected => selected.intentId === peer.intentId)) ||
           !rows.some(master => master.target.kind === "visualMaster" && master.intentId === clean.referenceImage?.intentId && master.asset?.sha256 === clean.referenceImage.sha256) ||
           rows.some(layer => layer.pageId === clean.pageId && layer.target.kind === "layer" && !layer.intentId.startsWith(`${clean.intentId}-layer-`)))
-        throw new Error("COURSEWARE_SCENE_GENERATION_DECOMPOSITION_CHANGED");
+        throw new Error(`COURSEWARE_SCENE_GENERATION_DECOMPOSITION_CHANGED (${row.pageId}): Advance the saved cleanPlate for the reviewed master on this page before compiling`);
     }
     for (const page of plan.pages.filter(page => !page.quiz && !page.teaching?.question)) {
       const assets = rows.filter(row => row.pageId === page.pageId);
@@ -272,7 +278,7 @@ export class CoursewareSceneImages {
     if ((chosen.layerDecomposition || ids.length) && referenceIntentId) {
       const archived = await c.host.call<Journal & { path: string }>("courseware.sceneImage.asset.get", { ...c.scope, intentId: referenceIntentId });
       const reference = checked(archived, referenceIntentId);
-      if (!reference.current || !reference.intent.selected || !reference.intent.asset) throw new Error("COURSEWARE_SCENE_IMAGE_REFERENCE_CHANGED");
+      if (!reference.current || !(reference.intent.selected || chosen.layerDecomposition && masterReviewed(reference)) || !reference.intent.asset) throw new Error("COURSEWARE_SCENE_IMAGE_REFERENCE_CHANGED");
       const bytes = await readSceneImageAsset(archived.path, reference.intent.asset, { kind: "visualMaster" });
       if (chosen.layerDecomposition) referenceInput = { sourceSha256: reference.intent.asset.sha256, bytesBase64: (await sceneDecompositionReference(bytes, reference.intent.asset)).toString("base64") };
       else { cover = bytes; coverHash = reference.intent.asset.sha256; }
@@ -596,11 +602,12 @@ export class CoursewareSceneImages {
     return { image: view(j), dataUrl: `data:${asset.mimeType};base64,${bytes.toString("base64")}` };
   }
 
-  async adopt(value: unknown): Promise<CoursewareSceneImageView[]> {
+  async adopt(value: unknown, canDispatch?: () => boolean): Promise<CoursewareSceneImageView[]> {
     if (!value || typeof value !== "object" || !Object.hasOwn(value, "expectedSelectedIntentId") ||
         (Reflect.get(value, "expectedSelectedIntentId") !== null && !id(Reflect.get(value, "expectedSelectedIntentId"))))
       throw new Error("COURSEWARE_SCENE_IMAGE_INVALID_REQUEST");
-    const { expectedSelectedIntentId, ...payload } = value as Record<string, unknown>;
+    const { expectedSelectedIntentId, expectedMasterIntentId, ...payload } = value as Record<string, unknown>;
+    if (expectedMasterIntentId !== undefined && !id(expectedMasterIntentId)) throw new Error("COURSEWARE_SCENE_IMAGE_INVALID_REQUEST");
     const p = input(payload, ["intentId"]), c = this.context(p);
     const archived = await c.host.call<Journal & { path: string }>("courseware.sceneImage.asset.get", c.scope);
     const j = checked(archived, p.intentId), target = view(j).target, asset = j.intent.asset;
@@ -611,8 +618,8 @@ export class CoursewareSceneImages {
     if (target.kind === "visualMaster" && !j.intent.selected) {
       const page = plan.pages.find(page => page.pageId === j.intent.pageId);
       if (!page || !this.reviewMaster) throw new Error("Visual master acceptance requires a page image reviewer");
-      const firstReview = expectedSelectedIntentId === null &&
-        page === plan.pages.find(page => !page.quiz && !page.teaching?.question);
+      const isCover = page === plan.pages.find(page => !page.quiz && !page.teaching?.question);
+      const firstReview = isCover && expectedSelectedIntentId === null;
       const assertCoverCandidate = async () => {
         if (!firstReview && (await this.list({sessionId:p.sessionId})).filter(row => row.current && row.planSha256 === plan.sha256 && row.pageId === page.pageId && row.target.kind === "visualMaster" && row.asset).at(-1)?.intentId !== p.intentId)
           throw new Error("Newer page master exists; review the current image");
@@ -629,11 +636,21 @@ export class CoursewareSceneImages {
       if (review.status === "rejected") throw new Error(review.error ?? `COURSEWARE_SCENE_MASTER_REJECTED (${page.pageId})`);
       if (review.status !== "passed") {
         if (review.status !== "claimed" || !review.token) throw new Error("COURSEWARE_SCENE_MASTER_REVIEW_STATE_INVALID");
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(new Error(
+          `COURSEWARE_SCENE_MASTER_REVIEW_TIMEOUT (${page.pageId}): 图片已保存，可继续审核原图 ${p.intentId}`)), 75_000);
+        const guard = setInterval(() => {
+          try {
+            c.assertCurrent();
+            if (canDispatch && !canDispatch()) throw new Error("Courseware image review was cancelled; advance the saved image to resume");
+          } catch (error) { controller.abort(error); }
+        }, 100);
         try {
           await this.reviewMaster({ sessionId: p.sessionId, planSha256: plan.sha256, assetSha256: asset.sha256, pageNumber: plan.pages.indexOf(page)+1, page, nativeText,
             image: asset.mimeType === "image/png" ? { assetIds: [p.intentId], bytes, width: asset.width, height: asset.height, sha256: asset.sha256 } :
               await sceneImageForCompiler({ intentId: p.intentId, asset, target, bytes }, { width: 1280, height: 800 }),
-            instructions, signal: AbortSignal.timeout(180_000) });
+            instructions, signal: controller.signal });
+          controller.signal.throwIfAborted();
           c.assertCurrent();
           await this.approved(c.host, p.sessionId, j.intent.planSha256);
           await assertCoverCandidate();
@@ -643,15 +660,21 @@ export class CoursewareSceneImages {
             status: error instanceof Error && /COURSEWARE_SCENE_MASTER_REJECTED/u.test(error.message) ? "rejected" : "retryable",
             error: error instanceof Error ? error.message.slice(0, 1000) : String(error).slice(0, 1000) });
           throw error;
+        } finally {
+          clearTimeout(timeout);
+          clearInterval(guard);
         }
       } else {
         c.assertCurrent();
         await this.approved(c.host, p.sessionId, j.intent.planSha256);
         await assertCoverCandidate();
       }
+      if (!isCover && expectedSelectedIntentId !== null) return this.list({ sessionId: p.sessionId });
     }
     c.assertCurrent();
-    checked(await c.host.call<Journal>("courseware.sceneImage.asset.adopt", { ...c.scope, expectedSelectedIntentId }), p.intentId);
+    checked(await c.host.call<Journal>("courseware.sceneImage.asset.adopt", {
+      ...c.scope, expectedSelectedIntentId, ...(expectedMasterIntentId ? { expectedMasterIntentId } : {}),
+    }), p.intentId);
     c.assertCurrent();
     return this.list({ sessionId: p.sessionId });
   }

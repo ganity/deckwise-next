@@ -122,7 +122,7 @@ export function savedContentReview(input: {
     const {actions,focus,...artwork}=page;
     return createHash("sha256").update(JSON.stringify([contentReviewRule,taskType,artwork])).digest("hex");
   }
-  async function evidence(canDispatch: () => boolean, pageNumbers?: number[], audioOnly=false) {
+  async function evidence(canDispatch: () => boolean, pageNumbers?: number[], audioOnly=false, voiceRequest?: Record<string, unknown>) {
     input.assertEditorSaved();
     if (!canDispatch()) throw new Error("Content review owner changed");
     // Opening the native classroom acquires its own saved-project read.
@@ -130,12 +130,23 @@ export function savedContentReview(input: {
     return saved.withSaved(sessionId, canDispatch, async source => {
       const {host, project} = source;
       const check = async () => { await source.check(); if (!canDispatch()) throw new Error("Content review owner changed"); input.assertEditorSaved(); };
-      const raw = await host.call<ReviewMapping>(
-        "courseware.project.context",{sessionId,projectId:project.projectId});
-      await check();
       const selected = pageNumbers ?? project.pages.map((_,index)=>index+1);
       if (!selected.length || selected.length>5 || new Set(selected).size!==selected.length || selected.some(n=>!Number.isSafeInteger(n)||n<1||n>project.pages.length))
         throw new Error("Invalid course review page selection");
+      if (voiceRequest) {
+        if (voiceRequest.sourceSha256 !== project.source.sha256) throw Error("Saved source changed before TTS; read the current page");
+        if (project.taskType !== "import" || source.scriptPackage) {
+          const page = project.pages[selected[0] - 1];
+          const ids = voiceRequest.actionIds ?? [voiceRequest.actionId];
+          const speechIds = page.actions.filter(action => action.type === "speech" && action.text.trim()).map(action => action.id);
+          if (!Array.isArray(ids) || !ids.length || ids.length > 100 || new Set(ids).size !== ids.length ||
+              (voiceRequest.actionIds !== undefined && voiceRequest.actionId !== undefined) || ids.some(id => !speechIds.includes(id)))
+            throw Error(`Invalid saved TTS actions for page ${selected[0]}; use the current speech IDs from courseware_page_teaching_get`);
+        }
+      }
+      const raw = await host.call<ReviewMapping>(
+        "courseware.project.context",{sessionId,projectId:project.projectId});
+      await check();
       if (classroom.projectId!==project.projectId || classroom.sourceRevision!==project.source.revision) throw new Error("Content review classroom source changed");
       const mappingRevision=raw.mapping.revision;
       if(typeof mappingRevision!=="string"||!mappingRevision)throw new Error("Saved object mapping revision unavailable");
@@ -174,7 +185,12 @@ export function savedContentReview(input: {
         const page=project.pages[selected[0]-1];
         return {phase:"audio-review",pageId:page.pageId,ready:true,sourceSha256:project.source.sha256,teachingRevision:project.teachingRevision,pageVoiceKey:pageVoiceKey(project,page)};
       }
-      if (!pending.length) return finish(project,classroom.revision,reviewKey,selected);
+      if (!pending.length) {
+        const receipt = finish(project,classroom.revision,reviewKey,selected);
+        return { ...receipt, reviewReused: true, next: receipt.complete
+          ? "Content review is complete for the current saved version using previous verdicts. No submission is needed. Report the result and any remaining checks."
+          : "This batch reused previous verdicts. No submission is needed for these pages. Request evidence only for pendingPageNumbers within the requested review scope." };
+      }
       const pendingNumbers = pending.map(page=>page.pageNumber);
       input.progress.saveReviewed(sessionId,project.projectId,evidenceToken,"pi-evidence",reviewKey,JSON.stringify(pendingNumbers));
       input.progress.saveReviewed(sessionId,project.projectId,evidenceToken,"pi-batch","1",JSON.stringify({

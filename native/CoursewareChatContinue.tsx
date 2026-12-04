@@ -1,6 +1,8 @@
-import {effect,signal,View} from 'nsh';
+import {effect,Scroll,signal,View,windowSize} from 'nsh';
+import {Button,Popover} from 'nsh/base';
 import {isLocatedCoursewareIssue} from '../renderer/vendor/packages/shared/src/courseware-teaching-quality';
 import type {ChatEntry} from '../ChatMessage';
+import {OriginalIcon} from '../DeckWiseIcon';
 import {request} from './api';
 import {Text} from './Typography';
 import {Action} from './ui';
@@ -20,7 +22,7 @@ type Issue={code:string;pageNumber?:number;segmentNumber?:number;actionId?:strin
 type StatusReceipt={projectId?:unknown;teachingRevision?:unknown;sourceSha256?:unknown;
   completion?:{ready?:boolean;issues?:unknown;teachingRevision?:unknown;sourceSha256?:unknown};
   assessmentMedia?:{projectId?:unknown;ready?:boolean;targets?:unknown}};
-type ActionInfo={kind:'export';path:string}|{kind:'repair';projectId:string;revision:string|number;source:string;issues:string[];diagnostics:string;label:string};
+type ActionInfo={kind:'export';path:string}|{kind:'repair';projectId:string;revision:string|number;source:string;issues:string[];diagnostics:string[]};
 type NextAction={receiptId:string;action:ActionInfo};
 
 export type CoursewareRunFailure={reason:string;taskId:number;first?:number};
@@ -93,15 +95,22 @@ function repairAction(receiptData:StatusReceipt):ActionInfo|undefined {
   if(completion?.ready!==false||!Array.isArray(completion.issues)||typeof projectId!=='string'||
     typeof revision!=='string'&&typeof revision!=='number'||typeof source!=='string')return;
   const findings=completion.issues.filter(isLocatedCoursewareIssue).map((issue:Issue)=>{
-    const page=Number.isSafeInteger(issue.pageNumber)&&issue.pageNumber!>0?`第 ${issue.pageNumber} 页`:'';
+    const pageNumber=Number.isSafeInteger(issue.pageNumber)&&issue.pageNumber!>0?issue.pageNumber!:Infinity;
+    const page=Number.isFinite(pageNumber)?`第 ${pageNumber} 页`:'';
     const segment=Number.isSafeInteger(issue.segmentNumber)&&issue.segmentNumber!>0?`第 ${issue.segmentNumber} 段`:'';
     const label=Object.hasOwn(issueLabels,issue.code)?issueLabels[issue.code]:issue.code;
     const summary=[page,segment,issue.repairable===false?`查明阻塞原因（${label}）`:label].filter(Boolean).join(' · ');
     const detail=[summary,!segment&&issue.actionId,issue.sourceId,typeof issue.quote==='string'&&JSON.stringify(issue.quote.slice(0,4000)),typeof issue.message==='string'&&JSON.stringify(issue.message.slice(0,4000))].filter(Boolean).join(' · ');
-    return {summary,detail,diagnostic:typeof issue.message==='string'&&issue.message.trim()||summary};
-  }) as {summary:string;detail:string;diagnostic:string}[];
+    const message=typeof issue.message==='string'?issue.message.trim():'';
+    const diagnostic=message&&page&&!message.startsWith(page)?`${page} · ${message}`:message||summary;
+    return {pageNumber,detail,diagnostic};
+  });
   const issues=[...new Set(findings.map(item=>item.detail))];
-  if(issues.length)return {kind:'repair',projectId,revision,source,issues,diagnostics:[...new Set(findings.map(item=>item.diagnostic))].join('\n'),label:issues.length===1?findings[0].summary:'继续处理未完成项'};
+  if(issues.length){
+    findings.sort((a,b)=>a.pageNumber-b.pageNumber);
+    const diagnostics=[...new Set(findings.map(item=>item.diagnostic))];
+    return {kind:'repair',projectId,revision,source,issues,diagnostics};
+  }
 }
 
 export function CoursewareChatContinue(props:{
@@ -148,15 +157,29 @@ export function CoursewareChatContinue(props:{
     }catch(cause){if(stillCurrent())failure.set(cause instanceof Error?cause.message:String(cause));}
     finally{if(props.isCurrent())sending.set(false);}
   };
-  const diagnostics=()=>{const action=next()?.action;return action?.kind==='repair'?action.diagnostics:'';};
-  const label=()=>{
-    const action=next()?.action;
-    return action?.kind==='repair'?action.label:'确认并导出 PPTX';
-  };
+  const diagnostics=()=>{const action=next()?.action;return action?.kind==='repair'?action.diagnostics:[];};
+  const summary=()=>`教学检查 · ${diagnostics().length} 项待处理`;
   return <If when={!!next()&&dismissed()!==next()?.receiptId&&!props.blocked}>
     <View testID="courseware-chat-continue" class="items-start gap-1">
-      <If when={!!diagnostics()&&diagnostics()!==label()}><Text class="text-sm">{diagnostics()}</Text></If>
-      <Action label={label()} primary disabled={sending()} onPress={()=>void send()}/>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <If when={next()?.action.kind==='repair'}>
+          <Popover placement="top" align="start" offset={8}
+            popupStyle={{width:Math.max(1,Math.min(420,windowSize().width-24))}}
+            popupClass="rounded-xl border border-border bg-popover p-3"
+            trigger={<Button accessibilityLabel={summary()} class="min-h-8 flex-row items-center gap-1.5 rounded-lg px-2 hover:bg-secondary">
+              <OriginalIcon name="IconTriangleAlert" size={15}/>
+              <Text class="text-xs text-foreground">{summary()}</Text>
+              <OriginalIcon name="IconChevronDown" size={12}/>
+            </Button>}>
+            <Scroll testID="courseware-check-details" style={{maxHeight:Math.max(1,Math.min(240,windowSize().height-144))}} class="min-h-0">
+              <View class="gap-2">
+                <Each of={diagnostics()}>{item=><Text class="text-sm text-popover-foreground">{item()}</Text>}</Each>
+              </View>
+            </Scroll>
+          </Popover>
+        </If>
+        <Action label={next()?.action.kind==='repair'?'继续处理':'确认并导出 PPTX'} primary disabled={sending()} onPress={()=>void send()}/>
+      </View>
       <If when={!!failure()}><Text class="text-xs text-destructive">{failure()}</Text></If>
     </View>
   </If>;

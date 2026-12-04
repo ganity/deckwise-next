@@ -872,3 +872,112 @@ async fn an_existing_submitted_master_cannot_be_replanned() {
         submitted
     );
 }
+
+#[tokio::test]
+async fn reviewed_replacement_keeps_the_old_master_until_its_layers_are_adopted() {
+    let mut f = Fixture::new().await;
+    let cover = f.submitted("cover-model", "scene-001").await;
+    let old = async |f: &Fixture, image: &Value| {
+        f.call("courseware.sceneImage.asset.stage", f.stage(image))
+            .await
+            .unwrap();
+        let mut select = f.operation(image);
+        select["expectedSelectedIntentId"] = Value::Null;
+        f.call("courseware.sceneImage.asset.adopt", select)
+            .await
+            .unwrap();
+    };
+    old(&f, &cover).await;
+    let original = f.submitted("original-model", "scene-002").await;
+    old(&f, &original).await;
+    let replacement = f.submitted("replacement-model", "scene-002").await;
+    let stage = f.stage(&replacement);
+    f.call("courseware.sceneImage.asset.stage", stage.clone())
+        .await
+        .unwrap();
+    let mut split = f.prepare();
+    split["pageId"] = json!("scene-002");
+    split["target"] = json!({"kind":"cleanPlate"});
+    split["model"] = json!("seedream-layers");
+    split["referenceIntentId"] = replacement["intent"]["intentId"].clone();
+    split["decomposition"] = json!(true);
+    assert!(f
+        .call("courseware.sceneImage.prepare", split.clone())
+        .await
+        .is_err());
+    let mut review = f.operation(&replacement);
+    review["action"] = json!("begin");
+    review["assetSha256"] = stage["asset"]["sha256"].clone();
+    review["reviewKey"] = json!("b".repeat(64));
+    let claim = f
+        .call("courseware.sceneImage.review", review.clone())
+        .await
+        .unwrap();
+    review["action"] = json!("finish");
+    review["status"] = json!("passed");
+    review["token"] = claim["token"].clone();
+    f.call("courseware.sceneImage.review", review)
+        .await
+        .unwrap();
+
+    let parent = f.submit(split).await;
+    let stage = f.stage(&parent);
+    let base = json!({"target":{"kind":"cleanPlate"},"asset":stage["asset"],"bytesBase64":stage["bytesBase64"]});
+    let mut layer = base.clone();
+    layer["target"] = json!({"kind":"layer","name":"Teacher"});
+    layer["asset"]["normalizedBoundingBox"] = json!([100, 200, 700, 900]);
+    let mut bundle = f.operation(&parent);
+    bundle["images"] = json!([base, layer]);
+    let mut select = f.operation(&parent);
+    select["expectedSelectedIntentId"] = Value::Null;
+    select["expectedMasterIntentId"] = original["intent"]["intentId"].clone();
+    assert!(f
+        .call("courseware.sceneImage.asset.adopt", select.clone())
+        .await
+        .is_err());
+    f.call("courseware.sceneImage.bundle.stage", bundle)
+        .await
+        .unwrap();
+    f.restart().await;
+    let rows = f
+        .call("courseware.sceneImage.list", f.scope())
+        .await
+        .unwrap();
+    let selected = rows["intents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["intent"]["selected"] == true)
+        .count();
+    assert_eq!(selected, 2);
+    let mut stale = select.clone();
+    stale["expectedMasterIntentId"] = json!("different-master");
+    assert!(f
+        .call("courseware.sceneImage.asset.adopt", stale)
+        .await
+        .is_err());
+    f.call("courseware.sceneImage.asset.adopt", select)
+        .await
+        .unwrap();
+    let rows = f
+        .call("courseware.sceneImage.list", f.scope())
+        .await
+        .unwrap();
+    let selected: Vec<_> = rows["intents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["intent"]["selected"] == true)
+        .map(|row| row["intent"]["intentId"].as_str().unwrap())
+        .collect();
+    let parent_id = parent["intent"]["intentId"].as_str().unwrap();
+    assert_eq!(
+        selected,
+        vec![
+            cover["intent"]["intentId"].as_str().unwrap(),
+            replacement["intent"]["intentId"].as_str().unwrap(),
+            parent_id,
+            &format!("{parent_id}-layer-1")
+        ]
+    );
+}

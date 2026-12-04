@@ -137,7 +137,7 @@ pub(in super::super) fn verify_generation(
         {
             return Err(conflict("Each scene page needs separate reviewed reference, background and foreground assets"));
         }
-        verify_reference(&intents, master.unwrap())?;
+        verify_reference(&intents, master.unwrap(), false)?;
         verify_decomposition_selection(&intents, clean.unwrap())?;
     }
     for intent in selected {

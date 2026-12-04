@@ -28,7 +28,7 @@ export function coursewareSkillInstructions(task, story) {
   const detail = !skill && (id === 'deckwise/ppt-master' ? domain.pptMasterSkillUnavailableReason() : 'Missing bundled guide');
   const guide = skill ? `## ${id}\n${skill.body}` :
     `课件指南 ${id} 当前不可用（${detail}）。遇到依赖此指南的制作请求时报告问题，并保留现有课件和工作进度。`;
-  return [storyPrompt, guide, domain.generationScriptPrompt(task.scriptPages), !saved && task.taskType === 'scene' && '场景插画使用课件工作区的内置图片预览及场景工具审核。请勿用通用浏览器插件替代场景图片预览。', saved && !task.scriptPages && '当前使用已保存的课件。用户要求整课生成、配音或续做时，先调用 courseware_teaching_resume。由 Pi 读取目标页、撰写完整讲稿或决定局部修复，再用 courseware_page_teaching_edit 显式保存。单页修改使用用户指定页码。查询进度调用 courseware_media_context。后台编辑可用 ppt_get_narration_context、ppt_add_text 等，传目标 pageNumber。SVG 预览、扫描旧目录和浏览器访问桌面首页不能查询教学状态。需要语义审核时，调用 courseware_content_review 读取页面证据、由 Pi 检查并提交结论。', userUpdates].filter(Boolean).join('\n\n');
+  return [storyPrompt, guide, domain.generationScriptPrompt(task.scriptPages), !saved && task.taskType === 'scene' && '场景插画使用课件工作区的内置图片预览及场景工具审核。请勿用通用浏览器插件替代场景图片预览。', saved && !task.scriptPages && '当前使用已保存的课件。用户要求整课生成、配音或续做时，先调用 courseware_teaching_resume。由 Pi 读取目标页、撰写完整讲稿或决定局部修复，再用 courseware_page_teaching_edit 显式保存。单页修改使用用户指定页码。查询进度调用 courseware_media_context。后台编辑可用 ppt_get_narration_context、ppt_add_text 等，传目标 pageNumber。SVG 预览、扫描旧目录和浏览器访问桌面首页不能查询教学状态。需要语义审核时调用 courseware_content_review。回包标记 reviewReused 时按 next 继续，无需提交这批。只有返回 phase:evidence 时才检查页图并提交返回页码的结论。', userUpdates].filter(Boolean).join('\n\n');
 }
 
 export function builtinCatalog(projectPath){return domain.builtinSkills({workspacePath:projectPath});}

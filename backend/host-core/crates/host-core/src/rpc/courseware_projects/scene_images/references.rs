@@ -5,6 +5,7 @@ pub(super) fn selected_reference<'a>(
     plan: &str,
     page: &str,
     id: &str,
+    allow_reviewed: bool,
 ) -> Result<&'a assets::ImageAsset, JsonRpcError> {
     intents
         .iter()
@@ -12,7 +13,13 @@ pub(super) fn selected_reference<'a>(
             i.intent_id == id
                 && i.plan_sha256 == plan
                 && i.page_id == page
-                && i.selected
+                && (i.selected
+                    || allow_reviewed
+                        && i.asset.as_ref().is_some_and(|asset| {
+                            i.master_review
+                                .as_ref()
+                                .is_some_and(|review| review.passed_for(&asset.sha256))
+                        }))
                 && matches!(i.target, Target::VisualMaster {})
         })
         .and_then(|i| i.asset.as_ref())
@@ -61,7 +68,11 @@ pub(in crate::rpc::courseware_projects) fn canvas_reference(
     ))
 }
 
-pub(super) fn verify_reference(intents: &[Intent], intent: &Intent) -> Result<(), JsonRpcError> {
+pub(super) fn verify_reference(
+    intents: &[Intent],
+    intent: &Intent,
+    allow_reviewed: bool,
+) -> Result<(), JsonRpcError> {
     if let (Some(id), Some(reference)) = (
         &intent.reference_intent_id,
         intent
@@ -81,7 +92,13 @@ pub(super) fn verify_reference(intents: &[Intent], intent: &Intent) -> Result<()
         } else {
             &intent.page_id
         };
-        let asset = selected_reference(intents, &intent.plan_sha256, page, id)?;
+        let asset = selected_reference(
+            intents,
+            &intent.plan_sha256,
+            page,
+            id,
+            allow_reviewed && intent.request.kind == "image-layers",
+        )?;
         if asset.sha256 != reference.sha256
             || asset.mime_type != reference.mime_type
             || asset.byte_length != reference.byte_length
@@ -106,7 +123,7 @@ pub(super) fn verify_decomposition_selection(
         })
         .collect();
     if clean.request.kind == "image-layers" {
-        verify_reference(intents, clean)?;
+        verify_reference(intents, clean, false)?;
         let group: Vec<_> = intents
             .iter()
             .filter(|i| i.task_ref == clean.task_ref && matches!(i.target, Target::Layer { .. }))

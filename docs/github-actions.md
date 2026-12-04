@@ -1,4 +1,4 @@
-# DeckWise Next 的 GitHub Actions
+# DeckWise Next 安装包与发布
 
 在 GitHub 仓库启用 Actions。普通开发提交走 CI，需要检查下载包时，在 Actions 页选择对应的工作流并点击 **Run workflow**。
 
@@ -19,6 +19,14 @@
 
 安装检查会导出一份 PPTX。Linux x64 通过 Host 导入并在编辑器中打开，macOS 和 Windows 直接验证包内的解析 worker。Host 的限额导入接口目前仍只支持 Linux x64。
 
+## 本地打包
+
+先按 [开发指南](development.md) 安装依赖，再按 [构建动作](../.github/actions/prepare-next/action.yml) 准备当前平台的原生界面、Host 和课件资源。打包前运行 `bash scripts/ci/build-ffprobe.sh`，需要 C 编译器和 GNU Make。Windows 在装有 `curl make mingw-w64-ucrt-x86_64-gcc xz` 的 MSYS2 UCRT64 环境中运行此脚本，生成安装器还需 NSIS。
+
+运行 `npm run package:desktop` 后，在 `release/` 查看包和 SHA-256 文件。打包默认调用 `.courseware-inputs/desktop/apps/desktop/runtime/python/build-runtime.mjs` 组装对应平台的 Python。已有同平台、同架构的参考构建时，可将 `DECKWISE_PYTHON_RUNTIME_SOURCE` 指向其 `apps/desktop/dist/runtime/current`。
+
+发行包的 `runtime/ffprobe` 目录附带对应的 FFmpeg 源码、构建脚本和 LGPL 2.1 许可证。
+
 ## 构建来源和权限
 
 GitHub Actions 从 ganity/document 的 `main` 分支获取最新提交。发布工作流在开始时读取一次提交，后续验证和各平台打包都使用同一个版本。ganity/deckwise 的版本仍由仓库配置指定。安装包保存实际使用的两个提交。WiseOffice 从这两个版本生成，PPTX worker 在各平台构建并逐文件核对哈希。NSH 使用带 SHA-256 的指定版本。依赖目录、编译结果、安装包及用户会话均留在 Git 之外。 [构建动作](../.github/actions/prepare-next/action.yml) · [本地版本配置](../resources/wiseoffice-source.json)
@@ -33,5 +41,7 @@ GitHub Actions 从 ganity/document 的 `main` 分支获取最新提交。发布�
 2. 更新 URL 默认指向 `https://trainwise.oss-cn-beijing.aliyuncs.com/deckwise-next/latest.json`。用其他桶或域名时，设置 `DECKWISE_NEXT_UPDATE_BASE_URL` 为客户端可匿名读取的 HTTPS 目录，路径对应上传前缀 `deckwise-next/`。
 3. 一次版本构建输出 macOS 两个完整 `.app` 归档、Windows 一份完整 `app/` ZIP、Linux 完整目录归档，以及现有 DMG 和 NSIS 安装器。CI 先上传带版本号的实体，再更新顶层的 `latest.json` 和 `latest.json.sig`。正式发布使用递增、未使用过的标签。
 4. 用户先安装一次启用了更新的版本。后续在「关于 → 检查更新」中下载，正常退出时自动安装。Windows 仍从开始菜单重新打开，Linux 仍从顶层脚本打开。应用会替换整个安装目录，应用数据和课件项目需保存在安装目录之外。
+
+同一发布还上传 `deckwise-next/downloads.json`，列出网页下载入口的安装包大小和 SHA-256。[下载页源码](../web/downloads/index.html)位于 `web/downloads/`。发布页面时，将该目录的内容同步到 TrainWise OpenResty 服务器的 `/home/app/deckwise-next-downloads/`，或网关 Compose 的 `DECKWISE_NEXT_DOWNLOADS_DIR` 指定的目录。页面通过同源的 `/deckwise-next/downloads.json` 读取 OSS 清单，安装包直接从 OSS 下载。
 
 校验新版时，用实际安装的旧版从 OSS 检查并升级。确认本地服务与界面是同一版本，升级前的项目能打开，Windows 的快捷方式和卸载入口仍可用。用损坏的归档和只读安装目录验证拒绝安装后的旧版仍能打开。macOS 下载后的首次打开和升级适用于内测，应在 Intel 和 Apple Silicon 测试机上分别核验。

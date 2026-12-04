@@ -272,7 +272,7 @@ export class Agents {
           if (!verified) throw Error('请重新读取已保存页面');
           return {project:verified.view.project,objects:pageObjects(verified)};
         },journal);
-      },true);
+      });
       if (result === undefined) result = await state.narration.withSaved(id,active,async saved => {
         const {project,host} = saved, page=project.pages[args.pageNumber-1];
         const raw=await host.call('courseware.project.context',{sessionId:id,projectId:project.projectId});
@@ -454,7 +454,7 @@ export class Agents {
         if (editor?.status().dirty || editor?.status().saving) throw Error('请先保存当前幻灯片，再审阅课件');
       },
     });
-    state.workflow.audioReview=(page,active)=>contentReview.evidence(active,[page],true);
+    state.workflow.audioReview=(page,active,request)=>contentReview.evidence(active,[page],true,request);
     state.workflow.classroomRevision = classroomRevision;
     state.workflow.contentReview = async (args, canDispatch) => {
       if (args.phase === 'evidence') return contentReview.evidence(canDispatch,args.pageNumbers);

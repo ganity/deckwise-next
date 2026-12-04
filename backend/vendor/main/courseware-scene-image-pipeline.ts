@@ -27,11 +27,9 @@ export async function runSceneImagePipeline(plan: CoursewareScenePlanSnapshot, s
       services.check();
       const rows = (await services.images()).filter(row => row.current && row.planSha256 === plan.sha256 && row.pageId === pageId);
       services.check();
-      if (master && !rows.some(row => row.intentId === master.intentId && row.selected && row.asset?.sha256 === master.asset?.sha256))
+      if (master && !rows.some(row => row.intentId === master.intentId && (row.selected || row.masterReviewed) && row.asset?.sha256 === master.asset?.sha256))
         throw new Error("Page master selection changed; read the saved workflow");
       const candidates = rows.filter(row => row.target.kind === kind);
-      if (master && candidates.some(row => row.selected && (row.referenceImage?.intentId !== master.intentId || row.referenceImage?.sha256 !== master.asset?.sha256)))
-        throw new Error("Selected decomposition belongs to another master; review this page before replacing it");
       const matching = candidates.filter(belongs);
       image = kind === "visualMaster" && pageId === pages[0]?.pageId
         ? matching.find(row => row.selected && row.asset) ?? matching.at(-1) : matching.at(-1);
@@ -52,7 +50,7 @@ export async function runSceneImagePipeline(plan: CoursewareScenePlanSnapshot, s
           throw new Error("Scene image source changed; read the saved workflow");
         image = returned;
         const recovery = coursewareMediaRecovery(result);
-        if (image.selected && image.asset && !result.requiresHumanSelection) return image;
+        if (image.asset && !result.requiresHumanSelection && (image.selected || kind === "visualMaster" && image.masterReviewed)) return image;
         if (recovery !== "pending") {
           failures.push({ pageId, kind, intentId: image.intentId, error: image.task?.errorCode ?? `Scene image ${recovery}`,
             ...(image.task?.upstreamResponse ? { upstreamResponse: image.task.upstreamResponse } : {}) });

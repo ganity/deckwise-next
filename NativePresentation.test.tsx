@@ -54,17 +54,34 @@ test('chat confirms export only for the current saved SVG preview',async()=>{
  f.setProject({pptxPath:path+'/exports/lesson.pptx'});await app.press('label:确认并导出 PPTX');await app.waitFor('id:courseware-chat-continue',{state:'gone'});
  expect(f.prompts.length).toBe(0);
 },60000);
-test('chat continues a located teaching issue only when its saved revision still matches',async()=>{
+test('chat folds teaching details above the composer and checks the saved revision before continuing',async()=>{
  const f=fixture(),session={id:'presentation',title:'普通 PPT 任务',mode:'agent',projectPath:'/isolated/project'};let revision=9;
- const receipt={projectId:'saved-deck',sourceSha256:'source-sha',completion:{ready:false,teachingRevision:8,issues:[{code:'AUDIO_MISSING',pageNumber:2,segmentNumber:3,message:'第 2 页第 3 段讲解尚未保存配音。'}, {code:'EFFECT_MISSING',pageNumber:1}]}};
+ const first='第 1 页 · 本页缺少动画。',last='第 3 页 · 第 10 段讲解尚未保存配音。';
+ const issues=[{code:'AUDIO_MISSING',pageNumber:2,segmentNumber:3,message:'第 2 页第 3 段讲解尚未保存配音。'},
+  ...Array.from({length:10},(_,index)=>({code:'AUDIO_MISSING',pageNumber:3,segmentNumber:index+1,message:`第 ${index+1} 段讲解尚未保存配音。`})),
+  {code:'EFFECT_MISSING',pageNumber:1,message:'本页缺少动画。'}];
+ const receipt={projectId:'saved-deck',sourceSha256:'source-sha',completion:{ready:false,teachingRevision:8,issues}};
  const entries=[{id:'1:0',role:'user',text:'检查教学'},{id:'2:0',role:'toolResult',toolName:'courseware_media_context',text:JSON.stringify(receipt)}];
+ f.network[base+'/api/bootstrap'].body.settings.theme='dark';
  f.network[base+'/api/chat/state?id=presentation']={body:{session,entries,busy:false,model:{modelId:'test'},editor:{}}};
  f.network['POST '+base+'/api/teaching']=()=>({body:{project:{projectId:'saved-deck',teachingRevision:revision,source:{sha256:'source-sha'}}}});
- const app=await open('./App.tsx',{width:1600,height:1000,network:f.network});
- await app.waitFor('label:普通 PPT 任务');await app.press('label:普通 PPT 任务');await app.waitFor('label:第 2 页 · 第 3 段 · 补齐配音');
- await app.waitFor('text:第 2 页第 3 段讲解尚未保存配音。');
- await app.press('label:第 2 页 · 第 3 段 · 补齐配音');await app.waitFor('text:课件或教学版本已变化，请在对话中重新检查教学缺项。');expect(f.prompts.length).toBe(0);
- revision=8;await app.press('label:第 2 页 · 第 3 段 · 补齐配音');await app.waitUntil(()=>f.prompts.length===1);
+ const app=await open('./App.tsx',{width:760,height:600,network:f.network});
+ const summary='label:教学检查 · 12 项待处理',details='id:courseware-check-details',continueButton='label:继续处理';
+ await app.waitFor('label:普通 PPT 任务');await app.press('label:普通 PPT 任务');await app.waitFor(summary);
+ expect(app.shows(details)).toBe(false);
+ expect(app.layout(continueButton)!.y).toBe(app.layout(summary)!.y);
+ const composerY=app.layout('label:消息')!.y;
+ await app.press(summary);await app.waitFor('text:'+first);
+ const popup=app.layout(details)!;
+ expect(popup.y+popup.height<app.layout(summary)!.y).toBe(true);
+ expect(app.layout('label:消息')!.y).toBe(composerY);
+ expect(app.spanStyle('text:'+first).color).toBe('#ffffffff');
+ expect(app.layout('text:'+first)!.y<app.layout('text:第 2 页第 3 段讲解尚未保存配音。')!.y).toBe(true);
+ await app.scroll(details,700);await app.waitFor('text:'+last);
+ await app.keyboard.press('escape');await app.waitFor(details,{state:'gone'});
+ expect(f.prompts.length).toBe(0);
+ await app.press(continueButton);await app.waitFor('text:课件或教学版本已变化，请在对话中重新检查教学缺项。');expect(f.prompts.length).toBe(0);
+ revision=8;await app.press(continueButton);await app.waitUntil(()=>f.prompts.length===1);
  expect(f.prompts[0]).toContain('第 2 页 · 第 3 段 · 补齐配音');expect(f.prompts[0]).toContain('先查询原任务');
 },60000);
 test('chat clears the pending review prompt after a successful content review',async()=>{
@@ -73,11 +90,12 @@ test('chat clears the pending review prompt after a successful content review',a
  const entries=[{id:'1:0',role:'user',text:'检查教学'},{id:'2:0',role:'toolResult',toolName:'courseware_media_context',text:JSON.stringify(receipt)}];
  f.network[base+'/api/chat/state?id=presentation']=()=>({body:{session,entries,busy:false,model:{modelId:'test'},editor:{}}});
  const app=await open('./App.tsx',{width:1600,height:1000,network:f.network});
- await app.waitFor('label:普通 PPT 任务');await app.press('label:普通 PPT 任务');await app.waitFor('label:CONTENT_REVIEW_PENDING');
+ const summary='label:教学检查 · 1 项待处理';
+ await app.waitFor('label:普通 PPT 任务');await app.press('label:普通 PPT 任务');await app.waitFor(summary);
  entries.push({id:'3:0',role:'toolResult',toolName:'courseware_content_review',text:JSON.stringify({phase:'submitted',complete:false})});
- await app.waitFor('label:CONTENT_REVIEW_PENDING');
+ await app.waitFor(summary);
  entries.push({id:'4:0',role:'toolResult',toolName:'courseware_content_review',text:JSON.stringify({...receipt,completion:{...receipt.completion,ready:true,issues:[]}})});
- await app.waitFor('label:CONTENT_REVIEW_PENDING',{state:'gone'});
+ await app.waitFor(summary,{state:'gone'});
 },60000);
 test('chat offers continuation when only assessment speech is missing',async()=>{
  const f=fixture(),session={id:'presentation',title:'普通 PPT 任务',mode:'agent',projectPath:'/isolated/project'};

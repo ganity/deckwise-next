@@ -100,6 +100,8 @@ jobs:
           node scripts/nsh.mjs update-manifest release/*.tar.gz release/*.zip \
             --notes "$RUNNER_TEMP/deckwise-release-notes.txt" --key "$key" \
             --base-url "${base}${GITHUB_REF_NAME}" --out "$RUNNER_TEMP/deckwise-update"
+          node scripts/ci/create-download-manifest.mjs release "${GITHUB_REF_NAME#v}" \
+            > "$RUNNER_TEMP/deckwise-update/downloads.json"
       - name: Publish packages and signed feed to OSS
         shell: bash
         env:
@@ -120,7 +122,9 @@ jobs:
             ossutil cp "$RUNNER_TEMP/deckwise-update/$metadata" "oss://$BUCKET/deckwise-next/$metadata" -f \
               --cache-control "no-cache,max-age=0,must-revalidate"
           done
-          for metadata in latest.json.sig latest.json; do
+          ossutil cp "$RUNNER_TEMP/deckwise-update/downloads.json" "oss://$BUCKET/deckwise-next/downloads.json" -f \
+            --cache-control "no-cache,max-age=0,must-revalidate" --content-type "application/json"
+          for metadata in latest.json.sig latest.json downloads.json; do
             curl --fail --silent --show-error --retry 3 --max-time 20 "${base}${metadata}" |
               cmp - "$RUNNER_TEMP/deckwise-update/$metadata"
           done

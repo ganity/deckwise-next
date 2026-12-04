@@ -95,8 +95,8 @@ export function TeamSidebar(props:{s:Store}) {
           <OriginalIcon name={collapsed()[group.id]?'IconChevronRight':'IconChevronDown'} size={12}/>
         </Button>
         <Button accessibilityLabel={group.name} onPress={()=>manage(group.id)}
-          class="h-8 flex-1 flex-row items-center gap-2 px-2">
-          <OriginalIcon name="IconFolder" size={13}/><Text class="text-xs text-foreground">{group.name}</Text>
+          class="h-8 min-w-0 flex-1 flex-row items-center gap-2 px-2">
+          <OriginalIcon name="IconFolder" size={13}/><Text class="min-w-0 flex-1 truncate text-xs text-foreground">{group.name}</Text>
         </Button>
       </View>
       <If when={!collapsed()[group.id]}>
@@ -136,6 +136,25 @@ export function Team(props:{s:Store}) {
   const projects=()=>groups.directory()?.projects??[];
   const visibleProjects=()=>projects().filter(project=>!groupId()||matchesGroup(project,groupId()));
   const noTeams=()=>!!groups.directory()&&!groups.directory()?.groups.length;
+  const scopeTitle=()=>selected()?.name??(groupId()===sharedGroup?'共享给我':'全部课件');
+  const scopeDetails=()=>[groups.directory()?`${visibleProjects().length} 份课件`:'',
+    selected()?.archived?'已归档':selected()?`${selected()!.memberCount} 位成员`:''].filter(Boolean).join(' · ');
+  const scopeOptions=()=>{
+    const options=[{id:'',label:'全部课件'},...(groups.directory()?.groups??[]).map(group=>({
+      id:group.groupId,label:group.name+(group.archived?' · 已归档':''),
+    }))];
+    if(groupId()===sharedGroup||projects().some(project=>matchesGroup(project,sharedGroup)))options.push({id:sharedGroup,label:'共享给我'});
+    return options;
+  };
+  let switchAnchor:ViewRef|undefined;
+  const switchGroup=async()=>{
+    const frame=await switchAnchor?.measure();
+    let chosen:string|undefined;
+    await Menu.popup(scopeOptions().map(({id,label})=>({label,checked:id===groupId(),onSelect:()=>{chosen=id;}})),
+      frame?{x:frame.pagePosition.x,y:frame.pagePosition.y+frame.bounds.size.height}:undefined);
+    if(chosen===undefined||chosen===groupId())return;
+    groupId.set(chosen);view.set('projects');
+  };
   const [roster, candidates, invite, shareProject, transferProject]=[
     signal<CoursewareGroupMember[]>([]), signal<CoursewareTeamMemberCandidate[]|null>(null), signal(''),signal(''),signal(''),
   ] as const;
@@ -306,25 +325,35 @@ export function Team(props:{s:Store}) {
     ];
   };
   return <If when={!!account()} else={<Empty title="登录后查看团队课件"><Action label="前往账户设置" onPress={()=>s.go('settings-account')}/></Empty>}>
-    <Scroll class="flex-1"><View class="w-full max-w-[1000px] self-center px-6 pb-6">
-      <View class="gap-3 pt-4 pb-3">
-        <If when={groups.loading()}><Text class="text-xs text-muted-foreground">正在读取团队课件…</Text></If>
-        <If when={!!groups.error()}><Text class="text-xs text-destructive">{groups.error()}</Text><Action label="重试" onPress={()=>void groups.refresh()}/></If>
-        <View class="flex-row flex-wrap items-center gap-2">
-          <Choose label="选择团队" value={groupId()} disabled={busy()} onChange={id=>{groupId.set(id);if(!selected())view.set('projects');}}
-              options={[[ '', '全部课件' ],...(groups.directory()?.groups??[]).map(group=>[group.groupId,group.name+(group.archived?' · 已归档':'')] as [string,string]),
-                ...(groupId()===sharedGroup||projects().some(project=>matchesGroup(project,sharedGroup))?[[sharedGroup,'共享给我'] as [string,string]]:[])]}/>
+    <Scroll class="flex-1"><View testID="team-workspace" class="w-full max-w-[1000px] self-center px-6 pb-6">
+      <View class="gap-4 pt-6 pb-4">
+        <View class="flex-row items-start gap-3">
+          <View class="h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-secondary"><OriginalIcon name="IconFolder" size={19}/></View>
+          <View class="min-w-0 flex-1 gap-1">
+            <Text style={{numberOfLines:0}} class="text-xl font-semibold text-foreground">{scopeTitle()}</Text>
+            <If when={!!scopeDetails()}><Text class="text-xs text-muted-foreground">{scopeDetails()}</Text></If>
+          </View>
           <TeamMenu label="团队操作" disabled={busy()} items={teamMenu}/>
         </View>
-        <If when={noTeams()}>
-          <View class="flex-row flex-wrap gap-2">
+        <If when={scopeOptions().length>1||noTeams()}><View class="flex-row flex-wrap items-center gap-2">
+          <If when={scopeOptions().length>1}><View ref={ref=>{switchAnchor=ref;}}>
+            <Button accessibilityLabel="切换团队" disabled={busy()} onPress={()=>void s.run(switchGroup)}
+              class="h-8 flex-row items-center gap-2 rounded-md border border-border px-3 hover:bg-secondary focus-visible:bg-secondary disabled:opacity-40">
+              <Text class="text-xs text-foreground">切换团队</Text><OriginalIcon name="IconChevronDown" size={12}/>
+            </Button>
+          </View></If>
+          <If when={noTeams()}>
             <Action label="新建团队" disabled={busy()} onPress={()=>editName()}/>
             <Action label="加入团队" disabled={busy()} onPress={join}/>
-          </View>
-        </If>
-        <View class="flex-row items-center gap-2 border-b border-border pb-2">
-          <Action label="课件" selected={view()==='projects'} onPress={()=>view.set('projects')}/>
-          <If when={!!selected()}><Action label="成员" selected={view()==='members'} onPress={()=>view.set('members')}/></If>
+          </If>
+        </View></If>
+        <If when={groups.loading()}><Text class="text-xs text-muted-foreground">正在读取团队课件…</Text></If>
+        <If when={!!groups.error()}><View class="flex-row flex-wrap items-center gap-2"><Text class="min-w-0 flex-1 text-xs text-destructive">{groups.error()}</Text><Action label="重试" onPress={()=>void groups.refresh()}/></View></If>
+        <View class="flex-row flex-wrap items-center gap-1 border-b border-border pb-1">
+          <Button accessibilityLabel="课件" selected={view()==='projects'} onPress={()=>view.set('projects')}
+            class="h-9 justify-center rounded-md px-3 hover:bg-secondary/60 selected:bg-secondary"><Text class="text-sm font-medium text-foreground">课件</Text></Button>
+          <If when={!!selected()}><Button accessibilityLabel="成员" selected={view()==='members'} onPress={()=>view.set('members')}
+            class="h-9 justify-center rounded-md px-3 hover:bg-secondary/60 selected:bg-secondary"><Text class="text-sm font-medium text-foreground">成员</Text></Button></If>
           <View class="flex-1"/>
           <If when={view()==='projects'&&!groupId()}><Action label="新建课件" disabled={busy()} onPress={createProject}/></If>
           <If when={view()==='members'&&managing()}><Action label="添加成员" disabled={busy()} onPress={()=>search()}/></If>
@@ -373,12 +402,16 @@ export function Team(props:{s:Store}) {
               </View>
             </If>
         <If when={!groups.loading()&&!!groups.directory()&&!visibleProjects().length}>
-          <Text class="text-xs text-muted-foreground">暂无团队课件</Text>
+          <View class="items-center justify-center gap-2 rounded-lg border border-border bg-muted/30 px-4 py-9">
+            <OriginalIcon name="IconFolder" size={22}/>
+            <Text class="text-sm font-medium text-foreground">{groupId()===sharedGroup?'暂无共享给你的课件':'暂无团队课件'}</Text>
+            <If when={!!selected()&&!selected()?.archived}><Text class="text-center text-xs text-muted-foreground">可从左侧任务的右键菜单归属已保存的课件。</Text></If>
+          </View>
         </If>
         <For each={visibleProjects()}>{project=>
           <View>
             <Row title={projectTitle(project)} description={[
-              projectRole[project.role],groups.directory()?.groups.find(group=>group.groupId===project.groupId)?.name,
+              projectRole[project.role],!groupId()&&groups.directory()?.groups.find(group=>group.groupId===project.groupId)?.name,
               project.formalPublished?'正式发布':project.sharedPublished?'团队共享':undefined,
             ].filter(Boolean).join(' · ')}>
               <Action label={'打开 '+projectTitle(project)} text="打开" onPress={()=>s.openTeamProject(project)}/>
@@ -415,4 +448,22 @@ export function confirmTeamShare(title:string,name:string,review:CoursewareGroup
     recipients.length?`可访问成员　${recipients.join('、')}`:'当前没有新增授权成员。',
     outside.length?`将失去访问权限的组外协作者　${outside.join('、')}`:'',
   ].filter(Boolean).join('\n'),'确认归属');
+}
+
+export async function assignTaskToTeam(s:Store,sessionId:string,title:string,identity:string,group:CoursewareGroup,update:boolean) {
+  const check=()=>{if(identity!==s.teamIdentity())throw Error('登录账号已切换，请重新操作');};
+  const target={sessionId,groupId:group.groupId};
+  check();
+  const review=await request('/api/team/courseware-assignment',{...target,action:'review'});
+  check();
+  const accepted=update
+    ? await confirmed(`更新「${group.name}」的课件？`,'将已保存的课件和教学内容同步到该团队。','确认更新')
+    : await confirmTeamShare(title,group.name,review);
+  if(!accepted)return;
+  check();
+  s.showToast('正在同步已保存的课件…');
+  await request('/api/team/courseware-assignment',{...target,action:'confirm',review});
+  check();
+  s.notice.set(update?`已更新「${group.name}」的课件`:`课件已归属「${group.name}」`);
+  void s.teams.refresh();
 }

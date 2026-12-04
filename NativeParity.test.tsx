@@ -120,22 +120,26 @@ test('PPT editor sync presents conversion warnings before retrying with the revi
  const syncs:any[]=[];
  let synced=false;
  let published=false;
- let assigned=false;
+ let editorOpens=0;
+ const assignments:string[]=[];
  const teamId='science';
- const teamReview={groupId:teamId,sourceSha256:'saved-source',recipients:[{userId:2,name:'林老师',role:'VIEWER'}]};
+ const sourcePath='/tmp/lesson.pptx';
+ const teamReview={groupId:teamId,sourceSha256:'saved-source',recipients:[{userId:2,name:'林老师',role:'VIEWER'}],outsideCollaborators:[]};
  const app=await open('./App.tsx',{width:1440,height:960,network:{...network,
-  [base+'/api/workflow?id=lesson']:{body:{task:{taskType:'import',sourcePath:'/tmp/lesson.pptx'}}},
+  ['POST '+base+'/api/rpc']:(req:any)=>({body:JSON.parse(req.body??'{}').method==='courseware.task.get'?{task:{taskType:'import',importPath:sourcePath}}:{}}),
+  [base+'/api/workflow?id=lesson']:{body:{task:{taskType:'import',sourcePath}}},
   [base+'/api/chat/state?id=lesson']:{body:{session,entries:[],busy:false,model:{mode:'faux',modelId:'test'},editor:{ready:true,connected:true,canSave:true}}},
-  ['POST '+base+'/api/editor/open']:{body:{url:base+'/module.html'}},
+  ['POST '+base+'/api/editor/open']:()=>{editorOpens++;return {body:{url:base+'/module.html'}};},
   ['POST '+base+'/api/editor/theme']:{body:{ok:true}},
   ['POST '+base+'/api/team/groups']:{body:[]},
   ['POST '+base+'/api/team']:{body:{projects:[]}},
   ['POST '+base+'/api/team/courseware-assignment']:(req:any)=>{
    const input=JSON.parse(req.body??'{}');
+   expect(input.sessionId).toBe(session.id);
+   assignments.push(input.action);
    if(input.action==='list')return {body:{groups:[{groupId:teamId,name:'科学组'}]}};
    if(input.action==='review')return {body:teamReview};
    expect(input.review).toEqual(teamReview);
-   assigned=true;
    return {body:{}};
   },
   ['POST '+base+'/api/classroom/delivery']:(req:any)=>{
@@ -148,14 +152,19 @@ test('PPT editor sync presents conversion warnings before retrying with the revi
    return {body:{dirty:true,review:{id:'review-1',diagnostics:[{code:'EFFECT_UNSUPPORTED',message:'平台将简化一处进入动画'}]}}};
   },
  }});
- await app.waitFor('id:project-navigation >> label:新建课件');await app.press('id:project-navigation >> label:新建课件');
+ await app.waitFor('id:project-navigation >> label:新建课件');
+ app.onDialog(()=> '确认归属');
+ await app.rightClick('id:project-navigation >> label:新建课件');await app.chooseMenuItem('归属团队 > 科学组');
+ await app.waitFor('text:课件已归属「科学组」');
+ expect(assignments).toEqual(['list','review','confirm']);expect(syncs.length).toBe(0);
+ expect(editorOpens).toBe(0);expect(app.shows('id:office-surface')).toBe(false);
+ await app.press('id:project-navigation >> label:新建课件');
  if(!app.shows('label:课件编辑'))await app.press('label:展开工作面板');
  await app.press('label:课件编辑');
- await app.press('id:office-toolbar >> label:团队');await app.waitFor('label:选择团队');
- await app.press('label:选择团队');await app.press('text:科学组');
- app.onDialog(()=> '确认归属');
- await app.press('label:核对权限');await app.waitFor('text:归属 · 科学组');
- expect(assigned).toBe(true);expect(syncs.length).toBe(0);
+ await app.waitFor('id:office-toolbar >> label:同步');
+ expect(app.shows('id:office-toolbar >> label:团队')).toBe(false);
+ expect(app.shows('text:归属团队')).toBe(false);
+ expect(app.shows('label:查看团队')).toBe(false);
  await app.press('id:office-toolbar >> label:发布');
  await app.waitFor('text:待同步');expect(app.enabled('label:正式发布')).toBe(false);expect(syncs.length).toBe(0);
  await app.press('id:office-toolbar >> label:同步');

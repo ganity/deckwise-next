@@ -3,7 +3,7 @@ import {compareSessions,groupSessionsByTime,sortSidebarProjects} from './session
 import {Text,Input,fieldSurface} from './Typography';
 import { cleanup, Clipboard, computed, effect, ErrorBoundary, colorScheme, Image, Scroll, signal, View, keymap, windowSize, lifecycle, platform, type InputRef, type ViewRef } from 'nsh';
 import { Button, AlertDialog } from 'nsh/base';
-import { Application, Menu, currentWindow, isAvailable as desktopAvailable, titleBar } from 'nsh/desktop';
+import { Application, Menu, type MenuItem, currentWindow, isAvailable as desktopAvailable, titleBar } from 'nsh/desktop';
 import {TaskDialog,type TaskRequest} from './TaskDialog';
 import {ProjectDialog,type ProjectInput} from './ProjectDialog';
 import {typography} from './Typography';
@@ -33,9 +33,9 @@ import { Extensions } from './Extensions';
 import { PluginLauncher } from './PluginLauncher';
 import { Search } from './Search';
 import { Workbench } from './Workbench';
-import {createTeamDirectory, TeamSidebar} from './Team';
+import {assignTaskToTeam, createTeamDirectory, TeamSidebar} from './Team';
 import {TeamOnlineEditor} from './TeamOnlineEditor';
-import type {CoursewareTeamProject} from '../renderer/vendor/packages/shared/src/courseware-contract';
+import type {CoursewareGroup,CoursewareTeamProject} from '../renderer/vendor/packages/shared/src/courseware-contract';
 import { WorkPanel, panelTools, workspaceViews } from './WorkPanel';
 import { DeckWiseIcon } from '../DeckWiseIcon';
 import type {FileTarget} from './AttachmentView';
@@ -65,8 +65,8 @@ function createStore(onBootstrap:(value:any)=>boolean) {
     return auth?.status==='authenticated'?`${auth.profile?.tenantId}:${auth.profile?.userId}`:'';
   });
   const teams=createTeamDirectory(teamIdentity);
-  const teamProject=signal<CoursewareTeamProject|null>(null),teamAssignment=signal('');
-  effect(()=>{teamIdentity();teamProject.set(null);teamAssignment.set('');});
+  const teamProject=signal<CoursewareTeamProject|null>(null);
+  effect(()=>{teamIdentity();teamProject.set(null);});
   const openTeamProject=(project:CoursewareTeamProject)=>{
     if(teamIdentity())teamProject.set(project);
   };
@@ -431,7 +431,7 @@ function createStore(onBootstrap:(value:any)=>boolean) {
       showPage(value);
     }));
   };
-  return {logout,setLanguage,teams,teamProject,teamIdentity,teamAssignment,openTeamProject,pluginWindow,pluginTabs,openedPresentationRequests,openedBrowserRequests,openedWorkflowReviews,jumpTarget,go,boot,page,sessionId,placeholderIndex,error,notice,toasts,showToast,dismissToast,pauseToast,resumeToast,connected,modal,reload,run,stopSession,edit,select,remove,newProject,projectDialog,createProject,newSession,reusableSession,newTask,prepareQuit,setBeforeLeave,searchOpen,sidebarOpen,panel,panelVisible,compactPanel,panelExpanded,panelLayout,updatePanel,openPanel,closePanel,openAttachment,openChatFileRef,filePreviews,openBrowser,browserUrls,back,navigateHistory,drafts,transcriptPositions,draftClearers,clearCompletedDraft,compactions,setCompaction,editor,openEditor,hasOpenEditor,editorStatus,runningSessions,permissionSessions,sessionOutcomes,teachingRefresh,importingCourseware,importCourseware,candidateTarget,resolvedCandidates,setComposer,focusComposer,renameTask,deleteTask,setSessionSidebar,taskDialog,createTask,sessionSort,workPanelWidth,saveWorkPanelWidth,toggleSidebar,homeDraft,homeConfiguration,directoryDrops,setDirectoryDrop,openProject,selectedProject,archiveProject,shortcutRecording};
+  return {logout,setLanguage,teams,teamProject,teamIdentity,openTeamProject,pluginWindow,pluginTabs,openedPresentationRequests,openedBrowserRequests,openedWorkflowReviews,jumpTarget,go,boot,page,sessionId,placeholderIndex,error,notice,toasts,showToast,dismissToast,pauseToast,resumeToast,connected,modal,reload,run,stopSession,edit,select,remove,newProject,projectDialog,createProject,newSession,reusableSession,newTask,prepareQuit,setBeforeLeave,searchOpen,sidebarOpen,panel,panelVisible,compactPanel,panelExpanded,panelLayout,updatePanel,openPanel,closePanel,openAttachment,openChatFileRef,filePreviews,openBrowser,browserUrls,back,navigateHistory,drafts,transcriptPositions,draftClearers,clearCompletedDraft,compactions,setCompaction,editor,openEditor,hasOpenEditor,editorStatus,runningSessions,permissionSessions,sessionOutcomes,teachingRefresh,importingCourseware,importCourseware,candidateTarget,resolvedCandidates,setComposer,focusComposer,renameTask,deleteTask,setSessionSidebar,taskDialog,createTask,sessionSort,workPanelWidth,saveWorkPanelWidth,toggleSidebar,homeDraft,homeConfiguration,directoryDrops,setDirectoryDrop,openProject,selectedProject,archiveProject,shortcutRecording};
 }
 export type Store=ReturnType<typeof createStore>;
 
@@ -590,20 +590,28 @@ function SessionRow(props:{s:Store;session:any;global?:boolean}) {
     const task=identity&&props.session.mode==='agent'
       ? (await rpc('courseware.task.get',{sessionId}).catch(()=>null))?.task : null;
     let chosen='';
-    const items=[{label:'重命名任务',onSelect:()=>{chosen='rename';}},
+    const items:MenuItem[]=[{label:'重命名任务',onSelect:()=>{chosen='rename';}},
       {label:meta.pinned?'取消置顶':'置顶任务',onSelect:()=>{chosen='pin';}},
       {label:meta.archived?'恢复任务':'归档任务',onSelect:()=>{chosen='archive';}},
       {label:labels.nav.createBranch,disabled:!!props.s.runningSessions()[sessionId],onSelect:()=>{chosen='fork';}},
       {label:'删除任务',onSelect:()=>{chosen='delete';}}];
-    if((task?.generatedPath||task?.importPath)&&identity===props.s.teamIdentity())
-      items.splice(1,0,{label:'归属团队',onSelect:()=>{chosen='assign';}});
-    await Menu.popup(items,at);
-    if(chosen==='assign'&&identity===props.s.teamIdentity()){
-      await props.s.select(sessionId);
-      if(props.s.sessionId()!==sessionId||identity!==props.s.teamIdentity())return;
-      await props.s.openPanel('workspace','ppt');
-      if(props.s.sessionId()===sessionId&&identity===props.s.teamIdentity())props.s.teamAssignment.set(sessionId);
+    let assignment:(()=>Promise<void>)|undefined;
+    if((task?.generatedPath||task?.importPath)&&identity===props.s.teamIdentity()){
+      const {groups,groupId,needsSync}=await request('/api/team/courseware-assignment',{sessionId,action:'list'})
+        .catch(()=>({groups:null}));
+      if(identity!==props.s.teamIdentity())return;
+      const available=(groups??[]).filter((group:CoursewareGroup)=>!group.archived&&(!groupId||group.groupId===groupId));
+      const update=!!groupId&&!!needsSync;
+      const submenu:MenuItem[]=available.map((group:CoursewareGroup)=>({
+        label:update?'更新 '+group.name:group.name,
+        checked:!!groupId,disabled:!!groupId&&!update,
+        onSelect:()=>{assignment=()=>assignTaskToTeam(props.s,sessionId,title(),identity,group,update);},
+      }));
+      if(!submenu.length)submenu.push({label:groups?'暂无可归属的团队':'暂时无法读取归属，请重试',disabled:true});
+      items.splice(1,0,{label:'归属团队',submenu});
     }
+    await Menu.popup(items,at);
+    if(assignment)await assignment();
     if(chosen==='fork'){const result=await request('/api/chat/fork',{sessionId:props.session.id});await props.s.reload();await props.s.select(result.session.id);}
     if(chosen==='rename')props.s.renameTask(props.session.id);
     if(chosen==='pin')await props.s.setSessionSidebar('pinned',!meta.pinned,props.session.id);

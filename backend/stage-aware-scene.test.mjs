@@ -74,6 +74,35 @@ test('a lost layer-generation response keeps the original order and resumes by q
   assert.deepEqual(calls, [['courseware_scene_image_prepare', undefined], ['courseware_scene_image_advance', 'original-split']]);
 });
 
+test('a reviewed replacement offers its own split while the old scene remains selected', async () => {
+  const sha256 = digest('replacement plan');
+  const plan = { sha256, pages: [{ pageId: 'cover' }, { pageId: 'body' }] };
+  const make = (pageId, intentId, target, selected, master) => ({
+    pageId, intentId, target, selected, current: true, planSha256: sha256, asset: { sha256: digest(intentId) },
+    ...(master ? { decomposition: true, referenceImage: { intentId: master.intentId, sha256: master.asset.sha256 } } : {}),
+  });
+  const master = { kind: 'visualMaster' }, base = { kind: 'cleanPlate' }, layer = { kind: 'layer', name: 'Subject' };
+  const cover = make('cover', 'cover-master', master, true);
+  const old = make('body', 'old-master', master, true);
+  const replacement = { ...make('body', 'new-master', master, false), masterReviewed: true };
+  const oldBase = make('body', 'old-split', base, true, old);
+  const oldLayer = make('body', 'old-split-layer-1', layer, true, old);
+  const rows = [cover, make('cover', 'cover-split', base, true, cover), make('cover', 'cover-split-layer-1', layer, true, cover),
+    old, oldBase, oldLayer, replacement];
+  const result = await runSceneImagePipeline(plan, { images: async () => rows, check() {}, async execute(name, args) {
+    if (args.intentId) return { image: rows.find(row => row.intentId === args.intentId) };
+    assert.equal(name, 'courseware_scene_image_prepare');
+    assert.equal(args.referenceIntentId, replacement.intentId);
+    assert.ok([old, oldBase, oldLayer].every(row => row.selected));
+    for (const row of [old, oldBase, oldLayer]) row.selected = false;
+    replacement.selected = true;
+    const split = make('body', 'new-split', base, true, replacement);
+    rows.push(split, make('body', 'new-split-layer-1', layer, true, replacement));
+    return { image: split };
+  } });
+  assert.equal(result.ready, true, JSON.stringify(result));
+});
+
 test('a supplier PNG with SVG provenance is validated and thumbnailed as a PNG', async () => {
   const png = image('red');
   const payload = Buffer.from('provenance\0<svg width="10" height="10" xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>');
@@ -387,7 +416,9 @@ test('a library pick checks revisions before and after the download', async () =
   let revision = 2;
   const auth = {
     getCoursewarePrincipal: () => principal,
-    visualSettings: async library => library ? [{ id: 2, name: 'Fox', images: [{ id: 3, name: 'Front', fileUrl: 'https://example.com/image' }] }]
+    visualSettings: async library => library ? [{ id: 2, name: 'Fox', images: [
+      { id: 3, name: 'Front', fileUrl: 'https://example.com/front' }, { id: 4, name: 'Side', fileUrl: 'https://example.com/side' },
+    ] }]
       : [{ id: 1, name: 'Animals', revision }],
   };
   const input = { action: 'attach', libraryId: 1, itemId: 2, imageId: 3, revision };
@@ -398,6 +429,17 @@ test('a library pick checks revisions before and after the download', async () =
   const { files } = await visualLibrary(auth, directory, 'lesson', { ...input, revision }, async () => bytes);
   assert.match(files[0].name, /^setting_1_v3_2_3_/);
   assert.deepEqual(await readFile(files[0].path), bytes);
+  const selections = [{itemId:2,imageId:3},{itemId:2,imageId:4},{itemId:2,imageId:3}];
+  const batch = {...input,revision,selections};
+  await assert.rejects(visualLibrary(auth,directory,'failed-batch',batch,async url => {
+    if(url.endsWith('/side')) throw Error('download failed');
+    return bytes;
+  }), /download failed/);
+  await assert.rejects(readFile(join(directory,'scratch','failed-batch','pasted')), {code:'ENOENT'});
+  const multiple = await visualLibrary(auth,directory,'lesson',batch,async () => bytes);
+  assert.equal(multiple.files.length,2);
+  assert.match(multiple.files[0].name,/^setting_1_v3_2_3_/);
+  assert.match(multiple.files[1].name,/^setting_1_v3_2_4_/);
 });
 
 test('saved narration adopts exact attached words and preserves an explicitly silent page', async t => {

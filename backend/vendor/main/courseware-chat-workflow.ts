@@ -43,7 +43,7 @@ export class CoursewareChatWorkflow {
   insertActivity?: (input: Record<string, unknown>, canDispatch: () => boolean) => Promise<unknown>;
   importMaterials?: (input: Record<string, unknown>, canDispatch: () => boolean, plan: boolean) => Promise<unknown>;
   classroomRevision?: (projectId: string) => Promise<string | null>;
-  audioReview?: (pageNumber:number, active:()=>boolean)=>Promise<Record<string,unknown>>;
+  audioReview?: (pageNumber:number, active:()=>boolean, voiceRequest?:Record<string,unknown>)=>Promise<Record<string,unknown>>;
   contentReview?: (args: Record<string, unknown>, canDispatch: () => boolean) => Promise<Record<string, unknown>>;
   constructor(private getHost: () => Host | null, private getViewingSession: () => string | null,
     private auth: Pick<DesktopAuthSession, "getCoursewarePrincipal" | "coursewareMedia">,
@@ -120,6 +120,7 @@ export class CoursewareChatWorkflow {
     const view = await this.read(sessionId, canDispatch);
     check();
     let submittedReview: Record<string, unknown> | undefined;
+    let reusedReview: { reviewReused: true; complete: true; next: unknown } | undefined;
     if (!host) throw new Error("Host is unavailable");
     const { session } = await host.call<{ session?: { mode?: string; projectPath?: string } }>("session.get", { id: sessionId, messageLimit: 1 });
     check();
@@ -276,6 +277,9 @@ export class CoursewareChatWorkflow {
         if (!record(review.contentReview)) return review;
       }
       submittedReview = review.contentReview;
+      if (review.reviewReused === true && review.complete === true) {
+        reusedReview = { reviewReused: true, complete: true, next: review.next };
+      }
       input = {};
       name = "courseware_media_context";
     } else if (preparingQuestions || name === "courseware_teaching_resume") {
@@ -301,7 +305,7 @@ export class CoursewareChatWorkflow {
       if (input.reviewContent === true) throw new Error("Use courseware_content_review to request a review");
       const { reviewContent, ...mediaInput } = input;
       if (name==="courseware_media_prepare" && mediaInput.kind==="tts" && this.audioReview) {
-        const verdict=await this.audioReview(Number(mediaInput.pageNumber),canDispatch);
+        const verdict=await this.audioReview(Number(mediaInput.pageNumber),canDispatch,mediaInput);
         if (verdict.ready!==true) return {...verdict,next:"Inspect the returned evidence or correct the saved findings before voicing this page."};
         mediaInput.expectedTeachingRevision=verdict.teachingRevision;
         mediaInput.expectedPageVoiceKey=verdict.pageVoiceKey;
@@ -363,6 +367,7 @@ export class CoursewareChatWorkflow {
           !page.actions.some(action=>record(action) && action.type==="speech"));
         const start=missing && Number.isSafeInteger(missing.pageNumber) ? await this.teachingStart(Number(missing.pageNumber),canDispatch,!!view.task?.scriptPages) : {};
         return { ...result, ...start, ...(questionAudio ? { questionAudio } : {}), pages, audioReady, contentReviewAvailable: !!this.contentReview, reviewPending,
+          ...reusedReview,
           ...(contentReview ? { contentReview } : {}),
           teachingReady,
           ...(completion ? { completion: { ...completion, ready: completion.ready === true && teachingReady,
@@ -458,30 +463,43 @@ export class CoursewareChatWorkflow {
         return { image, styleConfirmed: false, requiresHumanSelection: true };
       }
       if (!styleConfirmed) return { image, styleConfirmed: false, requiresHumanSelection: false, waitingFor: "coverStyle" };
-      const candidates = await images.list({ sessionId }); check();
-      const group = candidates.filter(row => row.current && row.planSha256 === view.plan!.sha256 && row.asset &&
-        (row.intentId === image.intentId || image.decomposition && row.intentId.startsWith(`${image.intentId}-layer-`)));
-      for (const row of group) {
-        check();
-        const current = await images.list({ sessionId }); check();
-        const peers = current.filter(peer => peer.current && peer.planSha256 === row.planSha256 && peer.pageId === row.pageId &&
-          peer.target.kind === row.target.kind && (row.target.kind !== "layer" || peer.target.kind === "layer" && peer.target.name === row.target.name));
-        const previous = peers.find(peer => peer.selected);
-        if (previous?.intentId === row.intentId) continue;
-        if (peers.at(-1)?.intentId !== row.intentId) throw new Error("Newer scene asset exists; refresh the latest saved image job");
-        await images.adopt({ sessionId, intentId: row.intentId, expectedSelectedIntentId: previous?.intentId ?? null }); check();
+      const peers = (await images.list({ sessionId })).filter(row => row.current && row.planSha256 === image.planSha256 &&
+        row.pageId === image.pageId); check();
+      const master = peers.find(row => row.selected && row.target.kind === "visualMaster");
+      if (image.decomposition && image.target.kind === "layer") {
+        const parent = peers.find(row => row.target.kind === "cleanPlate" && image.intentId.startsWith(`${row.intentId}-layer-`));
+        if (!parent) throw new Error("Saved decomposition not found; read the current workflow");
+        return { image, styleConfirmed, nextTool: "courseware_scene_image_advance", nextArgs: { intentId: parent.intentId } };
       }
-      const selected = await images.list({ sessionId }); check();
-      image = selected.find(row => row.intentId === image.intentId) ?? image;
+      const target = image.target;
+      const sameTarget = peers.filter(row => row.target.kind === target.kind &&
+        (target.kind !== "layer" || row.target.kind === "layer" && row.target.name === target.name));
+      const previous = sameTarget.find(row => row.selected);
+      const group = image.decomposition ? peers.filter(row => row.target.kind === "layer" &&
+        (row.selected || row.intentId.startsWith(`${image.intentId}-layer-`))) : [];
+      const decompositionNeedsRepair = image.decomposition && (master?.intentId !== image.referenceImage?.intentId ||
+        !group.length || group.some(row => !row.selected || !row.intentId.startsWith(`${image.intentId}-layer-`)));
+      if (previous?.intentId !== image.intentId || decompositionNeedsRepair) {
+        const latest = sameTarget.filter(row => !image.decomposition || row.referenceImage?.intentId === image.referenceImage?.intentId).at(-1);
+        if (previous?.intentId !== image.intentId && latest?.intentId !== image.intentId)
+          throw new Error(`Newer scene asset exists; advance the latest saved intent ${latest?.intentId ?? ""}`);
+        if (image.decomposition && !master) throw new Error("Select the page master before adopting its layers");
+        const selected = await images.adopt({ sessionId, intentId: image.intentId, expectedSelectedIntentId: previous?.intentId ?? null,
+          ...(image.decomposition && master ? { expectedMasterIntentId: master.intentId } : {}) }, canDispatch); check();
+        image = selected.find(row => row.intentId === image.intentId) ?? image;
+      }
+      if (image.target.kind === "visualMaster" && image.masterReviewed && !image.selected)
+        return { image, styleConfirmed, requiresHumanSelection: false, nextTool: "courseware_scene_image_prepare",
+          nextArgs: { planSha256: image.planSha256, pageId: image.pageId, target: { kind: "cleanPlate" }, referenceIntentId: image.intentId } };
       return { image, styleConfirmed, requiresHumanSelection: false };
     };
     if (name === "courseware_scene_image_prepare") {
       canGenerate(input.pageId, input.target);
       if (record(input.target) && ["cleanPlate", "layer"].includes(String(input.target.kind)) && input.referenceIntentId === undefined) {
-        const masters = rows.filter(row => row.current && row.selected && row.asset && row.planSha256 === input.planSha256 &&
-          row.pageId === input.pageId && row.target.kind === "visualMaster");
-        if (masters.length !== 1) throw new Error("COURSEWARE_SCENE_IMAGE_REFERENCE_CHANGED: select the current page master before preparing layers");
-        input.referenceIntentId = masters[0].intentId;
+        const master = rows.filter(row => row.current && (row.selected || row.masterReviewed) && row.asset && row.planSha256 === input.planSha256 &&
+          row.pageId === input.pageId && row.target.kind === "visualMaster").at(-1);
+        if (!master) throw new Error("COURSEWARE_SCENE_IMAGE_REFERENCE_CHANGED: review the page master before preparing layers");
+        input.referenceIntentId = master.intentId;
       }
       const image = await images.prepare({ ...input, sessionId }); check();
       const submitted = image.phase === "prepared" ? await images.generate({ sessionId, intentId: image.intentId }) :
@@ -514,7 +532,7 @@ export class CoursewareChatWorkflow {
       if (name === "courseware_scene_image_refresh") {
         if (Object.keys(input).some(key => key !== "intentId" && key !== "waitForUpdate")) throw new Error("Use courseware_scene_image_advance to advance this image");
         let image = rows.find(row => row.current && row.intentId === input.intentId);
-        if (!image) throw new Error("No current saved image matches the intent");
+        if (!image) throw new Error("No current saved image matches the intent; use the full intentId returned by courseware_workflow_get");
         if (input.waitForUpdate === true && !image.asset && image.phase !== "prepared") {
           image = await images.status({sessionId,intentId:image.intentId}); check();
           image = await waitForImage(image);
@@ -525,6 +543,8 @@ export class CoursewareChatWorkflow {
         return { image, styleConfirmed, ...(image.task?.state === "ready" && !image.asset ? {nextTool:"courseware_scene_image_advance",nextArgs:{intentId:image.intentId}} : {}), requiresGeneration: image.phase === "prepared", requiresHumanSelection: !!image.asset && !image.selected && !styleConfirmed && image.pageId === firstPage,
           pageProgress: view.pageProgress ?? [] };
       }
+      if (!rows.some(row => row.current && row.intentId === input.intentId))
+        throw new Error("No current saved image matches the intent; use the full intentId returned by courseware_workflow_get");
       let image = await images.status({ intentId: input.intentId, sessionId }); check();
       if (input.generateRemaining === true) {
         if (!styleConfirmed || !image.current || !image.selected || !image.asset || image.planSha256 !== view.plan.sha256 ||

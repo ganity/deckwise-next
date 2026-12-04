@@ -11,7 +11,6 @@ import { request, rpc } from './api';
 import { SceneAssets } from './SceneAssets';
 import {PptxInspection} from './PptxInspection';
 import {CoursewareDelivery} from './CoursewareDelivery';
-import {CoursewareTeamAssignment} from './CoursewareTeamAssignment';
 import {Menu} from 'nsh/desktop';
 import { MediaCanvas } from './Canvas';
 import { Teaching } from './Teaching';
@@ -300,7 +299,7 @@ function Office({s,id,workflow,reloadWorkflow,navigation}:{s:Store;id:string;wor
     candidateOpen.set(false);
   };
   const refreshing=signal(false),saving=signal(false);
-  const editorPanel=signal<'team'|'publish'|''>('');
+  const publishOpen=signal(false);
   const readOnly=()=>!!s.editorStatus().readOnly;
   const changing=()=>saving()||!!s.editorStatus().saving;
   const importNarration=(source:'notes'|'external')=>void s.run(async()=>{
@@ -319,15 +318,8 @@ function Office({s,id,workflow,reloadWorkflow,navigation}:{s:Store;id:string;wor
     finally{refreshing.set(false);}
   };
   const canShare=()=>!!url()&&!!workflow?.()?.task?.sourcePath&&!readOnly();
-  const canAssign=()=>canShare()&&s.boot().auth.status==='authenticated';
   const canImportNarration=()=>!!url()&&workflow?.()?.task?.taskType==='import'&&!readOnly();
-  const assignmentBlocked=()=>changing()||!s.editorStatus().ready||!!s.editorStatus().dirty||!!s.runningSessions()[id];
-  const togglePanel=(key:'team'|'publish')=>editorPanel.set(editorPanel()===key?'':key);
-  effect(()=>{
-    if(s.teamAssignment()!==id||!canAssign())return;
-    s.teamAssignment.set('');
-    editorPanel.set('team');
-  });
+  const narrationImportBlocked=()=>changing()||!s.editorStatus().ready||!!s.editorStatus().dirty||!!s.runningSessions()[id];
   let moreAnchor:ViewRef|undefined;
   const more=async()=>{
     const frame=await moreAnchor?.measure();
@@ -335,8 +327,8 @@ function Office({s,id,workflow,reloadWorkflow,navigation}:{s:Store;id:string;wor
     {label:'检查',checked:inspectionOpen(),onSelect:()=>inspectionOpen()?closeInspection():inspectionOpen.set(true)},
     ...(hasSvg()?[{label:'页面预览',onSelect:()=>void s.run(()=>s.openPanel('workspace','presentation'))}]:[]),
     ...(canImportNarration()?[
-      {label:'读取备注',disabled:assignmentBlocked(),onSelect:()=>importNarration('notes')},
-      {label:'粘贴讲稿',disabled:assignmentBlocked(),onSelect:()=>importNarration('external')},
+      {label:'读取备注',disabled:narrationImportBlocked(),onSelect:()=>importNarration('notes')},
+      {label:'粘贴讲稿',disabled:narrationImportBlocked(),onSelect:()=>importNarration('external')},
     ]:[]),
     ...(reloadWorkflow?[{label:'刷新状态',disabled:refreshing(),onSelect:()=>void s.run(refresh)}]:[]),
     ],frame?{x:frame.pagePosition.x,y:frame.pagePosition.y+frame.bounds.size.height}:undefined);
@@ -353,24 +345,20 @@ function Office({s,id,workflow,reloadWorkflow,navigation}:{s:Store;id:string;wor
    <View testID="office-toolbar" class="h-full px-3 flex-row items-center justify-between gap-3" style={{minWidth:s.panelLayout().panelWidth-5}}>
     {navigation?.()}
     <View class="flex-row shrink-0 items-center gap-1.5">
-     <If when={canAssign()}><Action label="团队" selected={editorPanel()==='team'} onPress={()=>togglePanel('team')}/></If>
      <If when={!!sync}><Action label="同步" disabled={syncBlocked?.()} onPress={()=>sync?.()}/></If>
-     <If when={canShare()}><Action label="发布" selected={editorPanel()==='publish'} onPress={()=>togglePanel('publish')}/></If>
+     <If when={canShare()}><Action label="发布" selected={publishOpen()} onPress={()=>publishOpen.set(!publishOpen())}/></If>
      <View ref={ref=>{moreAnchor=ref;}}><Action label="更多编辑操作" text="···" onPress={()=>void s.run(more)}/></View>
      <Action label="保存" primary disabled={stale()||changing()||readOnly()||!s.editorStatus().canSave} onPress={save}/>
     </View>
    </View></Scroll>;
   return <View testID="office-surface" class="flex-1 min-h-0">
    <If when={canShare()} else={toolbar()}>
-    <CoursewareDelivery s={s} id={id} active={editorPanel()==='publish'} disabled={stale()||changing()}
-      title={s.boot().sessions.find((session:any)=>session.id===id)?.title??'课件'} toolbar={toolbar} onSync={()=>editorPanel.set('publish')}/>
+    <CoursewareDelivery s={s} id={id} active={publishOpen()} disabled={stale()||changing()}
+      title={s.boot().sessions.find((session:any)=>session.id===id)?.title??'课件'} toolbar={toolbar} onSync={()=>publishOpen.set(true)}/>
    </If>
    <If when={!!editorError()}><View role="alert" testID="office-error" class="border-b border-border px-3 py-1 flex-row flex-wrap items-center gap-x-2">
     <Text class="text-xs text-destructive">{editorError()}</Text>
     <If when={stale()}><Action label="重新连接已保存课件" text="重连" primary onPress={reconnect}/></If>
-   </View></If>
-   <If when={canAssign()}><View style={{display:editorPanel()==='team'?'flex':'none'}} class="border-b border-border px-3 py-2">
-    <CoursewareTeamAssignment s={s} id={id} active={editorPanel()==='team'} disabled={stale()||assignmentBlocked()}/>
    </View></If>
    <View class="flex-1 min-h-0 flex-row"><View class="flex-1 min-h-0"><For each={url()&&embedded()?[url()]:[]}>{source=><WebView src={source} class="flex-1" onError={event=>{
      if(event.code==='ERR_FEATURE_UNAVAILABLE_ON_PLATFORM'){
