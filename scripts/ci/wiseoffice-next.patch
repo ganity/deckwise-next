@@ -1,0 +1,793 @@
+--- a/lib/deckwise-teaching-sidebar.ts
++++ b/lib/deckwise-teaching-sidebar.ts
+@@ -1,10 +1,12 @@
++import { primeTeachingPlayback } from '/deckwise-runtime/teaching-preview.mjs';
++import { mountNativeAssessment, mountNativeTeachingQuestion, nativeSpeechLabels, speechGenerationError } from 'deckwise-native-assessment';
+ import { createDeckwiseImageTools, editorImageStyles } from './deckwise-editor-image-tools';
+ import { assertNativeTeachingAnimations } from './deckwise-native-teaching';
+ import {
+   hasNativeTeaching,
+   nativeTeachingAudio,
+   nativeTeachingObjects,
+-  readNativeTeaching,
++  readNativeTeaching as readCarrier,
+   replaceNativeTeachingPage,
+ } from './deckwise-native-teaching';
+ import { routeNativeTeaching, nativeTeachingHistory } from './deckwise-native-teaching-router';
+@@ -48,6 +50,9 @@
+ type Action = { id: string; type: string; [key: string]: any };
+ type NarrationDraft = { pageId: string; afterId: string | null; text: string; edited: boolean };
+ type View = {
++  assessment?: any;
++  embeddedAssessment?: any;
++  nativeDraft?: any;
+   teaching?: { pageType: string; phase: string; objective: string; durationSeconds: number };
+   saveWarnings?: string[];
+   teachingObjects?: Array<{
+@@ -134,6 +139,8 @@
+     tasks: any[] = [];
+   let panel: HTMLElement | null = null,
+     nativeDocument: Document | null = null;
++  let assessmentPanel: HTMLElement | null = null;
++  let assessmentEditor: ReturnType<typeof mountNativeAssessment> | null = null;
+   let panelLayout: ReturnType<typeof createTeachingPanelLayout> | undefined;
+   let previewAudio: HTMLMediaElement | null = null,
+     previewUrl: string | null = null;
+@@ -156,6 +163,8 @@
+   let lesson: LessonRun | null = null;
+   let teachingSlideshow: ReturnType<typeof createTeachingSlideshow> | null = null;
+   let startingSlideshow = false;
++  let previewPreparing = false;
++  let disposeAssessmentPlayback: (() => void) | undefined;
+   let deferredCatalogs = false;
+   const holdLessonFrame = (run: LessonRun, show: NonNullable<typeof teachingSlideshow>) => {
+     const source = show.canvas.querySelector('canvas');
+@@ -200,6 +209,11 @@
+   };
+   const stopAudio = (preserveLesson?: LessonRun) => {
+     const retained = lesson !== preserveLesson ? lesson?.retained : undefined;
++    previewPreparing = false;
++    disposeAssessmentPlayback?.();
++    disposeAssessmentPlayback = undefined;
++    panel?.querySelector('[data-teaching-quiz]')?.remove();
++    teachingSlideshow?.surface.querySelector('[data-teaching-quiz]')?.remove();
+     if (lesson && lesson !== preserveLesson) {
+       const cancelled = lesson;
+       lesson = null;
+@@ -254,6 +268,7 @@
+   const pending = new Map<string, Pending>();
+   const localDrafts = new Map<string, { actions: Action[]; baseline: string }>();
+   let stopNativeClicks: (() => void) | undefined;
++  const readNativeTeaching = () => hasNativeTeaching() ? readCarrier() : undefined;
+   const page = () => view?.project.pages.find((entry) => entry.pageId === view?.pageId);
+   const samePageOrder = (pages: View['project']['pages']) => {
+     const shown = view?.project.pages;
+@@ -265,11 +280,7 @@
+   const editable = () => !!view && !page()?.locked && !busy && !draftError && !lesson;
+   const request = async (operation: string, args: any = {}, target = context): Promise<any> => {
+     if (!target || disposed) throw new Error('Teaching context is unavailable');
+-    if (hasNativeTeaching() && !operation.startsWith('editor-image:')) {
+-      const native = await routeNativeTeaching(operation, args, target.page ?? 1);
+-      if (native && !(native.value as { nativeService?: boolean })?.nativeService) return native.value;
+-    }
+-    return new Promise<any>((resolve, reject) => {
++    const host = () => new Promise<any>((resolve, reject) => {
+       if (!target || disposed) return reject(new Error('Teaching context is unavailable'));
+       const id = crypto.randomUUID();
+       const timer = setTimeout(() => {
+@@ -279,6 +290,23 @@
+       pending.set(id, { resolve, reject, timer });
+       send('document:teaching-request', { operation, args, context: target }, id);
+     });
++    if (hasNativeTeaching() && operation !== 'lesson:prepare' && !operation.startsWith('editor-image:')) {
++      const native = await routeNativeTeaching(operation, args, target.page ?? 1);
++      if (native && !(native.value as { nativeService?: boolean })?.nativeService) {
++        const local = native.value as View;
++        if (operation !== 'open' || hasUnsavedChanges() ||
++            local.project.pages.find(entry => entry.pageId === local.pageId)?.manualAssessment ||
++            (!local.assessment && !local.embeddedAssessment &&
++              !['quiz', 'interactive', 'pbl'].includes(local.teaching?.pageType))) return local;
++        const authoritative: View | undefined = await host().catch(() => undefined);
++        if (authoritative?.project?.source?.sha256 !== local.project.source?.sha256 ||
++            authoritative?.pageNumber !== local.pageNumber || authoritative.project.pages.length !== local.project.pages.length ||
++            hasUnsavedChanges()) return local;
++        return { ...local, assessment: authoritative.assessment ?? local.assessment,
++          embeddedAssessment: authoritative.embeddedAssessment ?? local.embeddedAssessment };
++      }
++    }
++    return host();
+   };
+   const scope = () => ({ viewId: view!.viewId, expectedTeachingRevision: view!.project.teachingRevision });
+   const element = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) => {
+@@ -365,6 +393,7 @@
+       if (token === epoch) notice(String(error), true);
+     } finally {
+       running = false;
++      if (!teachingSlideshow && !timeline) previewPreparing = false;
+       if (panel && lockPanel) panel.inert = false;
+       restoreFocus?.();
+       restoreFocus = undefined;
+@@ -384,11 +413,11 @@
+         case 'lesson':
+         case 'show':
+         case 'play': {
+-          const available =
+-            node.dataset.previewCommand === 'lesson'
+-              ? view?.project.pages.some((entry) => entry.actions.length || entry.manualAssessment)
+-              : actions.length || page()?.manualAssessment;
+-          node.disabled = !available || busy || running || !!draftError || !!timeline || nativeSlideshow || !!lesson;
++          const available = view?.assessment || view?.embeddedAssessment || (node.dataset.previewCommand === 'lesson'
++            ? view?.project.pages.some((entry) => entry.actions.length || entry.manualAssessment)
++            : actions.length || page()?.manualAssessment);
++          node.disabled =
++            !available || busy || running || !!draftError || !!timeline || nativeSlideshow || !!lesson;
+           break;
+         }
+         case 'toggle': {
+@@ -423,7 +452,40 @@
+     });
+   }
+   function renderControls() {
++    panel?.setAttribute('aria-busy', String(previewPreparing));
++    let loading = panel?.querySelector<HTMLProgressElement>('[data-preview-loading]');
++    if (previewPreparing && panel && !loading) {
++      loading = element('progress');
++      loading.dataset.previewLoading = '';
++      loading.setAttribute('aria-label', nativeSpeechLabels.previewPreparing);
++      loading.style.cssText = 'width:36px;height:4px;flex:none;accent-color:var(--teaching-accent,#267c72);';
++      panel.querySelector('.teaching-statusbar')?.append(loading);
++    }
++    if (loading) loading.hidden = !previewPreparing;
+     panelLayout?.sync(open);
++    if (view?.assessment) {
++      renderPreviewControls();
++      const toolbar = assessmentEditor?.toolbar;
++      const status = panel?.querySelector<HTMLElement>('[data-status]');
++      if (status && !previewPreparing && !timeline && !teachingSlideshow && !statusError) {
++        const scene = view.assessment.classroom?.scenes[view.pageNumber - 1];
++        status.textContent = (scene?.type === 'quiz' ? 'Quiz' : '课堂互动') + ' · ' + (toolbar?.status || '正在读取…');
++        status.title = status.textContent;
++        status.setAttribute('role', 'status');
++      }
++      panel?.querySelectorAll<HTMLButtonElement>('[data-teaching-history]').forEach(node => {
++        node.disabled = !(node.dataset.teachingHistory === 'undo' ? toolbar?.canUndo : toolbar?.canRedo);
++      });
++      panel?.querySelectorAll<HTMLButtonElement>('[data-save]').forEach(node => { node.disabled = !toolbar?.canSave; });
++      panel?.querySelectorAll<HTMLButtonElement>('[data-preview-command]').forEach(node => {
++        if (['play', 'show', 'lesson'].includes(node.dataset.previewCommand ?? ''))
++          node.disabled = !toolbar?.canPlay || busy || running || previewPreparing || !!timeline || !!teachingSlideshow || nativeSlideshow || !!lesson;
++      });
++      const refreshButton = panel?.querySelector<HTMLButtonElement>('header button');
++      if (refreshButton) refreshButton.disabled = !toolbar?.canRefresh;
++      return;
++    }
++    panel?.querySelectorAll<HTMLButtonElement>('[data-assessment-save]').forEach(node => { node.disabled = !assessmentEditor?.toolbar?.canSave; });
+     renderPreviewControls();
+     panel?.querySelectorAll<HTMLButtonElement>('[data-teaching-history]').forEach((node) => {
+       const entries = node.dataset.teachingHistory === 'undo' ? undoActions : redoActions;
+@@ -550,7 +612,8 @@
+     view = next;
+     actions = structuredClone(page()!.actions);
+     baseline = JSON.stringify(actions);
+-    const recovered = await request('draft:get', { viewId: view.viewId });
++    if (next.assessment) { draftRevision = null; draftError = ''; draftInstruction = ''; render(preserveLesson); return; }
++    const recovered = next.nativeDraft ?? await request('draft:get', { viewId: view.viewId });
+     if (view !== next) throw new Error('Teaching page changed while loading its draft');
+     draftRevision = recovered.draft?.revision ?? null;
+     draftInstruction = recovered.draft?.instruction ?? '';
+@@ -584,6 +647,10 @@
+       let data: View | undefined, failure: unknown;
+       try {
+         data = await request('open', {}, target);
++        if (data.project.pages.find(entry => entry.pageId === data.pageId)?.manualAssessment) {
++          const { assessment, embeddedAssessment, ...manual } = data;
++          data = manual;
++        }
+       } catch (error) {
+         failure = error;
+       }
+@@ -685,6 +752,7 @@
+         return;
+       }
+       await applyView(data, preserveLesson);
++      if (disposed || token !== epoch) return;
+       busy = false;
+       statusText = [
+         changed() ? (getLanguage() === 'en' ? 'Restored this slide’s unsaved draft.' : '已恢复本页未保存草稿') : '',
+@@ -700,6 +768,7 @@
+         deferredCatalogs = true;
+         return;
+       }
++      if (data.assessment) return;
+       if (
+         !preserveLesson &&
+         !changed() &&
+@@ -1053,6 +1122,8 @@
+             ? 'Exit the native slideshow before previewing the teaching timeline.'
+             : '请先退出原生幻灯片放映，再预览教学时间轴',
+         );
++      previewPreparing = true;
++      renderControls();
+       const requestId = previewRequest;
+       if (changed()) await saveCurrent();
+       if (requestId !== previewRequest || (nativeSlideshow && !preserveLesson?.retained) || disposed) return;
+@@ -1060,11 +1131,40 @@
+         throw new Error(getLanguage() === 'en' ? 'Teaching for this slide is still loading.' : '教学页面尚未就绪');
+       const current = page();
+       if (current && needsQuestion(current))
+-        throw new Error(
+-          getLanguage() === 'en' ? 'Save the question to preview this slide.' : '请先保存题目，再预览本页',
+-        );
+-      const content = structuredClone(actions),
+-        token = epoch;
++        throw new Error(getLanguage() === 'en' ? 'Save the question to preview this slide.' : '请先保存题目，再预览本页');
++      if (view?.assessment || view?.embeddedAssessment) {
++        notice(nativeSpeechLabels.previewReadingContent);
++        const owner = epoch;
++        const saved = await request('classroom:open');
++        if (!view || owner !== epoch || requestId !== previewRequest || (nativeSlideshow && !preserveLesson?.retained) || disposed) return;
++        if (view.assessment) view.assessment = saved; else view.embeddedAssessment = saved;
++      }
++      const assessmentView = view?.assessment ?? view?.embeddedAssessment;
++      const assessmentScene = assessmentView?.classroom?.scenes?.[view.pageNumber - 1];
++      const quizScene = assessmentScene?.content?.type === 'quiz' ? assessmentScene : null;
++      const quiz = quizScene?.content ?? null;
++      const content = quizScene ? [] : structuredClone(actions);
++      if (assessmentView) {
++        for (const action of assessmentScene?.actions ?? []) {
++          if (action.type === 'speech' && Object.values(assessmentScene?.metadata?.assessmentSpeechIds ?? {}).includes(action.id)) {
++            const speech = { id: action.id, type: 'speech', text: action.text, audioAssetId: action.audioId, assessmentSpeech: true };
++            const nextCheckpoint = assessmentScene.actions.slice(assessmentScene.actions.indexOf(action) + 1).find(item => item.type === 'interaction_checkpoint');
++            const index = nextCheckpoint ? content.findIndex(item => item.type === 'interaction_checkpoint' && item.checkpointId === nextCheckpoint.checkpointId) : -1;
++            const existing = content.findIndex(item => item.id === action.id);
++            if (existing >= 0) content[existing] = speech;
++            else content.splice(index >= 0 ? index : content.length, 0, speech);
++          }
++          if (action.type === 'interaction_checkpoint') {
++            const index = content.findIndex(item => item.type === 'interaction_checkpoint' && item.checkpointId === action.checkpointId);
++            const checkpoint = { ...(index >= 0 ? content[index] : {}), id: action.id, type: action.type, checkpointId: action.checkpointId,
++              checkpointKind: action.checkpointKind, response: action.response, chapterId: action.chapterId,
++              chapterTitle: action.chapterTitle, question: action.question, referenceAnswer: action.referenceAnswer,
++              context: action.context };
++            if (index >= 0) content[index] = checkpoint; else content.push(checkpoint);
++          }
++        }
++      }
++      const token = epoch;
+       const speechIds = content.filter((action) => action.type === 'speech').map((action) => action.id);
+       let speechSegment: HTMLSpanElement | undefined;
+       if (
+@@ -1179,7 +1279,9 @@
+       stopAudio(preserveLesson);
+       const runId = timelineRun;
+       const isCurrent = () => token === epoch && runId === timelineRun && !disposed;
++      previewPreparing = true;
+       notice(getLanguage() === 'en' ? 'Loading this slide’s narration and media…' : '正在读取本页已有讲解与媒体…');
++      renderControls();
+       let schedule: ReturnType<typeof prepareSpeechNativeSchedule>;
+       try {
+         const shared = await loadTeachingPreviewRuntime();
+@@ -1235,15 +1337,16 @@
+             );
+           const media = preserveLesson?.media;
+           const cached =
+-            media?.page === view!.pageNumber && media.revision === view!.project.teachingRevision
++            !action.assessmentSpeech && media?.page === view!.pageNumber && media.revision === view!.project.teachingRevision
+               ? await media.assets.get(action.audioAssetId ?? action.videoAssetId)
+               : undefined;
+           if (!isCurrent()) return;
+           const audio = cached
+             ? { bytes: await cached.arrayBuffer(), mimeType: cached.type }
+             : await request(
+-                action.type === 'speech' ? 'tts:preview' : 'media:preview',
+-                { ...scope(), actionId: action.id },
++                action.assessmentSpeech ? 'classroom:audio:preview' : action.type === 'speech' ? 'tts:preview' : 'media:preview',
++                { ...(action.assessmentSpeech ? { projectId: assessmentView.projectId, expectedRevision: assessmentView.revision,
++                    expectedSourceRevision: assessmentView.sourceRevision, sceneId: assessmentScene.id } : scope()), actionId: action.id },
+                 preserveLesson?.continuous && context ? { ...context, page: view!.pageNumber } : context,
+               );
+           if (!isCurrent()) return;
+@@ -1270,6 +1373,7 @@
+           );
+         }
+         if (inSlideshow) {
++          notice(nativeSpeechLabels.previewStarting);
+           startingSlideshow = true;
+           try {
+             const retained = preserveLesson?.retained;
+@@ -1464,6 +1568,52 @@
+           renderPreviewControls();
+         } else await startTeaching();
+         async function startTeaching() {
++          if (!isCurrent()) return;
++          previewPreparing = false;
++          renderControls();
++          if (quiz) {
++            const showQuiz = () => {
++            if (!isCurrent()) return;
++            const parent = teachingSlideshow?.surface ?? panel!;
++            parent.querySelector('[data-teaching-quiz]')?.remove();
++            const card = element('section');
++            card.dataset.teachingQuiz = quizScene.id;
++            card.setAttribute('aria-label', '课堂测验');
++            card.style.cssText = 'position:absolute;z-index:45;right:16px;top:16px;max-width:min(560px,calc(100% - 32px));max-height:calc(100% - 144px);overflow:auto;box-sizing:border-box;padding:20px;background:#fff;color:#172033;border:1px solid #cbd5e1;border-radius:8px;box-shadow:0 8px 28px #0003;';
++            const title = element('h2', '课堂测验');
++            title.style.cssText = 'margin:0 0 12px;font-size:20px;';
++            card.append(title);
++            const content = structuredClone(quiz);
++            const imageFor = image => {
++              if (!image) return;
++              const url = image.src;
++              image.src = typeof url === 'string' && /^(data:|blob:)/u.test(url) ? url : assessmentView.resourceUrls?.[url] ?? '';
++              if (!image.src) throw new Error('Quiz image is not archived');
++            };
++            for (const question of content.questions) {
++              imageFor(question.image);
++              for (const option of question.options ?? []) imageFor(option.image);
++            }
++            parent.append(card);
++            disposeAssessmentPlayback?.();
++            disposeAssessmentPlayback = mountNativeTeachingQuestion(card, { quiz: content, complete: () => {
++              if (!isCurrent()) return;
++              const finish = preserveLesson?.finishPage;
++              stopAudio(preserveLesson); notice('Quiz 已完成'); finish?.();
++            } });
++            previewMode = 'waiting_interaction';
++            renderPreviewControls();
++            };
++            if (!nodes.length) { showQuiz(); return; }
++            timeline = shared.createTeachingTimelinePreview({ pageId: view!.pageId, nodes,
++              onMode(mode) { if (isCurrent()) { previewMode = mode; renderPreviewControls(); } },
++              onProgress() {}, onNode() {},
++              onError(error) { if (isCurrent()) notice(error.message, true); },
++              onComplete: showQuiz,
++            });
++            timeline.start();
++            return;
++          }
+           if (
+             content.some((action) =>
+               action.visualCues?.some((cue: AttentionCue) => ['highlight', 'spotlight'].includes(cue.effect?.type)),
+@@ -1575,6 +1725,7 @@
+               );
+             },
+             onInteraction(question) {
++              disposeAssessmentPlayback?.(); disposeAssessmentPlayback = undefined;
+               const parent = teachingSlideshow?.controls ?? panel!;
+               parent.querySelector('[data-teaching-question]')?.remove();
+               if (!question || !isCurrent()) return;
+@@ -1586,6 +1737,7 @@
+               if (teachingSlideshow)
+                 card.style.cssText +=
+                   'position:absolute;bottom:calc(100% + 8px);right:12px;left:auto;width:calc(100% - 24px);';
++              if (!assessmentView) {
+               card.append(element('strong', question.question));
+               if (question.response) {
+                 const response = question.response;
+@@ -1665,7 +1817,13 @@
+                 answer,
+                 button(getLanguage() === 'en' ? 'Continue teaching' : '继续教学', () => timeline?.continueTeacher()),
+               );
++                parent.append(card);
++                return;
++              }
+               parent.append(card);
++              disposeAssessmentPlayback = mountNativeTeachingQuestion(card, { question, complete: () => {
++                if (isCurrent()) timeline?.continueTeacher();
++              } });
+             },
+             onNode(id) {
+               if (!isCurrent()) return;
+@@ -1732,12 +1890,9 @@
+     }
+     const incomplete = view.project.pages.findIndex((entry, index) => index + 1 >= startPage && needsQuestion(entry));
+     if (incomplete >= 0) {
+-      notice(
+-        getLanguage() === 'en'
+-          ? `Save the question on slide ${incomplete + 1} to play the lesson.`
+-          : `请先保存第 ${incomplete + 1} 页的题目，再放映整课教学`,
+-        true,
+-      );
++      notice(getLanguage() === 'en'
++        ? `Save the question on slide ${incomplete + 1} to play the lesson.`
++        : `请先保存第 ${incomplete + 1} 页的题目，再放映整课教学`, true);
+       return;
+     }
+     const api = getEditorApi() as any;
+@@ -1794,6 +1949,12 @@
+       navigating: false,
+       continuous: hasNativeTeaching() && typeof api.DemonstrationGoToSlide === 'function' && !localDrafts.size,
+     };
++    lesson = current;
++    if (current.continuous && window.deckwiseEditorHost) {
++      status.textContent = getLanguage() === 'en' ? 'Preparing the full lesson…' : '正在准备整课…';
++      current.continuous = (await request('lesson:prepare', { sourceSha256: source }).catch(() => null))?.continuous === true;
++      if (lesson !== current) return;
++    }
+     if (current.continuous) {
+       const initialView = view;
+       const initialActions = actions;
+@@ -1804,7 +1965,6 @@
+         baseline = initialBaseline;
+       };
+     }
+-    lesson = current;
+     let completed = false;
+     const assertCurrent = () => {
+       const actualSlides = api.WordControl?.m_oLogicDocument?.Slides;
+@@ -1884,7 +2044,7 @@
+           current.navigating = false;
+         }
+         // Pages without teaching steps have nothing to run; the shared timeline requires at least one node.
+-        if (!actions.length) continue;
++        if (!actions.length && !view.assessment && !view.embeddedAssessment) continue;
+         let finished = false;
+         const done = new Promise<Error | undefined>((resolve) => {
+           current.finishPage = (error) => {
+@@ -2405,6 +2565,7 @@
+     if (autoplay) await previewAudio.play();
+   }
+   const speechSelections = new Map<string, { start: number; end: number }>();
++  const speechVoices = new Map<string, { model: string; voice: string }>();
+   function speechCard(action: Action, index: number) {
+     const card = element('article');
+     card.dataset.actionId = action.id;
+@@ -2445,6 +2606,7 @@
+           .map((cue: AttentionCue) => ({ ...cue, trigger: relocateAnimationTrigger(cue.trigger!, text.value) }));
+         if (retained.length) next.visualCues = retained;
+       }
++      generateSpeech.textContent = nativeSpeechLabels.speechRegenerate;
+       speechSelections.delete(action.id);
+       stopAudio();
+       const saved = edit(
+@@ -2544,79 +2706,73 @@
+     models.forEach((model) => modelSelect.append(new Option(model.model, model.model)));
+     const voiceSelect = element('select');
+     voiceSelect.setAttribute('aria-label', getLanguage() === 'en' ? 'Voice' : '音色');
++    modelSelect.value = speechVoices.get(action.id)?.model ?? models[0]?.model ?? '';
+     const populateVoices = () => {
+       voiceSelect.replaceChildren(new Option(getLanguage() === 'en' ? 'Provider default voice' : '服务默认音色', ''));
+       models
+         .find((model) => model.model === modelSelect.value)
+         ?.voices.forEach((value) => voiceSelect.append(new Option(value, value)));
+     };
+-    modelSelect.addEventListener('change', populateVoices);
+-    populateVoices();
+-    voice.append(
+-      modelSelect,
+-      voiceSelect,
+-      button(
+-        getLanguage() === 'en' ? 'Get an audio quote' : '获取生成报价',
+-        () =>
+-          void run(async () => {
+-            if (changed())
+-              throw new Error(
+-                getLanguage() === 'en' ? 'Save the narration before generating audio.' : '请先保存讲解，再生成语音',
+-              );
+-            const selected = models.find((model) => model.model === modelSelect.value);
+-            if (!selected || (!voiceSelect.value && !selected.providerDefaultVoice))
+-              throw new Error(getLanguage() === 'en' ? 'Choose an available model and voice.' : '请选择可用模型和音色');
+-            const prepared = await request('tts:prepare', {
+-              ...scope(),
+-              actionId: action.id,
+-              model: selected.model,
+-              voice: voiceSelect.value || null,
+-            });
+-            const quote = await request('tts:quote', { ...scope(), intentId: prepared.intentId });
+-            const target = scope();
+-            // This explicit paid action never runs during automatic reads or retries.
+-            const confirm = button(
+-              getLanguage() === 'en'
+-                ? `Confirm audio generation (up to ${quote.maxPoints} points)`
+-                : `确认生成（最多 ${quote.maxPoints} 点）`,
+-              () => {
+-                confirm.disabled = true;
+-                void run(async () => {
+-                  if (
+-                    changed() ||
+-                    draftError ||
+-                    !view ||
+-                    target.viewId !== view.viewId ||
+-                    target.expectedTeachingRevision !== view.project.teachingRevision
+-                  )
+-                    throw new Error(
+-                      getLanguage() === 'en'
+-                        ? 'The slide or narration changed. Save and request a new quote.'
+-                        : '讲解或页面已变化，请保存后重新获取报价',
+-                    );
+-                  const task = await request('tts:submit', {
+-                    ...target,
+-                    intentId: prepared.intentId,
+-                    quoteId: quote.quoteId,
+-                  });
+-                  tasks = [...tasks.filter((entry) => entry.intentId !== task.intentId), task];
+-                  render();
+-                });
+-              },
+-            );
+-            const currentInspector = panel?.querySelector<HTMLElement>('[data-teaching-inspector]');
+-            if (!currentInspector || currentInspector.dataset.actionId !== action.id)
+-              throw new Error('Teaching selection changed');
+-            currentInspector.append(confirm);
+-            notice(
+-              getLanguage() === 'en'
+-                ? 'The quote is ready. Confirm to generate the audio and charge points.'
+-                : '报价已就绪，点击确认后才会生成收费语音',
+-            );
+-          }),
+-        !editable() || changed(),
+-      ),
+-    );
++    const rememberVoice = () => speechVoices.set(action.id, { model: modelSelect.value, voice: voiceSelect.value });
++    const selectDefaultVoice = () => {
++      populateVoices();
++      const selected = models.find(model => model.model === modelSelect.value);
++      voiceSelect.value = selected?.providerDefaultVoice ? '' : selected?.voices[0] ?? '';
++    };
++    modelSelect.addEventListener('change', () => { selectDefaultVoice(); rememberVoice(); });
++    voiceSelect.addEventListener('change', rememberVoice);
++    selectDefaultVoice();
++    if (speechVoices.get(action.id)?.model === modelSelect.value) voiceSelect.value = speechVoices.get(action.id)!.voice;
++    const generate = async () => {
++      const owner = epoch;
++      try {
++        await saveCurrent();
++        if (disposed || owner !== epoch) return;
++        if (changed()) throw new Error('请先保存讲解，再生成语音');
++        if (!models.length) models = await request('tts:models', scope());
++        if (disposed || owner !== epoch) return;
++        const selected = models.find(model => model.model === modelSelect.value) ?? models[0];
++        const selectedVoice = voiceSelect.value || (selected?.providerDefaultVoice ? null : selected?.voices[0]);
++        if (!selected || (!selectedVoice && !selected.providerDefaultVoice)) throw new Error(nativeSpeechLabels.ttsNoModels);
++        const target = scope();
++        const current = () => !disposed && owner === epoch && !changed() && target.viewId === view?.viewId &&
++          target.expectedTeachingRevision === view.project.teachingRevision;
++        const prepared = await request('tts:prepare', { ...target, actionId: action.id, model: selected.model, voice: selectedVoice || null });
++        if (!current()) return;
++        const quote = await request('tts:quote', { ...target, intentId: prepared.intentId });
++        if (!current()) return;
++        let task = await request('tts:submit', { ...target, intentId: prepared.intentId, quoteId: quote.quoteId });
++        if (!current()) return;
++        tasks = [...tasks.filter(entry => entry.intentId !== task.intentId), task];
++        notice(nativeSpeechLabels.ttsBusy);
++        for (let attempt = 0; attempt < 100 && current(); attempt++) {
++          if (task.task?.state === 'ready' && task.current) {
++            await request('tts:archive', { ...target, intentId: task.intentId });
++            if (!current()) return;
++            await applyView(await request('tts:adopt', { ...target, intentId: task.intentId }));
++            notice(nativeSpeechLabels.speechReady);
++            return;
++          }
++          if (['failed', 'cancelled'].includes(task.task?.state)) {
++            throw new Error(task.task?.errorCode || nativeSpeechLabels.ttsFailed);
++          }
++          if (task.task?.state === 'submission_unknown' || task.phase === 'submission-unknown') break;
++          if (attempt) await new Promise(resolve => setTimeout(resolve, 3000));
++          if (!current()) return;
++          task = await request('tts:status', { ...target, intentId: task.intentId });
++          if (!current()) return;
++          tasks = tasks.map(entry => entry.intentId === task.intentId ? task : entry);
++        }
++        if (current()) notice(nativeSpeechLabels.ttsUnknown, true);
++      } catch (error) {
++        if (!disposed && owner === epoch) notice(speechGenerationError(error, nativeSpeechLabels.ttsInsufficientPoints), true);
++      }
++    };
++    voice.append(modelSelect, voiceSelect);
++    const generateSpeech = button(action.audioAssetId ? nativeSpeechLabels.speechRegenerate : nativeSpeechLabels.speechGenerate,
++      () => void run(generate), !editable());
++    generateSpeech.dataset.ttsGenerate = '';
++    voiceStatus.append(generateSpeech);
+     card.append(attentionControls(action, index), voice);
+     for (const task of tasks.filter((entry) => entry.actionId === action.id)) {
+       const row = element('div');
+@@ -2801,9 +2957,11 @@
+     writingManualPage = true;
+     try {
+       const next: View = await request(operation, { ...scope(), ...args }, target);
+-      if (next.pageNumber !== target.page && typeof api?.goToPage === 'function') api.goToPage(next.pageNumber - 1);
++      if (next.pageNumber !== target.page && typeof api?.goToPage === 'function')
++        api.goToPage(next.pageNumber - 1);
+       context = deckwiseEditorBridge.getContext(binding);
+-      await applyView(next, undefined, operation === 'manual-assessment-write');
++      const { assessment, embeddedAssessment, ...manualView } = next;
++      await applyView(manualView, undefined, operation === 'manual-assessment-write');
+     } finally {
+       writingManualPage = false;
+     }
+@@ -3026,6 +3184,7 @@
+         getLanguage() === 'en' ? 'Refresh' : '刷新',
+         () =>
+           void run(async () => {
++            if (view?.assessment) { assessmentEditor?.toolbar?.refresh(); return; }
+             await saveCurrent();
+             refresh();
+           }),
+@@ -3097,7 +3256,10 @@
+       [getLanguage() === 'en' ? 'Resume playback' : '继续播放', 'resume', () => timeline?.resume()],
+       [getLanguage() === 'en' ? 'Teacher continues' : '教师继续', 'teacher', () => timeline?.continueTeacher()],
+     ] as const) {
+-      const control = button(label, action);
++      const control = button(label, () => {
++        if (command === 'play' || command === 'show' || command === 'lesson') primeTeachingPlayback();
++        action();
++      });
+       control.dataset.previewCommand = command;
+       if (command === 'lesson') control.className = 'teaching-primary';
+       decorateTeachingButton(
+@@ -3125,7 +3287,7 @@
+       [t('teachingUndo'), 'undo', true],
+       [t('teachingRedo'), 'redo', false],
+     ] as const) {
+-      const control = button(label, () => changeHistory(undo));
++      const control = button(label, () => view?.assessment ? (undo ? assessmentEditor?.toolbar?.undo() : assessmentEditor?.toolbar?.redo()) : changeHistory(undo));
+       control.dataset.teachingHistory = command;
+       decorateTeachingButton(control, undo ? 'undo' : 'redo', true);
+       history.append(control);
+@@ -3171,6 +3333,34 @@
+       );
+       statusBar.append(info);
+     }
++    if (view?.assessment) {
++      const saveButton = button('保存本页教学', () => assessmentEditor?.toolbar?.save(), true);
++      saveButton.dataset.save = '';
++      decorateTeachingButton(saveButton, 'save', true);
++      history.append(saveButton);
++      if (!assessmentPanel) {
++        assessmentPanel = element('div');
++        assessmentPanel.style.cssText = 'flex:1;min-height:0;overflow:hidden;border-top:1px solid var(--teaching-line);';
++        assessmentEditor = mountNativeAssessment(assessmentPanel, request, renderControls);
++      }
++      assessmentPanel.style.cssText = 'flex:1;min-height:0;overflow:hidden;border-top:1px solid var(--teaching-line);';
++      panel.append(assessmentPanel);
++      assessmentEditor!.update(view.assessment, view.pageNumber);
++      renderControls();
++      return;
++    }
++    if (view?.embeddedAssessment) {
++      const save = button('保存本页教学', () => assessmentEditor?.toolbar?.save());
++      save.dataset.assessmentSave = '';
++      panel.append(save);
++      if (!assessmentPanel) {
++        assessmentPanel = element('div');
++        assessmentEditor = mountNativeAssessment(assessmentPanel, request, renderControls);
++      }
++      assessmentPanel.style.cssText = 'height:560px;min-height:280px;flex-shrink:0;overflow:hidden;';
++      panel.append(assessmentPanel);
++      assessmentEditor!.update(view.embeddedAssessment, view.pageNumber);
++    }
+     content.append(flow);
+     panel.append(content);
+     if (!actions.length && !template)
+@@ -3191,11 +3381,8 @@
+             `${index + 1} · ${action.type === 'interaction_checkpoint' ? (action.checkpointKind === 'chapter_summary' ? (getLanguage() === 'en' ? 'Classroom question' : '课堂提问') : getLanguage() === 'en' ? 'Pause and wait for the teacher' : '暂停，等待教师继续') : action.type === 'audio_clip' ? (getLanguage() === 'en' ? 'Music / audio' : '音乐 / 音频') : action.type === 'video_clip' ? (getLanguage() === 'en' ? 'Video' : '视频') : action.type === 'music_slot' ? (getLanguage() === 'en' ? 'Music · Pending generation' : '音乐 · 尚待生成') : action.type === 'delay' ? (getLanguage() === 'en' ? 'Pause' : '停顿') : action.type === 'native_animation' ? (getLanguage() === 'en' ? `PPT animation · Step ${action.stepIndex + 1}` : `PPT 动画 · 第 ${action.stepIndex + 1} 步`) : action.type}`,
+           ),
+         );
+-      if (
+-        action.id !== template?.id &&
+-        action.type === 'interaction_checkpoint' &&
+-        action.checkpointKind === 'chapter_summary'
+-      ) {
++      if (hasNativeTeaching()) {
++      if (action.id !== template?.id && action.type === 'interaction_checkpoint' && action.checkpointKind === 'chapter_summary') {
+         for (const [labelText, value, apply] of [
+           [
+             getLanguage() === 'en' ? 'Question' : '问题',
+@@ -3244,11 +3431,7 @@
+           card.append(label);
+         }
+       }
+-      if (
+-        action.id !== template?.id &&
+-        action.type === 'interaction_checkpoint' &&
+-        action.checkpointKind === 'chapter_summary'
+-      ) {
++      if (action.id !== template?.id && action.type === 'interaction_checkpoint' && action.checkpointKind === 'chapter_summary') {
+         const response = action.response ?? { kind: 'short_answer', options: [], answerIndices: [] };
+         const pageId = view?.pageId;
+         const saveResponse = async (nextResponse: typeof response) => {
+@@ -3336,6 +3519,13 @@
+           answerLabel.append(answer);
+           card.append(answerLabel);
+         }
++      }
++
++      } else {
++      if (action.type === 'interaction_checkpoint' && action.checkpointKind === 'chapter_summary') {
++        card.append(element('p', action.question),
++          element('p', 'MAIC 课堂互动：请在右侧题目编辑面板中修改问题、参考答案和提示词。'));
++      }
+       }
+       if (action.type === 'audio_clip' || action.type === 'video_clip') {
+         const media = element('section');
+@@ -3673,6 +3863,7 @@
+         .right-panel:has(> .deckwise-teaching-sidebar) { position:relative; height:100%; }
+         .deckwise-teaching-sidebar { position:absolute; inset:0 40px 0 0; z-index:20; background:var(--background-normal,#fff); color:var(--text-normal,#222); overflow:auto; padding:12px; font:13px/1.5 Arial,sans-serif; user-select:text; }
+         .deckwise-teaching-sidebar[hidden] { display:none; }
++        [data-teaching-quiz] [data-classroom-instant-layout] .grid { grid-template-columns:minmax(0,1fr)!important; }
+         .deckwise-teaching-sidebar header { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+         .deckwise-teaching-sidebar header strong { flex:1 0 100%; }
+         .deckwise-teaching-sidebar .teaching-attention { margin-top:12px; padding-top:10px; border-top:1px solid #ddd; }
+@@ -3748,7 +3939,7 @@
+   lifecycle = mountPanelContext({
+     isActive: () => !disposed && (open || imagesOpen),
+     refresh: () => {
+-      if (disposed || (!open && !imagesOpen)) return;
++      if (disposed || (!open && !imagesOpen) || !innerWidth || !innerHeight) return;
+       mount();
+       imageSidebar?.update(true, imagesOpen);
+       if (imagesOpen) {
+@@ -3809,6 +4000,7 @@
+     },
+     dispose() {
+       window.removeEventListener('deckwise-native-teaching-changed', nativeChanged);
++      assessmentEditor?.dispose();
+       disposed = true;
+       imageTools?.dispose();
+       epoch++;
+--- a/lib/deckwise-native-teaching.ts
++++ b/lib/deckwise-native-teaching.ts
+@@ -162,7 +162,7 @@
+
+ // This guard runs per object and selection. Content validation belongs to the subsequent read.
+ export function hasNativeTeaching(): boolean {
+-  return nativeTeachingParts().length > 0;
++  return !window.deckwiseEditorHost?.usesHostTeaching && nativeTeachingParts().length > 0;
+ }
+ export function readNativeTeaching(): NativeTeaching | undefined {
+   const carrier = readNativeTeachingCarrier();
+--- a/lib/deckwise-page-lineage.ts
++++ b/lib/deckwise-page-lineage.ts
+@@ -1,3 +1,4 @@
++const nestedShapes = (shapes: any[]): any[] => shapes.flatMap(shape => [shape, ...nestedShapes(shape.spTree ?? [])]);
+ import { importedSlideShapeId } from './onlyoffice/guards/slide-source-identity';
+ import { getEditorApi, type EditorApi } from './agent-plugin/editor-bridge';
+
+@@ -115,7 +116,7 @@
+       tokens,
+       openedPageTokens,
+       identityCaptured: logic.Slides.every((slide) =>
+-        (slide.cSld?.spTree ?? []).every((shape) => importedSlideShapeId(shape) !== undefined),
++        nestedShapes(slide.cSld?.spTree ?? []).every((shape) => importedSlideShapeId(shape) !== undefined),
+       ),
+       shapes: new WeakMap(),
+       animations: new WeakMap(),
+@@ -183,7 +184,7 @@
+     opened.animations = new WeakMap();
+     for (const slide of opened.logic.Slides) {
+       const sourcePageToken = opened.tokens.get(slide)!;
+-      for (const shape of slide.cSld?.spTree ?? []) {
++      for (const shape of nestedShapes(slide.cSld?.spTree ?? [])) {
+         const name = shape.getUniNvProps?.()?.cNvPr?.name;
+         if (name || importedSlideShapeId(shape))
+           opened.shapes.set(shape, {
+@@ -221,7 +222,7 @@
+     if (!opened || !context) return undefined;
+     const slides = [...opened.logic.Slides];
+     const objects = slides.map((slide) =>
+-      (slide.cSld?.spTree ?? []).map((shape) => ({
++      nestedShapes(slide.cSld?.spTree ?? []).map((shape) => ({
+         ...opened.shapes.get(shape),
+         name: shape.getUniNvProps?.()?.cNvPr?.name ?? '',
+         shapeId: String(shape.getUniNvProps?.()?.cNvPr?.id ?? ''),
+@@ -232,7 +233,7 @@
+     const savedShapes = new WeakMap<Shape, { sourcePageToken: string; sourceName?: string; sourceShapeId?: string }>();
+     const savedAnimations = new WeakMap<Slide, { effects: any[]; signature: string }>();
+     slides.forEach((slide, index) => {
+-      for (const shape of slide.cSld?.spTree ?? []) {
++      for (const shape of nestedShapes(slide.cSld?.spTree ?? [])) {
+         const name = shape.getUniNvProps?.()?.cNvPr?.name;
+         if (name || nativeIdentity)
+           savedShapes.set(shape, {
+--- a/lib/agent-plugin/slide-assessment-insertion.ts
++++ b/lib/agent-plugin/slide-assessment-insertion.ts
+@@ -131,6 +131,9 @@
+         logic.insertSlide(after + 1, inserted);
+       }
+       if (logic.Slides[after + 1] !== inserted) throw new Error('Assessment page insertion could not be verified');
++      logic.Recalculate({ Drawings: { All: true, Map: {} } });
++      logic.Document_UpdateInterfaceState();
++      logic.DrawingDocument.UpdateThumbnailsAttack();
+       return inserted;
+     },
+     restore() {

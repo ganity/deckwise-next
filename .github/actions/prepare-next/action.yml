@@ -104,7 +104,7 @@ runs:
         inputs="$GITHUB_WORKSPACE/.courseware-inputs"
         pnpm --dir .courseware-inputs/desktop --filter '@pi-desktop/desktop^...' --fail-if-no-match build
         pnpm --dir .courseware-inputs/document --recursive --filter '@ranuts/*' build
-        node .courseware-inputs/desktop/scripts/build-wiseoffice-maic.mjs "$inputs/document" "$inputs/editor"
+        node scripts/ci/build-wiseoffice.mjs "$inputs/document" "$inputs/desktop" "$inputs/editor"
         node .courseware-inputs/desktop/scripts/stage-wiseoffice.mjs "$inputs/editor" "$inputs/staged-office"
         npm run stage:office -- "$inputs/staged-office"
         node .courseware-inputs/desktop/scripts/prepare-ppt-master.mjs --output "$inputs/ppt-master"
