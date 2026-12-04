@@ -11,19 +11,36 @@ concurrency:
 jobs:
   version:
     runs-on: ubuntu-24.04
+    outputs:
+      document-commit: ${{ steps.document.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - name: Check tag against the native application version
         if: startsWith(github.ref, 'refs/tags/')
         run: node -e "if (process.env.GITHUB_REF_NAME !== 'v'+require('./nsh.json').version) throw Error('Tag must match nsh.json')"
+      - uses: actions/checkout@v7
+        with:
+          repository: ganity/document
+          ref: refs/heads/main
+          path: .courseware-inputs/document
+          token: ${{ secrets.COURSEWARE_SOURCE_TOKEN || github.token }}
+          persist-credentials: false
+      - name: Resolve Document main for this release
+        id: document
+        shell: bash
+        run: |
+          commit="$(git -C .courseware-inputs/document rev-parse --verify HEAD)"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
   verify:
     needs: version
     uses: ./.github/workflows/ci.yml
+    with:
+      document-commit: ${{ needs.version.outputs.document-commit }}
     secrets:
       COURSEWARE_SOURCE_TOKEN: ${{ secrets.COURSEWARE_SOURCE_TOKEN }}
   build:
-    needs: verify
+    needs: [version, verify]
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +48,7 @@ jobs:
     uses: ./.github/workflows/linux-package.yml
     with:
       runner: ${{ matrix.runner }}
+      document-commit: ${{ needs.version.outputs.document-commit }}
     secrets:
       COURSEWARE_SOURCE_TOKEN: ${{ secrets.COURSEWARE_SOURCE_TOKEN }}
   publish:

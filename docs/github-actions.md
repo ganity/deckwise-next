@@ -21,7 +21,7 @@
 
 ## 构建来源和权限
 
-[构建动作](../.github/actions/prepare-next/action.yml) 按 [配对提交](../resources/wiseoffice-source.json) 获取 ganity/deckwise 和 ganity/document。WiseOffice 从这两个版本生成，PPTX worker 在各平台构建并逐文件核对哈希。NSH 使用带 SHA-256 的指定版本。依赖目录、编译结果、安装包及用户会话均留在 Git 之外。
+GitHub Actions 从 ganity/document 的 `main` 分支获取最新提交。发布工作流在开始时读取一次提交，后续验证和各平台打包都使用同一个版本。ganity/deckwise 的版本仍由仓库配置指定。安装包保存实际使用的两个提交。WiseOffice 从这两个版本生成，PPTX worker 在各平台构建并逐文件核对哈希。NSH 使用带 SHA-256 的指定版本。依赖目录、编译结果、安装包及用户会话均留在 Git 之外。 [构建动作](../.github/actions/prepare-next/action.yml) · [本地版本配置](../resources/wiseoffice-source.json)
 
 - 公共上游仓库可使用 GitHub 自动提供的 token。私有上游需要设置仅有两个上游仓库内容读取权限的 `COURSEWARE_SOURCE_TOKEN`。PR 检查使用普通仓库 token。私有上游的完整构建可在受信任的分支手动运行。
 - 正式发布需要仓库变量 `DECKWISE_NEXT_OSS_BUCKET` 和密钥 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`。默认 OSS 区域为 `cn-beijing`，可用 `OSS_REGION`、`OSS_ENDPOINT` 覆盖。

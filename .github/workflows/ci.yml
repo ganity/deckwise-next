@@ -7,6 +7,9 @@ on:
     paths-ignore: ['docs/**', 'README.md']
   workflow_dispatch:
   workflow_call:
+    inputs:
+      document-commit:
+        type: string
     secrets:
       COURSEWARE_SOURCE_TOKEN:
         required: false
@@ -46,6 +49,7 @@ jobs:
       - uses: ./.github/actions/prepare-next
         with:
           source-token: ${{ github.event_name != 'pull_request' && secrets.COURSEWARE_SOURCE_TOKEN || github.token }}
+          document-commit: ${{ inputs.document-commit }}
       - name: Check native UI types
         if: runner.os == 'Linux'
         run: npm run typecheck

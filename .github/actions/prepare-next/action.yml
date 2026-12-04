@@ -1,9 +1,12 @@
 name: Build DeckWise Next
-description: Stage the pinned editor and rebuild the native Host, worker, previews and UI.
+description: Build the editor and rebuild the native Host, worker, previews and UI.
 inputs:
   source-token:
     description: Read access to the paired upstream repositories
     required: true
+  document-commit:
+    description: Use the Document commit resolved by the release workflow
+    default: ''
   release:
     description: Use a release Rust binary
     default: 'false'
@@ -22,11 +25,11 @@ runs:
     - uses: actions/setup-python@v6
       with:
         python-version: '3.12'
-    - name: Read paired source revisions
+    - name: Read the DeckWise source revision
       id: pins
       shell: bash
       run: |
-        node -e "const p=require('./resources/wiseoffice-source.json'); for (const [key,rev] of Object.entries(p)) { if (!/^[a-f0-9]{40}$/.test(rev)) throw Error(key); console.log(key+'='+rev) }" >> "$GITHUB_OUTPUT"
+        node -e "const {deckwiseCommit}=require('./resources/wiseoffice-source.json'); if (!/^[a-f0-9]{40}$/.test(deckwiseCommit)) throw Error('Invalid DeckWise commit'); console.log('deckwiseCommit='+deckwiseCommit)" >> "$GITHUB_OUTPUT"
     - uses: actions/checkout@v7
       with:
         repository: ganity/deckwise
@@ -37,10 +40,25 @@ runs:
     - uses: actions/checkout@v7
       with:
         repository: ganity/document
-        ref: ${{ steps.pins.outputs.officeCommit }}
+        ref: ${{ inputs.document-commit || 'refs/heads/main' }}
         path: .courseware-inputs/document
         token: ${{ inputs.source-token }}
         persist-credentials: false
+    - name: Record the Document revision for validation and packaging
+      shell: bash
+      run: |
+        set -euo pipefail
+        OFFICE_COMMIT="$(git -C .courseware-inputs/document rev-parse --verify HEAD)"
+        export OFFICE_COMMIT
+        node --input-type=commonjs <<'NODE'
+        const fs = require('node:fs');
+        const path = 'resources/wiseoffice-source.json';
+        const source = JSON.parse(fs.readFileSync(path, 'utf8'));
+        const officeCommit = process.env.OFFICE_COMMIT;
+        if (!/^[a-f0-9]{40}$/.test(officeCommit)) throw Error('Invalid Document commit');
+        fs.writeFileSync(path, JSON.stringify({ ...source, officeCommit }, null, 2) + '\n');
+        console.log('Document commit', officeCommit);
+        NODE
     - uses: pnpm/action-setup@v6
       with:
         package_json_file: .courseware-inputs/desktop/package.json

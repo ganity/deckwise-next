@@ -12,6 +12,8 @@ on:
       runner:
         type: string
         required: true
+      document-commit:
+        type: string
     secrets:
       COURSEWARE_SOURCE_TOKEN:
         required: false
@@ -30,6 +32,7 @@ jobs:
       - uses: ./.github/actions/prepare-next
         with:
           source-token: ${{ secrets.COURSEWARE_SOURCE_TOKEN || github.token }}
+          document-commit: ${{ inputs.document-commit }}
           release: 'true'
       - name: Configure the OSS updater
         if: startsWith(github.ref, 'refs/tags/') || vars.DECKWISE_NEXT_UPDATE_PUBLIC_KEY != '' || inputs.runner == 'macos-15' || inputs.runner == 'windows-latest'
