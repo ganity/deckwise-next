@@ -34,4 +34,8 @@ GitHub Actions 从 ganity/document 的 `main` 分支获取最新提交。发布�
 3. 一次版本构建输出 macOS 两个完整 `.app` 归档、Windows 一份完整 `app/` ZIP、Linux 完整目录归档，以及现有 DMG 和 NSIS 安装器。CI 先上传带版本号的实体，再更新顶层的 `latest.json` 和 `latest.json.sig`。正式发布使用递增、未使用过的标签。
 4. 用户先安装一次启用了更新的版本。后续在「关于 → 检查更新」中下载，正常退出时自动安装。Windows 仍从开始菜单重新打开，Linux 仍从顶层脚本打开。应用会替换整个安装目录，应用数据和课件项目需保存在安装目录之外。
 
+正式发布还会根据 OSS 上已上传的安装包和校验文件生成并验证 `deckwise-next/downloads.json`。下载页源码位于 [web/downloads/](../web/downloads/index.html)，部署时将目录内容同步到 TrainWise OpenResty 的 `/home/app/deckwise-next-downloads/`，或 Compose 的 `DECKWISE_NEXT_DOWNLOADS_DIR` 指定的目录。
+
+只需为 OSS 上当前版本补发网页清单时，在 Actions 的 **Release** 中选择 `main`，勾选 **repair-downloads** 后运行。工作流会读取现有安装包的大小和 SHA-256，并重新上传 `downloads.json`。
+
 校验新版时，用实际安装的旧版从 OSS 检查并升级。确认本地服务与界面是同一版本，升级前的项目能打开，Windows 的快捷方式和卸载入口仍可用。用损坏的归档和只读安装目录验证拒绝安装后的旧版仍能打开。macOS 下载后的首次打开和升级适用于内测，应在 Intel 和 Apple Silicon 测试机上分别核验。

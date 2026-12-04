@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN" data-type="software" data-radius="soft" data-motion>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="page-type" content="software">
+  <meta name="site-kind" content="software">
+  <meta name="theme-color" content="#111923">
+  <meta name="description" content="下载 DeckWise Next，用 AI 生成课件、编辑 PPT 并添加课堂互动。支持 macOS、Windows 和 Linux。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="下载 DeckWise Next">
+  <meta property="og:description" content="适用于 macOS、Windows 和 Linux 的 AI 课件桌面应用。">
+  <meta property="og:image" content="https://trainwise.efrobot.com/deckwise-next/assets/courseware-clock-editor.webp">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="718">
+  <meta property="og:image:alt" content="DeckWise Next 浅色编辑器中的认识半点课件">
+  <meta property="og:url" content="https://trainwise.efrobot.com/deckwise-next/">
+  <meta name="twitter:card" content="summary_large_image">
+  <title>下载 DeckWise Next · AI 课件桌面应用</title>
+  <link rel="canonical" href="https://trainwise.efrobot.com/deckwise-next/">
+  <link rel="icon" href="./assets/deckwise-mark.png" type="image/png">
+  <link rel="stylesheet" href="./downloads.css">
+  <link rel="stylesheet" href="./assets/motion/motion.css">
+  <script src="./entrance.js"></script>
+  <script type="module" src="./assets/motion/motion.js"></script>
+  <script type="module" src="./assets/moments/moments.js"></script>
+  <script src="./downloads.js" defer></script>
+</head>
+<body>
+  <header class="nav">
+    <a class="skip-link" href="#main">跳到主要内容</a>
+    <div class="site-header wrap">
+      <a class="brand" href="./"><img src="./assets/deckwise-mark.png" width="30" height="30" alt="">DeckWise Next</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero hero--product" data-enter aria-labelledby="title">
+      <div class="wrap hero-grid">
+        <div class="hero-text hero__copy">
+          <h1 id="title" data-enter-whole>AI 课件<br>桌面应用</h1>
+          <p class="hero__lead">用 AI 生成课件，在编辑器里调整 PPT，再添加讲稿、配音和课堂互动。</p>
+          <div class="hero__actions"><a class="btn btn--primary" href="#downloads">查看安装包 <span aria-hidden="true">↓</span></a></div>
+          <p class="hero__proof">支持 macOS、Windows 和 Linux</p>
+        </div>
+        <div class="hero__art" data-enter-media data-visual data-moment="cursor-spotlight" data-moment-opts='{"rest":[0.72,0.35],"radius":440,"grid":false}'>
+          <img class="editor" src="./assets/courseware-clock-editor.webp" width="1280" height="718" alt="DeckWise Next 浅色编辑器中，左侧排列幻灯片，中央展示认识半点的课件，右侧是教学流程" fetchpriority="high">
+        </div>
+      </div>
+    </section>
+
+    <section class="downloads-section" id="downloads" aria-labelledby="downloads-title">
+      <div class="wrap download-wrap">
+        <div class="section-head">
+          <h2 id="downloads-title">下载安装包</h2>
+          <div class="release">
+            <div class="release-message" role="status" aria-atomic="true">
+              <strong id="status">正在查询发布状态…</strong><time id="published" hidden></time>
+            </div>
+            <button class="btn retry" type="button" id="retry" hidden>重试查询</button>
+          </div>
+        </div>
+        <noscript><p>请启用 JavaScript 查看可用下载。</p></noscript>
+
+        <div class="platforms">
+          <article class="platform">
+            <div class="platform-info">
+              <h3>macOS 安装包</h3>
+              <p>打开 DMG，把应用拖入「应用程序」。当前版本未做 Apple 公证，首次打开时可能被系统拦截。</p>
+            </div>
+            <ul>
+              <li data-file="mac-arm64">
+                <div class="package"><strong>Apple 芯片</strong><small>ARM64 · DMG</small></div>
+                <div class="actions"><span class="availability">查询中</span><a class="checksum" aria-label="下载 macOS Apple 芯片版 SHA-256" hidden>SHA-256</a><a class="btn download" aria-label="下载 macOS Apple 芯片版" hidden>下载 <span aria-hidden="true">↓</span></a></div>
+              </li>
+              <li data-file="mac-x64">
+                <div class="package"><strong>Intel 芯片</strong><small>x64 · DMG</small></div>
+                <div class="actions"><span class="availability">查询中</span><a class="checksum" aria-label="下载 macOS Intel 版 SHA-256" hidden>SHA-256</a><a class="btn download" aria-label="下载 macOS Intel 版" hidden>下载 <span aria-hidden="true">↓</span></a></div>
+              </li>
+            </ul>
+          </article>
+
+          <article class="platform">
+            <div class="platform-info">
+              <h3>Windows 安装包</h3>
+              <p>运行 Setup 安装程序，然后从开始菜单打开 DeckWise Next。</p>
+            </div>
+            <ul>
+              <li data-file="windows-setup">
+                <div class="package"><strong>64 位安装版</strong><small>x64 · EXE</small></div>
+                <div class="actions"><span class="availability">查询中</span><a class="checksum" aria-label="下载 Windows x64 版 SHA-256" hidden>SHA-256</a><a class="btn download" aria-label="下载 Windows x64 版" hidden>下载 <span aria-hidden="true">↓</span></a></div>
+              </li>
+            </ul>
+          </article>
+
+          <article class="platform">
+            <div class="platform-info">
+              <h3>Linux 安装包</h3>
+              <p>解压后运行 <code>DeckWise Next.sh</code>。需要图形桌面、GTK 4 和 WebKitGTK 6。</p>
+            </div>
+            <ul>
+              <li data-file="linux-x64">
+                <div class="package"><strong>64 位压缩包</strong><small>x86_64 · TAR.GZ</small></div>
+                <div class="actions"><span class="availability">查询中</span><a class="checksum" aria-label="下载 Linux x86_64 版 SHA-256" hidden>SHA-256</a><a class="btn download" aria-label="下载 Linux x86_64 版" hidden>下载 <span aria-hidden="true">↓</span></a></div>
+              </li>
+            </ul>
+          </article>
+        </div>
+        <aside class="update-note"><strong>应用内更新</strong><p>已安装 DeckWise Next？在「关于 → 检查更新」下载新版，正常退出后完成安装。</p></aside>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
