@@ -1,7 +1,7 @@
 {
   "name": "DeckWise Next",
   "id": "com.trainwise.deckwise.next",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "singleInstance": true,
   "application": {
     "quitMode": "explicit"
