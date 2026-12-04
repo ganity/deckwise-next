@@ -20,6 +20,10 @@ pub(super) struct MasterReview {
 }
 
 impl MasterReview {
+    pub(super) fn passed_for(&self, sha256: &str) -> bool {
+        self.status == "passed" && self.asset_sha256 == sha256
+    }
+
     pub(super) fn valid(&self) -> bool {
         valid_hash(&self.asset_sha256)
             && valid_hash(&self.review_key)
@@ -256,6 +260,7 @@ struct Adopt {
     principal_key: String,
     intent_id: String,
     expected_selected_intent_id: Option<String>,
+    expected_master_intent_id: Option<String>,
 }
 
 fn files(state: &AppState, intent: &Intent, current: Option<&str>) -> Result<Value, JsonRpcError> {
@@ -339,7 +344,7 @@ pub(super) async fn handle(
         .position(|i| i.intent_id == intent_id)
         .ok_or_else(|| rpc_err(1007, "Scene image intent not found", "COURSEWARE_NOT_FOUND"))?;
     if method == "courseware.sceneImage.reference.get" {
-        verify_reference(&intents, &intents[index])?;
+        verify_reference(&intents, &intents[index], true)?;
         let reference = intents[index]
             .request
             .reference_image
@@ -409,7 +414,60 @@ pub(super) async fn handle(
         if selected.map(|i| i.intent_id.as_str()) != p.expected_selected_intent_id.as_deref() {
             return Err(conflict("Selected scene image changed; refresh and review"));
         }
-        if !target.selected {
+        if let Some(expected_master) = p.expected_master_intent_id {
+            if !matches!(target.target, Target::CleanPlate {})
+                || target.request.kind != "image-layers"
+            {
+                return Err(invalid("Expected an archived decomposition"));
+            }
+            let master = target
+                .reference_intent_id
+                .as_deref()
+                .ok_or_else(|| invalid("Layer master missing"))?;
+            let plan = target.plan_sha256.clone();
+            let page = target.page_id.clone();
+            let same_page = |i: &Intent| i.plan_sha256 == plan && i.page_id == page;
+            let selected_master = intents.iter().find(|i| {
+                same_page(i) && i.selected && matches!(i.target, Target::VisualMaster {})
+            });
+            if selected_master.map(|i| i.intent_id.as_str()) != Some(expected_master.as_str()) {
+                return Err(conflict("Selected page master changed; refresh and review"));
+            }
+            if !target.selected
+                && master != expected_master
+                && intents
+                    .iter()
+                    .rev()
+                    .find(|i| {
+                        same_page(i)
+                            && matches!(i.target, Target::VisualMaster {})
+                            && i.asset.is_some()
+                    })
+                    .map(|i| i.intent_id.as_str())
+                    != Some(master)
+            {
+                return Err(conflict(
+                    "Newer page master exists; review the current image",
+                ));
+            }
+            verify_reference(&intents, target, true)?;
+            let prefix = format!("{intent_id}-layer-");
+            let task_ref = target.task_ref.clone();
+            let layer = |i: &Intent| i.intent_id.starts_with(&prefix) && i.task_ref == task_ref;
+            let mut layers = intents.iter().filter(|i| layer(i)).peekable();
+            if layers.peek().is_none() {
+                return Err(conflict("Archived decomposition is missing its layers"));
+            }
+            for i in layers {
+                files(&state, i, current.as_deref())?;
+            }
+            let master = master.to_owned();
+            for i in intents.iter_mut().filter(|i| same_page(i)) {
+                i.selected = i.intent_id == master || i.intent_id == intent_id || layer(i);
+            }
+            save(&state, &key, &intents)?;
+        } else if !target.selected {
+            verify_reference(&intents, target, false)?;
             let (sha, page, target) = (
                 target.plan_sha256.clone(),
                 target.page_id.clone(),

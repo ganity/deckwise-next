@@ -285,8 +285,6 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     if (!office || officeSession !== id) throw new Error('请在当前会话打开已绑定的课件'); return office;
   },plugins,vendorOAuth);
   agents.openSavedReviewPreview = openSavedReviewPreview;
-  const assignTeam=teamAssignment({auth,core,sessionOf,getEditor:()=>office,getEditorSession:()=>officeSession,
-    isBusy:id=>Boolean(agents.sessions.get(id)?.busy)});
   const fixed=fixedCourseware({domain,core,auth,outputDirectory:join(directory,'courseware-builds'),sessionOf,getState:id=>agents.get(id),assertIdle:async session=>{
     if(session.mode!=='agent'||!session.projectPath)throw Error('请在可编辑课件任务中构建固定课堂');
     if(agents.sessions.get(session.id)?.busy)throw Error('请等待当前课件任务完成');
@@ -330,6 +328,14 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   const backgroundCourseware = new BackgroundCourseware({ domain, core, directory, mount: mountOffice,
     visible: () => office && { editor: office, sessionId: officeSession, handler: candidateHandler }, readonlyOrigin: renderOrigin,
     createHandler: options => createTeachingHandler({ domain, core, auth, agents, renderSourcePage, decodePortable, ...options }) });
+  const assignTeam=teamAssignment({auth,core,sessionOf,visibleEditor:backgroundCourseware.visible,
+    isBusy:id=>Boolean(agents.sessions.get(id)?.busy),
+    readSourceHash:async(workspace,source)=>domain.sourceHash(await domain.readLiveSource(workspace,source)),
+    prepareTeamSource:async(id,sha256,check,projectId)=>{
+      const prepared=await backgroundCourseware.execute(id,sha256,()=>{check();return true;},
+        handler=>handler.prepareTeamSource(projectId),true,true);
+      if(!prepared)throw Error('找不到可同步的已保存课件');
+    }});
   agents.withNativeCourseware = backgroundCourseware.execute.bind(backgroundCourseware);
   const deliverySource = async sessionId => {
     const session = await sessionOf(sessionId), { task } = await core.call('courseware.task.get', { sessionId });
@@ -1213,7 +1219,6 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
             return imageOperations(operation, args, target);
           };
           teachingHandler=createTeachingHandler({domain,core,auth,agents,sessionId:input.sessionId,workspace:session.projectPath,sourcePath:source,editor,editorImages:handleEmbeddedImage,renderSourcePage,isCurrent:()=>office===editor&&officeSession===input.sessionId,decodePortable});
-          editor.prepareTeamSource=projectId=>teachingHandler.prepareTeamSource(projectId);
           editor.stagePageFade=canDispatch=>teachingHandler.stagePageFade(canDispatch);
           editor.fadeContext=(context,canDispatch)=>teachingHandler.fadeContext(context,canDispatch);
           editor.fadeExecute=(command,canDispatch)=>teachingHandler.fadeExecute(command,canDispatch);

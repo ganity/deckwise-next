@@ -6,13 +6,13 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {deliveredReviewEvidence} from './chat-history.mjs';
 import {CoursewareProgress} from './courseware-progress.mjs';
-import {CoursewareChatWorkflow,CoursewareSavedMedia,CoursewareSavedNarration,savedContentReview} from './domain.mjs';
+import {CoursewareChatWorkflow,CoursewareSavedMedia,CoursewareSavedNarration,coursewareStatusSummary,savedContentReview} from './domain.mjs';
 
 test('Pi receives saved visual and teaching evidence, then Host stores only its revision-bound verdict',async t=>{
  const bytes=await readFile(new URL('../fixtures/demo.pptx',import.meta.url));
  const previewImage=`data:image/png;base64,${await readFile(new URL('../assets/deckwise-mark-light.png',import.meta.url),'base64')}`;
  const sha256=createHash('sha256').update(bytes).digest('hex'),actionId='speech-1',objectId='object-1';
- let mappingRevision='mapping-1',importElementId='element-1';
+ let mappingRevision='mapping-1',importElementId='element-1',pageEvidenceReads=0;
  const project={schemaVersion:'deckwise-courseware/1',projectId:'lesson',taskType:'plain',title:'透明杯',
   source:{sha256,revision:'source'},teachingRevision:'teaching-1',pages:[{pageId:'page-1',locked:false,actions:[
    {id:actionId,type:'speech',text:'请观察透明杯。'},{id:'quiz-1',type:'interaction_checkpoint',question:'杯子是什么颜色？'},
@@ -20,10 +20,11 @@ test('Pi receives saved visual and teaching evidence, then Host stores only its 
  const directory=await mkdtemp(join(tmpdir(),'deckwise-review-')),database=join(directory,'review.sqlite');
  let progress=new CoursewareProgress(database);t.after(async()=>{progress.close();await rm(directory,{recursive:true,force:true});});
  const host={progress,call:async(method)=>{
+  if(method==='session.get')return {session:{mode:'agent'}};
   if(method==='courseware.project.context')return {project,mapping:{sourceSha256:sha256,revision:mappingRevision,pages:[{pageId:'page-1',objects:[{objectId,importElementId}]}]}};
   if(method==='courseware.classroom.get')return {revision:'classroom-1'};
   if(method==='courseware.task.get')return {task:{taskType:'plain'}};
-  if(method==='courseware.pageEvidence')return {width:640,height:360,text:'透明杯',notes:'',elements:[{id:'element-1',kind:'text',text:'透明杯',bbox:[0,0,120,30]}]};
+  if(method==='courseware.pageEvidence'){pageEvidenceReads++;return {width:640,height:360,text:'透明杯',notes:'',elements:[{id:'element-1',kind:'text',text:'透明杯',bbox:[0,0,120,30]}]};}
   assert.fail(method);
  }};
  const saved=new CoursewareSavedNarration(()=>host,()=> 'session',async()=>{assert.fail('Host must not call a review model');},async()=>{assert.fail('Host must not resolve a review model');});
@@ -39,9 +40,11 @@ test('Pi receives saved visual and teaching evidence, then Host stores only its 
    assert.equal(source.path,'/lesson.pptx');
    return {page:async pageNumber=>{assert.ok(project.pages[pageNumber-1]);return previewImage;},close:async()=>{}};
   },
-  classroom:{open:()=>saved.withSaved('session',undefined,async()=>({projectId:'lesson',sourceRevision:'source',revision:'classroom-1',classroom:{scenes:[{id:'page-1',content:{type:'slide'},actions:[]}]}}))}});
+  classroom:{open:()=>saved.withSaved('session',undefined,async()=>({projectId:'lesson',sourceRevision:project.source.revision,revision:'classroom-1',classroom:{scenes:[{id:'page-1',content:{type:'slide'},actions:[]}]}}))}});
 
  let review=openReview();
+ await assert.rejects(review.evidence(()=>true,[1],true,{sourceSha256:sha256,actionIds:[actionId,'stale-draft-id']}),/use the current speech IDs/);
+ assert.equal(pageEvidenceReads,0);
  const evidence=await review.evidence(()=>true,[1]);
  assert.equal(evidence.phase,'evidence');
  assert.equal(evidence.pages[0].image,previewImage);
@@ -220,6 +223,42 @@ test('Pi receives saved visual and teaching evidence, then Host stores only its 
   const retry={findings:[],evidenceToken:'ev-349f16f1-p1234'};
   assert.equal((await submit(retry)).contentReview.ready,true);
   assert.equal((await submit({...retry,pageNumbers:[2,1]})).contentReview.ready,true);
+ });
+
+ await t.test('unchanged pages on a resaved source tell Pi to skip submission',async()=>{
+  project.source={sha256:createHash('sha256').update(bytes).update('resaved').digest('hex'),revision:'resaved'};
+  const workflow=new CoursewareChatWorkflow(()=>host,()=>'session');
+  workflow.read=async()=>({task:{taskType:'plain'}});
+  workflow.classroomRevision=async()=>'classroom-1';
+  workflow.contentReview=(args,active)=>review.evidence(active,args.pageNumbers);
+  workflow.media={execute:async()=>({
+   projectId:project.projectId,sourceSha256:project.source.sha256,teachingRevision:project.teachingRevision,
+   pages:[],jobs:[],narrationReady:true,audioReady:true,teachingReady:true,
+   playbackPreflight:{ready:true},completion:{ready:true,issues:[]},
+  })};
+  const read=async pageNumbers=>coursewareStatusSummary(
+   await workflow.execute('session','courseware_content_review',{phase:'evidence',pageNumbers},()=>true),
+  );
+  const partial=await read([1]);
+  assert.equal(partial.reviewReused,true);
+  assert.equal(partial.complete,false);
+  assert.deepEqual(partial.pendingPageNumbers,[2]);
+  assert.match(partial.next,/No submission is needed/);
+  const complete=await read([2]);
+  assert.equal(complete.sourceSha256,project.source.sha256);
+  assert.equal(complete.reviewReused,true);
+  assert.equal(complete.complete,true);
+  assert.equal(complete.completion.ready,true);
+  assert.equal(complete.evidenceToken,undefined);
+  assert.match(complete.next,/No submission is needed/);
+
+  project.pages[1].actions[0].text+='有一处新说法。';
+  project.teachingRevision='changed';
+  const changed=await workflow.execute('session','courseware_content_review',{phase:'evidence',pageNumbers:[1,2]},()=>true);
+  assert.equal(changed.phase,'evidence');
+  assert.deepEqual(changed.pageNumbers,[2]);
+  assert.ok(changed.evidenceToken);
+  assert.equal(changed.reviewReused,undefined);
  });
 
 });

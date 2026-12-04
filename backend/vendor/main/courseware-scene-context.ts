@@ -14,6 +14,7 @@ export type CoursewareSceneCompleteInput = {
   sessionId: string;
   modelKey: string;
   thinkingLevel?: string;
+  maxRetries?: number;
   signal?: AbortSignal;
   system: string;
   data: string;

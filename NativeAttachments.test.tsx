@@ -267,7 +267,7 @@ test('directory completion remains open for its children and escape dismisses th
 
 test('file completion can select the next result with the keyboard',async()=>{
  const {state,network}=fixture();state.entries=[];network['POST '+base+'/api/composer/files']={body:{entries:[{path:'a.md',kind:'file'},{path:'b.md',kind:'file'}]}};
- const app=await enter(network);await app.type('label:消息','@');await app.waitFor('label:引用 a.md');await app.keyboard.press('down');await app.keyboard.press('enter');expect(app.value('label:消息')).toBe('@b.md ');
+ const app=await enter(network);await app.type('label:消息','@.md');await app.waitFor('label:引用 a.md');await app.keyboard.press('down');await app.keyboard.press('enter');expect(app.value('label:消息')).toBe('@b.md ');
 });
 
 test('slash completion finds active Skills and enter inserts a reference without sending',async()=>{

@@ -324,8 +324,7 @@ test('transient model failures resume after committed tools without replaying th
  assert.equal(model.getPendingResponseCount(),0);
 });
 
-test('ordinary PPTX generates, reviews and saves body narration',async t=>{
- const {app,directory,session,state,tool}=await setup(t);
+async function adoptOrdinaryFixture({directory,session,state,tool}) {
  const projectPath='.deckwise-ppt/projects/circle',project=join(directory,projectPath),sessionId=session.id;
  for(const file of ['design_spec.md','spec_lock.md','notes/total.md','svg_output/01_circle.svg']){
   let content=await readFile(join(root,'fixtures/ordinary-courseware',file),'utf8');
@@ -345,6 +344,28 @@ test('ordinary PPTX generates, reviews and saves body narration',async t=>{
  }
  const source=join(project,'exports',(await readdir(join(project,'exports'))).find(name=>name.endsWith('.pptx')));
  await workflow('presentation_adopt',{path:source,sourceSha256:createHash('sha256').update(await readFile(source)).digest('hex')});
+ return {workflow,projectPath};
+}
+
+test('ordinary page edits and TTS read the same saved speech IDs with Office closed',async t=>{
+ const fixture=await setup(t);
+ const {workflow}=await adoptOrdinaryFixture(fixture);
+ fixture.app.agents.withNativeCourseware=async(_id,_source,_active,_operation,includeGenerated)=>{
+  assert.ok(!includeGenerated,'ordinary teaching edits must use the Host project');
+ };
+ const page=await workflow('page_teaching_get',{pageNumber:1});
+ const applied=await workflow('page_teaching_edit',{kind:'draft',pageNumber:1,pageToken:page.pageToken,
+  operationId:'circle-spoken-draft',segments:['Trace the curved edge. The circle has no corners.']});
+ assert.ok(applied.saved);
+ assert.ok(applied.projectId.startsWith('office-'));
+ const mediaPage=await workflow('narration_context',{pageNumbers:[1]});
+ assert.deepEqual(mediaPage.pages[0].speeches.map(s=>s.actionId),applied.actionIds);
+});
+
+test('ordinary PPTX generates, reviews and saves body narration',async t=>{
+ const {app,directory,session,state,tool}=await setup(t);
+ const {workflow,projectPath}=await adoptOrdinaryFixture({directory,session,state,tool});
+ const sessionId=session.id;
  const context=await workflow('narration_context',{pageNumbers:[1]});
  const speech='Look at the circle on this slide. Its curved edge has no corners.';
  const outline='Introduce the defining property of a circle.';

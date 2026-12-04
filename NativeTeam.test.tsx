@@ -2,6 +2,7 @@ import {expect,open,test} from 'nsh/test';
 
 const origin='http://127.0.0.1:8795';
 const groupId='f56034cf-ba11-4a7f-a682-297e123328df';
+const otherTeam='Primary School Teaching and Curriculum Development Team';
 const projectId='6d98f323-8272-4bdb-aa0b-0dd753328105';
 const token='08f01b38-7664-4c47-b891-fbe5cc598c16';
 const bootstrap={settings:{theme:'light'},projects:[],sessions:[],groups:[],providers:[],
@@ -16,7 +17,8 @@ test('signed-in desktop opens a shared lesson from the sidebar without a local t
     ['POST '+origin+'/api/team/groups']:request=>{
       const {action,groupId:id}=JSON.parse(request.body??'{}');
       if(action==='members'){members=id;return {body:[{userId:15,name:'林老师',role:'MEMBER'}]};}
-      return {body:[{groupId,name:'科学组',role:'MEMBER',archived:false,memberCount:1}]};
+      return {body:[{groupId,name:'科学组',role:'MEMBER',archived:false,memberCount:1},
+        {groupId:'other-team',name:otherTeam,role:'MEMBER',archived:false,memberCount:8}]};
     },
     ['POST '+origin+'/api/team/online']:request=>{
       const value=JSON.parse(request.body??'{}');
@@ -45,6 +47,13 @@ test('signed-in desktop opens a shared lesson from the sidebar without a local t
   await app.waitFor('id:work-panel',{state:'gone'});
   await app.press('label:科学组');
   await app.waitFor('id:work-panel >> label:切换到 教学团队');
+  await app.waitFor('label:打开 光合作用');
+  await app.press('id:team-workspace >> label:切换团队');
+  await app.chooseMenuItem(otherTeam);
+  await app.waitFor('id:team-workspace >> text:'+otherTeam);
+  await app.waitFor('text:暂无团队课件');
+  await app.press('id:team-workspace >> label:切换团队');
+  await app.chooseMenuItem('科学组');
   await app.waitFor('label:打开 光合作用');
   expect(members).toBe('');
   expect(app.shows('label:播放团队版')).toBe(false);

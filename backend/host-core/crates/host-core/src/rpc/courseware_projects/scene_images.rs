@@ -726,7 +726,7 @@ pub(super) async fn handle(
                 } else {
                     &p.page_id
                 };
-                let asset = selected_reference(&intents, &p.plan_sha256, reference_page, id)?;
+                let asset = selected_reference(&intents, &p.plan_sha256, reference_page, id, p.decomposition)?;
                 Some(ReferenceImage {
                     sha256: asset.sha256.clone(),
                     mime_type: asset.mime_type.clone(),
@@ -880,7 +880,7 @@ pub(super) async fn handle(
                 "Only a current submitted request without an adopted asset can have a new attempt",
             ));
         }
-        verify_reference(&intents, original)?;
+        verify_reference(&intents, original, true)?;
         let retry_id = format!(
             "retry-{}",
             hex::encode(Sha256::digest(original.intent_id.as_bytes()))
@@ -908,7 +908,7 @@ pub(super) async fn handle(
         return Ok(result);
     }
     if method == "courseware.sceneImage.begin" || rebind.is_some() {
-        verify_reference(&intents, &intents[index])?;
+        verify_reference(&intents, &intents[index], true)?;
     }
     let intent = &mut intents[index];
     if method == "courseware.sceneImage.begin"

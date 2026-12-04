@@ -138,15 +138,12 @@ test('team Docs deployment uses pinned paths and rejects arbitrary API endpoints
   }),/INVALID_DEPLOYMENT/);
 });
 
-test('assignment rejects stale reviews and resumes an interrupted first sync without creating another lesson',async()=>{
+test('assignment works with the editor closed, rejects stale reviews, and resumes an interrupted sync',async()=>{
   const {teamAssignment}=await import('./team-assignment.mjs');
-  const session={id:'local-lesson',title:'光合作用',mode:'agent'};
+  const session={id:'local-lesson',title:'光合作用',mode:'agent',projectPath:'/workspace'};
   let revision=1, project, shared=false, synced=false, failBinding=true, created=0,syncs=0,shares=0,valid=true;
   let task={generatedPath:'/workspace/lesson.pptx'};
-  const editor={
-    status:()=>({ready:true,sourcePath:task.generatedPath}),sourceHash:()=>'f'.repeat(64),
-    async prepareTeamSource(id){assert.equal(id,projectId);syncs++;synced=true;project.teachingReady=true;},
-  };
+  let sha256='f'.repeat(64),visible;
   const assign=teamAssignment({
     auth:{
       getCoursewarePrincipal:()=>({assertCurrent:()=>{if(!valid)throw Error('account changed');}}),
@@ -171,10 +168,21 @@ test('assignment rejects stale reviews and resumes an interrupted first sync wit
       if(failBinding){failBinding=false;throw Error('interrupted binding');}
       task={...task,teamProjectId:projectId};
     }},
-    sessionOf:async()=>session,getEditor:()=>editor,getEditorSession:()=>session.id,isBusy:()=>false,
+    sessionOf:async()=>session,visibleEditor:()=>visible,isBusy:()=>false,
+    readSourceHash:async(workspace,path)=>{assert.equal(workspace,session.projectPath);assert.equal(path,task.generatedPath);return sha256;},
+    prepareTeamSource:async(sessionId,sourceHash,check,id)=>{
+      assert.equal(sessionId,session.id);assert.equal(sourceHash,sha256);assert.equal(id,projectId);
+      check();syncs++;synced=true;project.teachingReady=true;
+    },
   });
   const review=()=>assign({action:'review',sessionId:session.id,groupId});
   const confirm=review=>assign({action:'confirm',sessionId:session.id,groupId,review});
+  const previousSource=await review();
+  sha256='e'.repeat(64);
+  await assert.rejects(confirm(previousSource),/课件或团队访问范围已变化/);
+  visible={sessionId:session.id,editor:{status:()=>({sourcePath:task.generatedPath,dirty:true})}};
+  await assert.rejects(review(),/请先保存当前课件/);
+  visible=undefined;
   const stale=await review();
   revision++;
   await assert.rejects(confirm(stale),/访问范围已变化/);

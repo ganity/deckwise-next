@@ -169,27 +169,69 @@ test('home attachment selection materializes a conversation and imports once wit
  await app.press('label:移除附件 教案.md');expect(app.shows('text:教案.md')).toBe(false);
 });
 
-test('visual settings auto-load the first library and attach one picture',async()=>{
- const {bootstrap,network}=fixture();bootstrap.sessions.push(session);let attached:any;
+function visualSettingsFixture(){
+ const {bootstrap,network}=fixture();bootstrap.sessions.push(session);
+ const batches:any[]=[],previewRequests=new Map<number,number>();
  network[base+'/api/chat/state?id='+session.id]={body:{session,entries:[],busy:false,model:{mode:'managed',modelId:'test'},editor:{}}};
+ network['POST '+base+'/api/composer/files']={body:{entries:[{path:'lesson.md',kind:'file'}]}};
  network['POST '+base+'/api/composer/visual-settings']=(req:any)=>{
   const input=JSON.parse(req.body);
   if(input.action==='libraries')return {body:[{id:1,name:'课堂人物',revision:3},{id:2,name:'环境',revision:1}]};
-  if(input.action==='images')return {body:input.libraryId===1?[{id:21,name:'主角',description:'第一套设定',images:[{id:31,name:'正面.png'}]}]:[]};
-  if(input.action==='preview')return {body:{preview:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8UZnKwMDAxMDAwMDAAAAWxQHa17gv5wAAAABJRU5ErkJggg=='}};
-  attached=input;
-  return {body:{files:[{path:'/scratch/setting_正面.png',name:'setting_正面.png',kind:'image'}]}};
+  if(input.action==='images')return {body:input.libraryId===1?
+    [{id:21,name:'主角',description:'第一套设定',images:[{id:31,name:'正面.png'},{id:32,name:'侧面.png'}]}]:
+    [{id:22,name:'背景',images:[{id:33,name:'森林.png'}]}]};
+  if(input.action==='preview'){
+   const count=(previewRequests.get(input.imageId)??0)+1;
+   previewRequests.set(input.imageId,count);
+   if(input.imageId===32&&count===1)return {status:400,body:{error:'临时失败'}};
+   return {body:{preview:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8UZnKwMDAxMDAwMDAAAAWxQHa17gv5wAAAABJRU5ErkJggg=='}};
+  }
+  batches.push(input);
+  const names:Record<number,string>={31:'正面',32:'侧面',33:'森林'};
+  return {body:{files:input.selections.map(({imageId}:any)=>({path:'/scratch/setting_'+names[imageId]+'.png',name:'setting_'+names[imageId]+'.png',kind:'image'}))}};
  };
+ return {network,batches,previewRequests};
+}
+
+test('visual settings retries a failed thumbnail and attaches a confirmed batch',async()=>{
+ const {network,batches,previewRequests}=visualSettingsFixture();
  const app=await open('./App.tsx',{width:1440,height:960,network});
  await app.press('id:project-navigation >> label:新建任务');await app.waitFor('id:chat-attach');
  await app.type('label:消息','参考用于封面');
- await app.press('label:视觉设定库');await app.waitFor('label:添加设定图 正面.png');
- await app.waitUntil(()=>app.requests().some(req=>req.url.endsWith('/api/composer/visual-settings')&&JSON.parse(req.body??'{}').action==='preview'));
- await app.press('label:添加设定图 正面.png');await app.waitUntil(()=>!!attached);await app.waitFor('label:移除附件 setting_正面.png');
- expect(attached).toEqual({action:'attach',libraryId:1,revision:3,itemId:21,imageId:31,sessionId:session.id});
- expect(app.value('label:消息')).toBe('参考用于封面【附件 setting_正面.png】');
- await app.press('label:移除附件 setting_正面.png');expect(app.value('label:消息')).toBe('参考用于封面');
-});
+ await app.press('label:视觉设定库');await app.waitFor('label:选择设定图 正面.png');
+ await app.waitFor('id:visual-setting-preview');
+ await app.press('label:重试预览 侧面.png');await app.waitUntil(()=>app.count('id:visual-setting-preview')===2);
+ expect(previewRequests.get(32)).toBe(2);
+ await app.press('label:选择设定图 正面.png');await app.press('label:选择设定图 侧面.png');
+ await app.press('label:选择设定图 正面.png');await app.waitFor('label:添加 1 张');
+ await app.press('label:选择设定图 正面.png');await app.waitFor('label:添加 2 张');
+ expect(batches.length).toBe(0);
+ await app.press('label:添加 2 张');await app.waitFor('label:移除附件 setting_侧面.png');await app.waitFor('label:移除附件 setting_正面.png');
+ expect(batches).toEqual([{action:'attach',libraryId:1,revision:3,sessionId:session.id,selections:[{itemId:21,imageId:32},{itemId:21,imageId:31}]}]);
+ expect(app.value('label:消息')).toBe('参考用于封面【附件 setting_侧面.png】 【附件 setting_正面.png】');
+},60000);
+
+test('visual settings shortcut chooses a series once and inserts a single image at the @ token',async()=>{
+ const {network,batches,previewRequests}=visualSettingsFixture();
+ const app=await open('./App.tsx',{width:1100,height:800,network});
+ await app.press('id:project-navigation >> label:新建任务');await app.waitFor('id:chat-attach');
+ await app.type('label:消息','请看 @');
+ await app.waitFor('label:从视觉设定库选图');await app.waitFor('label:引用 lesson.md');await app.keyboard.press('enter');
+ await app.waitFor('label:打开系列 环境');
+ await app.press('label:打开系列 环境');await app.waitFor('label:添加设定图 森林.png');await app.waitFor('id:visual-setting-preview');
+ await app.press('label:添加设定图 森林.png');await app.waitFor('label:移除附件 setting_森林.png');await app.waitFor('id:composer-visual-settings',{state:'gone'});
+ expect(app.value('label:消息')).toBe('请看 【附件 setting_森林.png】');
+ await app.type('label:消息',' 然后 @');
+ await app.press('label:从视觉设定库选图');await app.waitFor('label:添加设定图 森林.png');
+ expect(app.shows('label:打开系列 环境')).toBe(false);
+ expect(previewRequests.get(33)).toBe(1);
+ await app.press('label:切换系列');await app.waitFor('label:打开系列 课堂人物');
+ await app.press('label:打开系列 课堂人物');await app.press('label:添加设定图 正面.png');
+ await app.waitFor('label:移除附件 setting_正面.png');
+ expect(app.value('label:消息')).toBe('请看 【附件 setting_森林.png】 然后 【附件 setting_正面.png】');
+ expect(batches.map(item=>item.selections)).toEqual([[{itemId:22,imageId:33}],[{itemId:21,imageId:31}]]);
+ expect(app.requests().some(r=>r.url.endsWith('/api/chat/input'))).toBe(false);
+},60000);
 
 test('plan and goal commands change the current task and show approval and question cards',async()=>{
  const {bootstrap,network}=fixture();bootstrap.sessions.push(session);let mode='agent',plan:any,question:any,answer:any,resolution:any;
