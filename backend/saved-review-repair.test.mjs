@@ -10,6 +10,7 @@ import {CoursewareChatWorkflow,CoursewareSavedMedia,CoursewareSavedNarration,sav
 
 test('Pi receives saved visual and teaching evidence, then Host stores only its revision-bound verdict',async t=>{
  const bytes=await readFile(new URL('../fixtures/demo.pptx',import.meta.url));
+ const previewImage=`data:image/png;base64,${await readFile(new URL('../assets/deckwise-mark-light.png',import.meta.url),'base64')}`;
  const sha256=createHash('sha256').update(bytes).digest('hex'),actionId='speech-1',objectId='object-1';
  let mappingRevision='mapping-1',importElementId='element-1';
  const project={schemaVersion:'deckwise-courseware/1',projectId:'lesson',taskType:'plain',title:'透明杯',
@@ -33,12 +34,17 @@ test('Pi receives saved visual and teaching evidence, then Host stores only its 
   finally{reading=false;}
  };
  const openReview=()=>savedContentReview({saved,sessionId:'session',assertEditorSaved(){},taskRoute:async()=>'plain',progress,
+  openPreview:async(source,check)=>{
+   await check();
+   assert.equal(source.path,'/lesson.pptx');
+   return {page:async pageNumber=>{assert.ok(project.pages[pageNumber-1]);return previewImage;},close:async()=>{}};
+  },
   classroom:{open:()=>saved.withSaved('session',undefined,async()=>({projectId:'lesson',sourceRevision:'source',revision:'classroom-1',classroom:{scenes:[{id:'page-1',content:{type:'slide'},actions:[]}]}}))}});
 
  let review=openReview();
  const evidence=await review.evidence(()=>true,[1]);
  assert.equal(evidence.phase,'evidence');
- assert.equal(evidence.pages[0].image.startsWith('data:image/png;base64,'),true);
+ assert.equal(evidence.pages[0].image,previewImage);
  assert.equal(evidence.pages[0].objects[0].objectId,objectId);
  assert.deepEqual(evidence.pages[0].teachingRequirements,undefined);
  assert.deepEqual(evidence.pages[0].actions.map(action=>action.id),[actionId,'quiz-1']);

@@ -39,7 +39,8 @@ try {
   }));
   execFileSync('git', ['-C', scratch, 'apply', '--whitespace=nowarn', patch], { stdio: 'inherit' });
   for (const file of adaptedFiles) {
-    const source = await readFile(join(scratch, file), 'utf8');
+    // Git can write CRLF while applying the patch when core.autocrlf is enabled.
+    const source = normalizeLines(await readFile(join(scratch, file), 'utf8'));
     transforms.set(vitePath(join(root, file)), () => file === sidebar ? integrateManualAssessmentEditor(source) : source);
   }
 } finally {

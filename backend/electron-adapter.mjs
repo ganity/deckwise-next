@@ -42,6 +42,7 @@ async function systemProxyRoute(raw) {
 export const net = { async fetch(input, init) {
   const route = await systemProxyRoute(typeof input === 'string' || input instanceof URL ? String(input) : input.url);
   if (!route) return globalThis.fetch(input, init);
+  if (process.versions.bun) return globalThis.fetch(input, { ...init, proxy: route.href });
   let dispatcher = proxyAgents.get(route.href);
   if (!dispatcher) { dispatcher = new ProxyAgent(route.href); proxyAgents.set(route.href, dispatcher); }
   return proxyFetch(input, { ...init, dispatcher });
