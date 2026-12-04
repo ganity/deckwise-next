@@ -24,11 +24,16 @@ test('failed release and uncertain start never admit a competing parser',async()
  await assert.rejects(queue.start(async()=>{throw Error('parseStart 超时');},{}));assert.equal(queue.busy,true);
 });
 
-test('real host serializes competing PPT parses without losing either result',{timeout:60000},async t=>{
+test('real host enforces platform support and serializes supported PPT parses',{timeout:60000},async t=>{
  const directory=await mkdtemp(join(root,'.tools/results/parser-queue-'));const app=await startServer({port:0,directory});t.after(()=>app.close());
  const post=async(path,input)=>{const response=await fetch(app.url+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});const body=await response.json();assert.equal(response.status,200,JSON.stringify(body));return body;};
  const {project}=await post('/api/project/create',{name:'并发解析'});const {session}=await post('/api/session/create',{projectPath:project.path,taskType:'import'});
  const path=join(project.path,'sample.pptx');await copyFile(join(root,'fixtures/demo.pptx'),path);
+ if(process.platform!=='linux'||process.arch!=='x64'){
+  await assert.rejects(app.core.call('courseware.parseStart',{sessionId:session.id,path}),/PPTX worker is currently verified only on Linux x64/);
+  assert.equal(app.core.parserQueue.busy,false);
+  return;
+ }
  const first=await app.core.call('courseware.parseStart',{sessionId:session.id,path});let complete=false;
  const second=app.core.call('courseware.parseStart',{sessionId:session.id,path}).then(value=>{complete=true;return value;});
  let state;do{await delay(100);state=await app.core.call('courseware.parseStatus',{jobId:first.jobId});}while(state.status==='RUNNING');
