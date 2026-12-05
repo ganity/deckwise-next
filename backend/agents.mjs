@@ -32,6 +32,7 @@ import {runBash,DEFAULT_BASH_TIMEOUT_MS,MAX_BASH_TIMEOUT_MS} from './bash-tool.m
 import {builtinSkill as loadBuiltinSkill,mergeBuiltinSkills,readCoursewareFile,coursewareSkillInstructions} from './courseware-skill.mjs';
 import {coursewareContinuation} from './courseware-continuation.mjs';
 import {inspectPresentation,previewProjectPath} from './presentation.mjs';
+import {runPresentation, presentationRegistration} from './presentation-runner.mjs';
 import {plannedPptTools,runPptChange} from './ppt-change-plan.mjs';
 import {approvalTools,answerQuestion,executeApprovedPlan} from './chat-approvals.mjs';
 import {PLAN_MODE_SYSTEM_PROMPT,GOAL_MODE_SYSTEM_PROMPT} from './vendor/agent-runtime/mode-prompts.ts';
@@ -142,9 +143,9 @@ export class Agents {
       return saved;
     };
     const teacherMessages = (trustedUsers=true) => coursewareMessages(state,{limit:80,usersOnly:true,trustedUsers});
-    const assertCreationStage = async (stage, existing) => {
+    const assertCreationStage = async (stage, existing, enforce=false) => {
       const task=existing??(await core.call('courseware.task.get',{sessionId:id})).task;
-      if (!task?.chatMaterials || domain.hasSavedCourseware(task)) return;
+      if (!task || (!enforce && !task.chatMaterials) || domain.hasSavedCourseware(task)) return;
       const limit=chatCreationStage(await teacherMessages());
       if (limit==='task') throw Error('老师要求先创建任务并保留素材，请等待老师继续。');
       if (limit==='preview' && stage==='export') throw Error('老师要求先看预览，请等待老师确认导出。');
@@ -536,6 +537,16 @@ export class Agents {
           deliveredPages=evidence.pageNumbers;
           args={...args,evidenceToken:evidence.evidenceToken,reviewKey:evidence.reviewKey};
         }
+        if (['courseware_presentation_prepare','courseware_presentation_adopt'].includes(definition.name)) {
+          const registered=await presentationRegistration(this.directory,id);
+          if (registered) {
+            const input=args.projectPath??args.path;
+            const path=(isAbsolute(input)?relative(workspace,input):input).replaceAll('\\','/');
+            if (definition.name==='courseware_presentation_prepare' && path!==registered.projectPath) throw Error('请使用内置初始化工具返回的课件项目路径');
+            if (definition.name==='courseware_presentation_adopt' && (!registered.exported || path!==registered.exported.path || args.sourceSha256!==registered.exported.sourceSha256))
+              throw Error('请先完成内置导出，再采用它返回的 PPTX 路径和 SHA-256');
+          }
+        }
         let result;
         try {
           result = await state.workflow.execute(id, definition.name, args, canDispatch);
@@ -551,8 +562,10 @@ export class Agents {
           result={...result,projectPath:state.preparedProjectPath,nextPreview:{tool:'courseware_presentation_preview',arguments:{path:state.preparedProjectPath}}};
         }
         if (definition.name === 'courseware_workflow_get' && !Object.keys(args).length && workspace) {
+          const registered=result.task?.taskType==='plain'&&await presentationRegistration(this.directory,id);
+          const path=registered?.projectPath??state.preparedProjectPath;
           result={...result,workspace:{root:workspace,projectsDirectory:join(workspace,'.deckwise-ppt/projects'),
-            ...(state.preparedProjectPath && !result.task?.generated && !result.task?.imported ? {presentationProjectPath:state.preparedProjectPath} : {}),scenePlanPath:join(workspace,'.deckwise-ppt/scenes',id,'plan.json')}};
+            ...(path && !result.task?.generated && !result.task?.imported ? {presentationProjectPath:path} : {}),scenePlanPath:join(workspace,'.deckwise-ppt/scenes',id,'plan.json')}};
         }
         if (result.requiresHumanSelection) {
           const cover=result.image??result.images?.find(image=>image.current&&!image.selected&&image.target.kind==='visualMaster'&&image.asset);
@@ -1016,9 +1029,17 @@ export class Agents {
       },
     }));
     const savedPptToolGuide = '看已保存的页面，调用 courseware_content_review({phase:"evidence",pageNumbers:[目标页码]}) 直接读取截图。修改页面内容，先用 ppt_get_presentation_text 读取目标页和可用的原生 PPT 工具。修改讲解词、聚光或高亮，先调用 courseware_page_teaching_get，再用 courseware_page_teaching_edit 保存。';
-    tools.push(defineTool({ name: 'Read', description: '读取项目文本、SVG源码、PNG/JPEG/WebP/GIF图片或官方内置 Skill 文件。图片直接提供给视觉模型。项目内支持相对路径和绝对路径。Skill 路径使用指南中的绝对路径。', parameters: arg({ path: string }), replay: 'safe',
+    tools.push(defineTool({ name: 'Read', description: '读取项目文本、SVG源码、PNG/JPEG/WebP/GIF图片或官方内置 Skill 文件。图片直接提供给视觉模型。项目内支持相对路径和绝对路径，可列出当前内置 PPT 项目目录。Skill 路径使用指南中的绝对路径。', parameters: arg({ path: string }), replay: 'safe',
       execute: async ({ path }) => {
         await guardCheckerExploration('Read',path);
+        const registered=await presentationRegistration(this.directory,id);
+        const scoped=(workspace&&isAbsolute(path)?relative(workspace,path):path).replaceAll('\\','/');
+        if(registered && workspace && (scoped===registered.projectPath || scoped.startsWith(registered.projectPath+'/'))) {
+          const folder=await domain.resolveRealPathForCreateWithinRoot(workspace,scoped);
+          if(folder && within(join(workspace,registered.projectPath),folder) &&
+              await stat(folder).then(info=>info.isDirectory(),error=>{if(error.code==='ENOENT')return false;throw error;}))
+            return output({kind:'directory',entries:await domain.listDir(workspace,scoped)});
+        }
         const file=await readCoursewareFile(workspace,path);
         if(file.kind!=='image')return output(file);
         const [,mimeType,data]=/^data:([^;]+);base64,(.*)$/s.exec(file.dataUrl)??[];
@@ -1049,6 +1070,18 @@ export class Agents {
         const {task}=await core.call('courseware.task.get',{sessionId:id});
         if(task?.importPath||task?.generatedPath)throw Error('课件已采用，Bash 命令未执行。遇到这条提示应切换工具，改写命令重试也会被拦截。' + savedPptToolGuide);
         await assertCreationStage(/svg_to_pptx\.py\b/u.test(command)?'export':'draft',task);
+        const registered=task?.taskType==='plain'&&await presentationRegistration(this.directory,id);
+        if(task?.taskType==='plain' && (task.chatMaterials || registered) &&
+            /\b(?:attribution_guard|project_manager|svg_quality_checker|total_md_split|finalize_svg|svg_to_pptx)\.py\b|\btext_measure\.py\b.{0,20}\bcalibrate\b/iu.test(command)) {
+          const legacy= !registered && (state.preparedProjectPath ||
+            (await inspectPresentation(domain,session,task,(await this.state(id)).entries)).project?.hasSvg);
+          if(!legacy) throw Error('这些内置 PPT 制作步骤请改用 courseware_presentation_run 的 init、calibrate、validate 或 export。完整校验和备注拆分由工具执行。');
+        }
+        if(registered && command.replaceAll('\\','/').includes(registered.projectPath) &&
+            /(?:^|&&|[;\n|])\s*(?:ls|dir|find|cat|head|tail|grep|rg|sed|stat|sha256sum)\b/iu.test(command) &&
+            !/\b(?:Bash|shell)\b|命令行|终端/iu.test((await teacherMessages())[0]?.text??'')) {
+          throw Error('用 Read 列出课件项目目录或读取文件，修 SVG 用 Write。导出工具返回文件路径和 SHA-256。');
+        }
         const usedCustomSkill=await stat(skillUse).then(()=>true,error=>{if(error.code==='ENOENT')return false;throw error;});
         if(usedCustomSkill){
           if(!task)throw Error('自定义 Skill 请使用 skill_run_script 在隔离环境内运行');
@@ -1075,6 +1108,53 @@ export class Agents {
           return output(result);
         } finally { state.shells.delete(controller); }
       } }),
+    defineTool({name:'courseware_presentation_run',
+      description:'普通 PPT 的内置工具。init 创建本会话项目并返回路径；随后用 courseware_presentation_prepare 保存规划，calibrate 测量字体，Write 保存页面，validate 校验，courseware_presentation_preview 审核，export 生成 PPTX，再用 courseware_presentation_adopt 保存。绑定讲解词时自动按原文生成 PPTX 备注。老师要求不带备注才传 notes:false。排版修复用 Write。',
+      parameters:arg({
+        operation:{enum:['init','calibrate','validate','export']},
+        title:{type:'string',minLength:1,maxLength:100},
+        profile:{enum:['quick','default']},
+        format:{type:'string',pattern:'^[a-zA-Z][a-zA-Z0-9_-]{0,30}$'},
+        roles:{type:'array',maxItems:32,items:arg({
+          name:{type:'string',pattern:'^[a-zA-Z][a-zA-Z0-9_-]{0,40}$'},
+          family:{type:'string',pattern:'^[^:\\r\\n]{1,100}$'},
+          size:{type:'number',minimum:6,maximum:256},
+          bold:{type:'boolean'},
+        },['name','family','size'])},
+        notes:{type:'boolean'},nativeCharts:{type:'boolean'},imageSizing:{enum:['cap','display']},animations:{type:'boolean'},
+      },['operation']),replay:'unsafe',
+      execute:async (args,_api,ctx)=>{
+        const epoch=current(),conversation=state.conversation;
+        const controller=new AbortController();
+        const signal=ctx?.abortSignal?AbortSignal.any([controller.signal,ctx.abortSignal]):controller.signal;
+        const check=async()=>{
+          signal.throwIfAborted();
+          if(epoch!==current()||state.conversation!==conversation)throw Error('制作会话已改变');
+          await assertWritable();
+          const {task}=await core.call('courseware.task.get',{sessionId:id});
+          if(task?.taskType!=='plain'||domain.hasSavedCourseware(task)) throw Error('此工具仅用于制作中的普通 PPT');
+          if(task.storyFirst) {
+            const {story}=await core.call('courseware.story.get',{sessionId:id});
+            if(!story?.sha256||story.sha256!==story.approvedSha256)throw Error('请先审阅并确认教学故事');
+          }
+          await assertCreationStage(args.operation==='export'?'export':'draft',task,true);
+          let office;try{office=this.editor(id);}catch(error){if(!/请在当前会话打开/.test(error.message))throw error;}
+          if(office) throw Error('Office 编辑器已打开，请使用原生 PPT 工具');
+          return task;
+        };
+        if(state.presentationBusy) throw Error('课件工具正在运行，请等待当前步骤完成');
+        state.presentationBusy=true;
+        state.shells.add(controller);
+        try {
+          const task=await check();
+          const validateExport=(path,sourceSha256,pages)=>core.call('courseware.presentation.validate',{sessionId:id,path,sourceSha256,pages});
+          return output(await runPresentation({directory:this.directory,id,workspace,task,args,review:state.presentationVisualReview,check,signal,validateExport}));
+        } finally {
+          state.shells.delete(controller);
+          state.presentationBusy=false;
+        }
+      }
+    }),
     defineTool({ name: 'BrowserPreview', description: '在当前会话的浏览器页签中预览项目内的 HTML 文件，修改文件后自动刷新。',
       parameters: arg({path:string}), replay:'safe', execute: async ({path})=>{
         if(!workspace||!/\.html?$/i.test(path))throw Error('请选择项目中的 HTML 文件');
@@ -1093,9 +1173,11 @@ export class Agents {
       }
       if(!this.previewPresentation)throw Error('页面预览不可用');
       const epoch=current();
-      path??=state.preparedProjectPath??(await inspectPresentation(domain,session,task,(await this.state(id)).entries)).path;
+      path??=(await presentationRegistration(this.directory,id))?.projectPath??state.preparedProjectPath??(await inspectPresentation(domain,session,task,(await this.state(id)).entries)).path;
       if(!path)throw Error('尚未定位课件项目，请传入已准备的 .deckwise-ppt/projects/<项目名>');
       path=await previewProjectPath(workspace,path);
+      const registered=await presentationRegistration(this.directory,id);
+      if(registered && (path!==registered.projectPath || !registered.validated)) throw Error('请先用内置工具完成本项目的最终质量检查');
       const preview=await this.previewPresentation(id,path);
       if(epoch!==current())throw Error('预览操作已取消');
       if(state.presentationPreview?.path!==path)state.presentationPreview={path,requestId:randomUUID()};

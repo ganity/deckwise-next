@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,readdir,stat,access,rm,writeFile,utimes} from 'node:fs/promises';
 import {join} from 'node:path';
+import {verifyPresentationNotes} from './presentation-runner.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {BACKGROUND_CONTEXT as context,withAbortSignal} from '@earendil-works/chord/context';
@@ -430,6 +431,51 @@ test('ordinary PPTX generates, reviews and saves body narration',async t=>{
   if(type==='document:open-buffer')assert.equal(command.payload.useEmbeddedTeaching,undefined);
   await event({id:command.id,type:responseType,payload:{}});
  }
+});
+
+test('built-in PPT commands export the original speaker notes and reuse a verified export',async t=>{
+ const {app,directory,session,state,tool}=await setup(t);
+ const text='Look at the circle. It has no corners.';
+ await app.core.call('courseware.task.set',{sessionId:session.id,taskType:'plain',scriptPages:[{pageNumber:1,segments:[text]}]});
+ const send=async args=>JSON.parse((await tool('courseware_presentation_run').execute(args)).output[0].text);
+ const {projectPath}=await send({operation:'init',title:'Circle',profile:'default',format:'ppt169'});
+ assert.equal((await send({operation:'init',title:'Circle again'})).projectPath,projectPath);
+ const listing=JSON.parse((await tool('Read').execute({path:projectPath})).output[0].text);
+ assert.equal(listing.kind,'directory');
+ assert.ok(listing.entries.some(entry=>entry.name==='svg_output'));
+ await assert.rejects(()=>tool('Bash').execute({command:'ls '+q(projectPath)}),/用 Read/);
+ assert.deepEqual(app.agents.permissions.list(session.id),[]);
+
+ for(const file of ['design_spec.md','spec_lock.md','svg_output/01_circle.svg'])
+   await tool('Write').execute({path:join(projectPath,file),content:await readFile(join(root,'fixtures/ordinary-courseware',file),'utf8')});
+ await tool('Write').execute({path:join(projectPath,'presentation-plan.json'),content:JSON.stringify({
+   version:1,files:[{pageNumber:1,path:'svg_output/01_circle.svg'}],
+   pages:[{pageNumber:1,teaching:{pageType:'slide',phase:'explore',objective:'Distinguish a circle from shapes with corners',durationSeconds:30,requiredObjects:[]}}]
+ })});
+ const measured=await send({operation:'calibrate',roles:[{name:'body',family:'Liberation Sans',size:20}]});
+ assert.ok(measured.calibration);
+ await assert.rejects(()=>send({operation:'export'}),/最终校验/);
+ assert.equal((await send({operation:'validate'})).pages,1);
+ await assert.rejects(()=>send({operation:'export'}),/视觉审核/);
+ state.reviewPresentationSource=input=>presentationSourceFingerprint(input.workspace,input.projectPath,input.pages);
+ await tool('courseware_presentation_preview').execute({path:projectPath});
+ const svg=join(directory,projectPath,'svg_output/01_circle.svg'),source=await readFile(svg,'utf8');
+ await writeFile(svg,source+'\n');
+ await assert.rejects(()=>send({operation:'export'}),/源文件已改动/);
+ await writeFile(svg,source);
+ await send({operation:'validate'});
+ await tool('courseware_presentation_preview').execute({path:projectPath});
+ const exported=await send({operation:'export'});
+ assert.equal(exported.notesPages,1);
+ assert.deepEqual(await send({operation:'export'}),exported);
+ assert.deepEqual(app.agents.permissions.list(session.id),[]);
+ const bytes=await readFile(join(directory,exported.path));
+ assert.equal(await verifyPresentationNotes(bytes,1,[text]),1);
+ await assert.rejects(()=>verifyPresentationNotes(bytes,1,['Wrong page']),/备注与讲解词不一致/);
+
+ const adopted=JSON.parse((await tool('courseware_presentation_adopt').execute({path:exported.path,sourceSha256:exported.sourceSha256})).output[0].text);
+ assert.equal(adopted.generated,true);
+ assert.equal(await verifyPresentationNotes(await readFile(adopted.path),1,[text]),1);
 });
 
 test('ordinary generation uses official skill, Host scripts, quality gates, preview, export and Office',async t=>{

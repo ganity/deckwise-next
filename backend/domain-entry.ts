@@ -115,3 +115,5 @@ export { setAppProxyMode } from './electron-adapter.mjs';
 
 export { CoursewareOnlineClientsWorker } from './vendor/main/courseware-online-clients';
 export { coursewareOnlineDeployment } from './vendor/main/courseware-online-deployment';
+
+export { pptxPackage } from '../renderer/vendor/packages/courseware-runtime/src/authoring/page-pptx-candidate';
