@@ -472,6 +472,12 @@ test('built-in PPT commands export the original speaker notes and reuse a verifi
  const bytes=await readFile(join(directory,exported.path));
  assert.equal(await verifyPresentationNotes(bytes,1,[text]),1);
  await assert.rejects(()=>verifyPresentationNotes(bytes,1,['Wrong page']),/备注与讲解词不一致/);
+ await (await state.conversation.submit({type:'write',entry:{kind:'deckwise.user',data:{text:'导出时先不带演讲者备注。'},model:[{role:'user',content:'导出时先不带演讲者备注。'}]}},context)).wait(context);
+ const without=await send({operation:'export'});
+ assert.equal(without.notesPages,0);
+ await assert.rejects(async()=>verifyPresentationNotes(await readFile(join(directory,without.path)),1,[text]),/缺少第 1 页/);
+ await (await state.conversation.submit({type:'write',entry:{kind:'deckwise.user',data:{text:'导出时带上备注。'},model:[{role:'user',content:'导出时带上备注。'}]}},context)).wait(context);
+ assert.deepEqual(await send({operation:'export'}),exported);
 
  const adopted=JSON.parse((await tool('courseware_presentation_adopt').execute({path:exported.path,sourceSha256:exported.sourceSha256})).output[0].text);
  assert.equal(adopted.generated,true);

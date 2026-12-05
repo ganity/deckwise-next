@@ -113,6 +113,16 @@ export function chatCreationStage(messages) {
   return 'complete';
 }
 
+export function chatSpeakerNotes(messages) {
+  for (const {text=''} of messages) {
+    if(question.test(text)) continue;
+    for (const part of clauses(text).reverse()) {
+      if (/(?:不需要|不要|不用|不带|不添加|不加|不含|取消|移除|去掉|不写).{0,7}(?:备注|Speaker Notes)/iu.test(part)) return false;
+      if (/(?:带|含|写入|放在|放进|保留|包括).{0,12}(?:备注|Speaker Notes)/iu.test(part)) return true;
+    }
+  }
+}
+
 export function assertChatCreation(messages, evidence, taskType) {
   const users = messages.filter(message => message.role === 'user');
   const latest = users[0]?.text ?? '';

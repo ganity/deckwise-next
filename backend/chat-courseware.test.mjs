@@ -7,7 +7,7 @@ import {fauxAssistantMessage,fauxProvider,fauxToolCall} from '@earendil-works/pi
 import {BACKGROUND_CONTEXT as context} from '@earendil-works/chord/context';
 import {startServer} from './server.mjs';
 import {root} from './core.mjs';
-import {assertChatCreation,chatCreationStage,assertChatPage,coursewareMessages,scriptFromMessages,narrationFromMessage,authorizesChatEdit,selectChatPptx} from './chat-courseware.mjs';
+import {assertChatCreation,chatCreationStage,chatSpeakerNotes,assertChatPage,coursewareMessages,scriptFromMessages,narrationFromMessage,authorizesChatEdit,selectChatPptx} from './chat-courseware.mjs';
 import {SceneBackgrounds} from './scene-backgrounds.mjs';
 import {SkillRunner,inspectSkillPackage,decodeSkillImage} from './skill-runner.mjs';
 import {editTeachingPage,applyTeachingEdit} from './courseware-page-edit.mjs';
@@ -110,6 +110,8 @@ test('a request to use a chat draft can create a task without starting authoring
   assert.equal(chatCreationStage([user('继续，直接导出可编辑 PPTX'),user(create)]),'complete');
   assert.equal(chatCreationStage([user('这是刚生成的普通 PPT。'),user(create)]),'task');
   assert.equal(chatCreationStage([user('可以导出吗？'),user(create)]),'task');
+  assert.equal(chatSpeakerNotes([user('导出带讲解词备注的 PPTX，不配音')]),true);
+  assert.equal(chatSpeakerNotes([user('不带演讲者备注'),user('把讲解词带到备注中')]),false);
   for(const text of ['这是刚生成的普通 PPT。','这份讲稿可以用于普通 PPT 吗？','不要生成普通 PPT。','先不要做课件。']) {
     assert.throws(()=>assertChatCreation([user(text)],undefined,'plain'),/明确要求/);
   }
@@ -177,6 +179,7 @@ test('a Skill text result survives reopening, starts a plain task and allows add
   const started=await tool('courseware_chat_start').execute({taskType:'plain',
     script:{messageId:script.id,replacements:[{messageId:change.id,pageNumber:2}]}});
   assert.equal(JSON.parse(started.output[0].text).stage,'task');
+  await assert.rejects(()=>tool('courseware_presentation_run').execute({operation:'init',profile:'quick'}),/先创建任务/);
   await assert.rejects(()=>tool('Write').execute({path:'.deckwise-ppt/projects/other/svg_output/01.svg',content:'<svg/>'}),/先创建任务/);
   await say('不要先设计故事');
   await assert.rejects(()=>tool('courseware_story_begin').execute({requestEvidence:'先设计故事'}),/用户明确|先创建任务/);

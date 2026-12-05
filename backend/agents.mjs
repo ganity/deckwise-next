@@ -22,7 +22,7 @@ import * as domain from './domain.mjs';
 import {projectChat} from './chat-projection.mjs';
 import {attachmentInput,copyForkAttachments} from './composer.mjs';
 import {history,compactions,deliveredReviewEvidence} from './chat-history.mjs';
-import {coursewareMessages,scriptFromMessages,assertChatCreation,chatCreationStage,assertChatPage,exactChatExcerpt,authorizesChatEdit,narrationFromMessage,assertAttachedImages,selectChatPptx,skillChoice} from './chat-courseware.mjs';
+import {coursewareMessages,scriptFromMessages,assertChatCreation,chatCreationStage,chatSpeakerNotes,assertChatPage,exactChatExcerpt,authorizesChatEdit,narrationFromMessage,assertAttachedImages,selectChatPptx,skillChoice} from './chat-courseware.mjs';
 import {resolveChatReference} from './composer.mjs';
 import {inspectSkillPackage,decodeSkillImage} from './skill-runner.mjs';
 import {contextOccupancy,contextWindow,usageContextWindow,previousUsageMessage,hasReportedUsage} from './context-usage.mjs';
@@ -1147,6 +1147,10 @@ export class Agents {
         state.shells.add(controller);
         try {
           const task=await check();
+          if (args.operation==='export') {
+            const notes=chatSpeakerNotes(await teacherMessages());
+            if(notes!==undefined||task.scriptPages) args={...args,notes:notes??true};
+          }
           const validateExport=(path,sourceSha256,pages)=>core.call('courseware.presentation.validate',{sessionId:id,path,sourceSha256,pages});
           return output(await runPresentation({directory:this.directory,id,workspace,task,args,review:state.presentationVisualReview,check,signal,validateExport}));
         } finally {
