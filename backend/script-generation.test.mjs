@@ -5,12 +5,12 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {copyFile,mkdir,mkdtemp,readFile,readdir,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {get as httpGet} from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
 import {startServer} from './server.mjs';
 import {root} from './core.mjs';
 import {coursewareStatusSummary,parseGenerationScript,readNativeTeachingPackage,presentationPageCounts,readSceneCourseDraft} from './domain.mjs';
 import {editTeachingPage} from './courseware-page-edit.mjs';
+import {startBackgroundOffice} from '../fixtures/background-office.mjs';
 
 const script=[{pageNumber:1,segments:['观察圆的边。  半径是 1.25 米。','找一找角。']},{pageNumber:2,segments:['用手指画一个圆。']}];
 test('script parser requires one nonempty section per consecutive body page',()=>{
@@ -126,37 +126,9 @@ test('Bun host picks and saves a script and reopens an adopted PPTX with Quiz an
  assert.deepEqual(narration.pages.map(p=>p.speeches.map(s=>s.text)),script.map(p=>p.segments));
  if(process.env.DECKWISE_TEST_BROWSER_EXECUTABLE){
   const {chromium}=await import('playwright-core');
-  const browser=await chromium.launch({executablePath:process.env.DECKWISE_TEST_BROWSER_EXECUTABLE,headless:true});
-  const surfaces=new Map();
-  const updateSurfaces=async()=>{
-   const {urls}=await new Promise((resolve,reject)=>{
-    httpGet(app.url+'/api/desktop/office-surfaces',async response=>{
-     try{
-      assert.equal(response.statusCode,200);
-      const chunks=[];
-      for await(const chunk of response)chunks.push(chunk);
-      resolve(JSON.parse(Buffer.concat(chunks)));
-     }catch(error){reject(error);}
-    }).on('error',reject);
-   });
-   for(const url of urls){
-    if(surfaces.has(url))continue;
-    const tab=browser.newPage();
-    surfaces.set(url,tab);
-    await (await tab).goto(url);
-   }
-   for(const [url,tab] of surfaces){
-    if(urls.includes(url))continue;
-    surfaces.delete(url);
-    await (await tab).close();
-   }
-  };
-  let pendingSurfaces;
-  const heartbeat=setInterval(()=>{
-   pendingSurfaces??=updateSurfaces().catch(()=>{}).finally(()=>{pendingSurfaces=undefined;});
-  },300);
+  const browser=await chromium.launch({executablePath:process.env.DECKWISE_TEST_BROWSER_EXECUTABLE,headless:true,chromiumSandbox:true});
+  const closeOffice=await startBackgroundOffice(app.url,browser);
   try{
-   await updateSurfaces();
    const review=await state.workflow.audioReview(4,()=>true);
    assert.equal(review.phase,'evidence');
    assert.ok(JSON.stringify(review).includes(script[1].segments[0]));
@@ -250,7 +222,7 @@ test('Bun host picks and saves a script and reopens an adopted PPTX with Quiz an
    await assessment.getByText('回答正确！非常棒！',{exact:true}).waitFor();
    await assessment.getByRole('button',{name:'教师继续',exact:true}).click();
    await frame.getByText('整课教学放映完成',{exact:true}).waitFor({timeout:30000});
-  }finally{clearInterval(heartbeat);await browser.close();await pendingSurfaces;}
+  }finally{await closeOffice();}
  }
  const page=structuredClone(saved.pages[3]),speech=page.actions[0];
  Object.assign(speech,{durationMs:3000,audioAssetId:'fixture-audio'});

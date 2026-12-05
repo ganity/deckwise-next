@@ -50,6 +50,8 @@ npm run test:bun-runtime
 
 Bun 回归需要上面准备好的 Host 和课件资源，覆盖 SQLite、进程启动及课件相关流程。涉及具体功能时，可运行 `npm run test:business` 或 `npm run verify:skills`。Linux 原生桌面验收可用 `xvfb-run -a npm run test:desktop -- --target linux`。验证脚本生成的报告保存在 `.tools/results/`。
 
+后台 WiseOffice 的 Bun 集成测试需要系统安装 Chrome 或 Chromium，会在保留浏览器沙箱的情况下加载真实编辑器。Linux 原生后台编辑则由 GTK 宿主探测它自己的 WebKit 沙箱，并把结果报告给 Bun Host。开发工作区变动后，按当前 NSH 可执行文件的路径核对 AppArmor 规则。[AppArmor 配置记录](linux-webview-apparmor.md)
+
 `npm run verify:native-desktop` 使用真实 GTK、WebKit 和文件操作，并使用确定性测试模型。真实模型与 Office 联调时，设置 `DECKWISE_NEXT_VERIFY_REAL_MODEL=1` 后运行 `npm run verify:native-business`，会调用已配置的模型服务。
 
 校验准备好的业务资源可用 `npm run verify:runtime`。校验参考界面副本可用 `npm run verify:renderer-local`，也可用 `npm run verify:renderer-copy` 对照固定上游提交。早期启动参数和截图见 [历史原型记录](legacy-spike.md)。

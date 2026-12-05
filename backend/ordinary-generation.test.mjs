@@ -13,6 +13,7 @@ import {coursewareSkillInstructions,builtinSkill} from './courseware-skill.mjs';
 import {CoursewareChatWorkflow,savedContentReview,presentationSourceFingerprint} from './domain.mjs';
 import {fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai/providers/faux';
 import {validateToolArguments} from '@earendil-works/pi-ai/utils/validation';
+import {officeSurfaces,startBackgroundOffice} from '../fixtures/background-office.mjs';
 import JSZip from 'jszip';
 
 const q=value=>"'"+value.replaceAll("'","'\\''")+"'";
@@ -79,12 +80,21 @@ async function waitFor(check){for(let i=0;i<500;i++){const value=await check();i
 async function setup(t){
  const previous=process.env.DECKWISE_NEXT_MODEL_MODE;process.env.DECKWISE_NEXT_MODEL_MODE='faux';
  const directory=await mkdtemp(join(root,'.tools/results/ordinary-generation-')),app=await startServer({port:0,directory});
- t.after(async()=>{await fetch(app.url+'/api/presentation',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId:session?.id,path:'.deckwise-ppt/projects/circle',action:'request',route:'/api/shutdown',method:'POST',body:{}})}).catch(()=>{});await app.close();await rm(directory,{recursive:true,force:true});if(previous===undefined)delete process.env.DECKWISE_NEXT_MODEL_MODE;else process.env.DECKWISE_NEXT_MODEL_MODE=previous;});
+ let closeBackgroundOffice;
+ t.after(async()=>{
+  try { await closeBackgroundOffice?.(); }
+  finally {
+   await fetch(app.url+'/api/presentation',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId:session?.id,path:'.deckwise-ppt/projects/circle',action:'request',route:'/api/shutdown',method:'POST',body:{}})}).catch(()=>{});
+   await app.close();
+   await rm(directory,{recursive:true,force:true});
+   if(previous===undefined)delete process.env.DECKWISE_NEXT_MODEL_MODE;else process.env.DECKWISE_NEXT_MODEL_MODE=previous;
+  }
+ });
  const{session}=await app.core.call('session.create',{projectPath:directory,mode:'agent',permissionMode:'auto'});
  await app.core.call('session.configure',{id:session.id,mode:'agent',permissionMode:'auto'});
  await app.core.call('courseware.task.set',{sessionId:session.id,taskType:'plain',educationContext:{}});
  const state=await app.agents.get(session.id),tool=name=>state.registry.snapshot().tools().find(row=>row.tool.name===name).tool;
- return {app,directory,session,state,tool};
+ return {app,directory,session,state,tool,connectOffice:async()=>{closeBackgroundOffice=await startBackgroundOffice(app.url);}};
 }
 
 test('story mode requires a real user request and preserves direct generation on accidental tool use',async t=>{
@@ -241,7 +251,7 @@ test('bound PPT reads use the owning background document when the visible editor
 });
 
 test('closed panel edits the requested PPTX page and saves through the real Host', {timeout:120000}, async t=>{
- const {app,directory,session,state,tool}=await setup(t);
+ const {app,directory,session,state,tool,connectOffice}=await setup(t);
  const post=async(path,body)=>{
   const response=await fetch(app.url+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   const value=await response.json();assert.equal(response.ok,true,JSON.stringify(value));return value;
@@ -256,6 +266,9 @@ test('closed panel edits the requested PPTX page and saves through the real Host
  await state.refreshExtensions();
  assert.throws(()=>app.agents.editor(sessionId),/当前会话打开/);
  const marker='Background page edit 42';
+ await officeSurfaces(app.url,'unavailable');
+ await assert.rejects(tool('ppt_add_text').execute({text:marker,pageNumber:2}),/桌面.*WebKit 沙箱/);
+ await connectOffice();
  await assert.rejects(tool('ppt_add_text').execute({text:marker}),/pageNumber/);
  const context=JSON.parse((await tool('ppt_get_presentation_text').execute({pageNumber:2},{taskId:1},{})).output[0].text);
  assert.equal(context.context.page,2);
@@ -364,7 +377,8 @@ test('ordinary page edits and TTS read the same saved speech IDs with Office clo
 });
 
 test('ordinary PPTX generates, reviews and saves body narration',async t=>{
- const {app,directory,session,state,tool}=await setup(t);
+ const {app,directory,session,state,tool,connectOffice}=await setup(t);
+ await connectOffice();
  const {workflow,projectPath}=await adoptOrdinaryFixture({directory,session,state,tool});
  const sessionId=session.id;
  const context=await workflow('narration_context',{pageNumbers:[1]});

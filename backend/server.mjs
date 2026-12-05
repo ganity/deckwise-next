@@ -174,10 +174,10 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   let openingSourceWrite;
   let renderEditor;
   const officeSurfaces = new Set();
-  let desktopSeen = 0, reviewQueue = Promise.resolve();
+  let desktopSeen = 0, desktopWebviewAvailable = false, reviewQueue = Promise.resolve();
   function mountOffice(url) {
-    if (!nativeWebview.available) throw Error(nativeWebview.reason || '系统 WebView 不可用');
     if (Date.now() - desktopSeen > 5000) throw Error('桌面应用未连接后台编辑服务');
+    if (!desktopWebviewAvailable) throw Error('桌面应用无法启动 WebKit 沙箱。请检查应用的 AppArmor 权限，或在系统浏览器中打开课件。');
     officeSurfaces.add(url);
     return () => officeSurfaces.delete(url);
   }
@@ -635,9 +635,15 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
       const url = new URL(request.url,'http://127.0.0.1');
       if (request.method === 'GET' && url.pathname === '/api/desktop/office-surfaces') {
         if (origin || request.headers['sec-fetch-mode']) return send(response,403,{error:'仅供本机桌面应用调用'});
+        // GTK can have a different AppArmor profile from the Bun Host.
+        const capability=url.searchParams.get('webview');
+        desktopWebviewAvailable=capability==='ready'||nativeWebview.testOnlySandboxBypass===true;
         desktopSeen=Date.now();
         response.setHeader('cache-control','no-store');
-        return send(response,200,{urls:[...officeSurfaces]});
+        return send(response,200,{
+          urls:desktopWebviewAvailable?[...officeSurfaces]:[],
+          testOnlySandboxBypass:nativeWebview.testOnlySandboxBypass,
+        });
       }
       if (request.method === 'GET' && url.pathname === '/classroom-preview') {
         if (!classroomPreviews.has(url.searchParams.get('token'))) return send(response,404,{error:'请从课件打开课堂播放'});
