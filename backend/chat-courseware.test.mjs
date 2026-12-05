@@ -7,7 +7,7 @@ import {fauxAssistantMessage,fauxProvider,fauxToolCall} from '@earendil-works/pi
 import {BACKGROUND_CONTEXT as context} from '@earendil-works/chord/context';
 import {startServer} from './server.mjs';
 import {root} from './core.mjs';
-import {assertChatCreation,assertChatPage,coursewareMessages,scriptFromMessages,narrationFromMessage,authorizesChatEdit,selectChatPptx} from './chat-courseware.mjs';
+import {assertChatCreation,chatCreationStage,assertChatPage,coursewareMessages,scriptFromMessages,narrationFromMessage,authorizesChatEdit,selectChatPptx} from './chat-courseware.mjs';
 import {SceneBackgrounds} from './scene-backgrounds.mjs';
 import {SkillRunner,inspectSkillPackage,decodeSkillImage} from './skill-runner.mjs';
 import {editTeachingPage,applyTeachingEdit} from './courseware-page-edit.mjs';
@@ -101,6 +101,22 @@ test('the teacher chooses the route and a new choice supersedes previous options
   assert.throws(()=>assertChatCreation([user('先不生成课件，只改讲稿'),user('做成普通 PPT')],'先不生成课件','plain'),/明确要求/);
 });
 
+test('a request to use a chat draft can create a task without starting authoring',()=>{
+  const user=text=>({role:'user',text});
+  const create='把刚才脚本生成的“影子观察讲解词.md”原文用于普通 PPT，直接在当前聊天创建。先完成绑定和任务创建，稍后确认具体页面。';
+  assert.equal(assertChatCreation([user(create)],undefined,'plain'),'task');
+  assert.equal(assertChatCreation([user('请把刚才的讲解词用于普通 PPT，只建任务，页面稍后确认')],undefined,'plain'),'task');
+  assert.equal(assertChatCreation([user('按刚才的讲解词生成普通 PPT，只预览')],undefined,'plain'),'preview');
+  assert.equal(chatCreationStage([user('继续，直接导出可编辑 PPTX'),user(create)]),'complete');
+  assert.equal(chatCreationStage([user('这是刚生成的普通 PPT。'),user(create)]),'task');
+  assert.equal(chatCreationStage([user('可以导出吗？'),user(create)]),'task');
+  for(const text of ['这是刚生成的普通 PPT。','这份讲稿可以用于普通 PPT 吗？','不要生成普通 PPT。','先不要做课件。']) {
+    assert.throws(()=>assertChatCreation([user(text)],undefined,'plain'),/明确要求/);
+  }
+  const choose=[user('普通 PPT'),user('按刚才的讲解词生成课件，只预览')];
+  assert.equal(assertChatCreation(choose,undefined,'plain'),'preview');
+});
+
 test('chat edits reject a page inconsistent with the teacher’s page number',()=>{
   assert.throws(()=>assertChatPage('把这版用到第 二 页。',3),/目标页/);
   assert.doesNotThrow(()=>assertChatPage('请改回第２页的背景。',2));
@@ -156,12 +172,14 @@ test('a Skill text result survives reopening, starts a plain task and allows add
   const change=material.find(row=>row.role==='assistant');
   const tool=name=>state.registry.snapshot().tools().find(row=>row.tool.name===name).tool;
   const say=text=>write({kind:'deckwise.user',data:{text},model:[{role:'user',content:text}]});
-  const request='用刚改好的稿子做普通 PPT';
+  const request='把刚改好的稿子用于普通 PPT，只建任务';
   await say(request);
-  await tool('courseware_chat_start').execute({taskType:'plain',requestEvidence:request,
+  const started=await tool('courseware_chat_start').execute({taskType:'plain',
     script:{messageId:script.id,replacements:[{messageId:change.id,pageNumber:2}]}});
+  assert.equal(JSON.parse(started.output[0].text).stage,'task');
+  await assert.rejects(()=>tool('Write').execute({path:'.deckwise-ppt/projects/other/svg_output/01.svg',content:'<svg/>'}),/先创建任务/);
   await say('不要先设计故事');
-  await assert.rejects(()=>tool('courseware_story_begin').execute({requestEvidence:'先设计故事'}),/用户明确/);
+  await assert.rejects(()=>tool('courseware_story_begin').execute({requestEvidence:'先设计故事'}),/用户明确|先创建任务/);
   await say('先设计故事');
   await tool('courseware_story_begin').execute({requestEvidence:'先设计故事'});
   const {task}=await app.core.call('courseware.task.get',{sessionId:session.id});
