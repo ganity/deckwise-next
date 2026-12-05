@@ -5,6 +5,7 @@ import type { SceneCoursePlanPage } from "./courseware-scene-plan";
 
 type Authoring = Pick<typeof import("@pi-desktop/courseware-runtime/authoring"), "editablePptxSceneSchema" | "compileScenesToPptx" | "assessmentPptxScene" | "assessmentBackground" | "createMaicInteractionCanvas">;
 type Visuals = { pageId: string; visualMasterAssetId: string; cleanPlateAssetId: string; images: CoursewareSceneImage[];
+  background?: {id:string;bytes:Uint8Array};
   foregroundPlacements?: { assetId: string; bboxPx: [number, number, number, number]; zIndex?: number; semanticRole?: string; layerMetadata?: { name: string; description: string } }[] };
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
@@ -102,6 +103,12 @@ export async function buildSceneCourseDeck(input: {
     for (const [id, bytes] of Object.entries(result.assets)) {
       if (assets[id] && hash(assets[id]) !== hash(bytes)) throw new Error(`Scene asset ID has conflicting bytes: ${id}`);
       assets[id] = bytes;
+    }
+    if (visual.background) {
+      // Replace only the clean plate after layout so foreground identities and placement stay fixed.
+      const backgroundId = `uploaded-background-${page.pageId}-${visual.background.id}`;
+      assets[backgroundId] = visual.background.bytes;
+      scene.cleanPlateAssetId = backgroundId;
     }
     scenes.push(scene);
   }

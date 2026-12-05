@@ -21,19 +21,21 @@
     visit(window.document);unfreeze=()=>{for(const remove of removers)remove();};
   }
   const endpoint = (path) => `/api/editor/${path}${path.includes("?") ? "&" : "?"}token=${token}`;
-  async function imageSource({ page, selected, includeReference, art }) {
+  async function imageSource({ page, selected, includeReference, art, background = false }) {
     const frame = document.querySelector('iframe[name="frameEditor"]')?.contentWindow;
     const api = frame?.editor, logic = api?.WordControl?.m_oLogicDocument;
     const current = api?.getCurrentPage?.();
     if (!logic || current !== page - 1 || api.canEdit?.() !== true) throw Error('参考页已改变');
     const width = logic.GetWidthMM(), height = logic.GetHeightMM();
-    if (!selected) return { width, height };
+    if (!selected && !background) return { width, height };
     const controller = logic.GetCurrentController(), image = controller?.selectedObjects?.[0];
-    const tree = logic.Slides[current]?.cSld?.spTree, common = frame.AscCommon;
-    if (controller?.selectedObjects?.length !== 1 || !tree?.includes(image) || image.group || image.isPlaceholder?.() ||
-        image.getObjectType?.() !== frame.AscDFH?.historyitem_type_ImageShape || !image.blipFill?.RasterImageId)
+    const slide=logic.Slides[current],tree=slide?.cSld?.spTree,common=frame.AscCommon;
+    const raster=background?slide?.cSld?.Bg?.bgPr?.Fill?.fill?.RasterImageId:image?.blipFill?.RasterImageId;
+    if(!raster)throw Error(background?'当前页没有原生图片背景':'请选择一张已嵌入 PPTX 的图片');
+    if (!background && (controller?.selectedObjects?.length !== 1 || !tree?.includes(image) || image.group || image.isPlaceholder?.() ||
+        image.getObjectType?.() !== frame.AscDFH?.historyitem_type_ImageShape))
       throw Error('请选择一张已嵌入 PPTX 的图片');
-    const aspect = image.spPr?.xfrm?.extX / image.spPr?.xfrm?.extY;
+    const aspect = background?width/height:image.spPr?.xfrm?.extX / image.spPr?.xfrm?.extY;
     if (art) {
       if (image.Id !== art.imageId || typeof art.description !== 'string' || art.description.length > 4000 ||
           typeof image.setDescription !== 'function') throw Error('艺术字图片已改变');
@@ -42,23 +44,80 @@
       logic.Document_UpdateInterfaceState();
       if (image.getCNvProps?.()?.descr !== art.description) throw Error('编辑器未确认艺术字内容');
     }
-    const description = image.getCNvProps?.()?.descr;
-    if (!includeReference) return { width, height, aspect, description };
-    const url = common.getFullImageSrc2(image.blipFill.RasterImageId);
+    const description = background?undefined:image.getCNvProps?.()?.descr;
+    const selectionId = background?raster:String(image.Id);
+    if (!includeReference) return { width, height, aspect, description, selectionId };
+    const currentSelection=()=>api.getCurrentPage?.()===current && (background
+      ? logic.Slides[current]===slide && slide.cSld.Bg?.bgPr?.Fill?.fill?.RasterImageId===raster
+      : logic.GetCurrentController()?.selectedObjects?.[0]===image);
+    const url = common.getFullImageSrc2(raster);
     if (!/^(blob:|data:image\/(?:png|jpeg|webp);base64,)/u.test(url) || !common.g_oDocumentUrls.getImageLocal(url))
       throw Error('无法读取所选图片，请选择已嵌入 PPTX 的图片');
     const response = await frame.fetch(url, { signal: AbortSignal.timeout(5000) });
     const blob = await response.blob();
-    if (!response.ok || blob.size < 1 || blob.size > 8 * 1024 * 1024 || api.getCurrentPage?.() !== current ||
-        logic.GetCurrentController()?.selectedObjects?.[0] !== image) throw Error('图片过大或选择已改变');
+    if (!response.ok || blob.size < 1 || blob.size > (background ? 30 : 8) * 1024 * 1024 || !currentSelection()) throw Error('图片过大或选择已改变');
     const data = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result);
       reader.onerror = () => reject(Error('无法读取所选图片'));
       reader.readAsDataURL(blob);
     });
-    if (logic.GetCurrentController()?.selectedObjects?.[0] !== image) throw Error('选择已改变');
-    return { data, width, height, aspect, description };
+    if (!currentSelection()) throw Error('选择已改变');
+    return { data, width, height, aspect, description, selectionId };
+  }
+  async function replaceBackground({page,png,width,height}) {
+    const frame = document.querySelector('iframe[name="frameEditor"]')?.contentWindow;
+    const api = frame?.editor, logic = api?.WordControl?.m_oLogicDocument;
+    const common = frame?.AscCommon, slide = logic?.Slides?.[page-1];
+    const background = slide?.cSld?.Bg, history = common?.History;
+    const original = background?.bgPr?.Fill?.fill?.RasterImageId;
+    const tree = slide?.cSld?.spTree?.slice();
+    const historyIndex = history?.Index, historyPoint = history?.Points?.[historyIndex];
+    const check = () => {
+      if (!logic || !common || !slide || !original || !tree ||
+          api.getCurrentPage?.() !== page-1 || logic.Slides[page-1] !== slide ||
+          slide.cSld.Bg !== background || slide.cSld.Bg.bgPr.Fill.fill.RasterImageId !== original ||
+          !history || history.Index !== historyIndex || history.Points[historyIndex] !== historyPoint ||
+          tree.length !== slide.cSld.spTree.length || tree.some((item,index)=>item!==slide.cSld.spTree[index]) ||
+          api.canEdit?.() !== true || logic.CanEdit?.() !== true || logic.IsMasterMode?.() !== false ||
+          api.isLongAction?.() || api.isSlideShow?.() || common.CollaborativeEditing?.Get_GlobalLock() ||
+          frame.AscDFH?.historydescription_Presentation_ChangeBackground === undefined ||
+          common.changestype_SlideBg === undefined || logic.IsSelectionLocked(common.changestype_SlideBg,[slide]))
+        throw Error('此页背景已变化，或没有可替换的场景图片背景');
+    };
+    check();
+    if (typeof png !== 'string' || png.length > 5592440 || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/u.test(png)) throw Error('无效的背景图片');
+    const local = await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('图片载入超时')),10000);
+      common.sendImgUrls(api,[png],items=>{
+        try {
+          const path=items?.[0]?.path, name=path&&common.g_oDocumentUrls.imagePath2Local(path);
+          const url=name&&common.getFullImageSrc2(name);
+          if(!name||items.length!==1||common.g_oDocumentUrls.getImageLocal(url)!==name)throw Error('无法载入背景图片');
+          api.ImageLoader.LoadImagesWithCallback([url],()=>{
+            clearTimeout(timer);
+            const image=api.ImageLoader.LoadImage(url,1)?.Image;
+            if(image?.naturalWidth!==width||image?.naturalHeight!==height){reject(Error('背景图片尺寸不匹配'));return;}
+            resolve(name);
+          });
+        } catch(error) {clearTimeout(timer);reject(error);}
+      });
+    });
+    check();
+    const next=background.createFullCopy();
+    next.bgPr.Fill.fill.RasterImageId=local;
+    logic.StartAction(frame.AscDFH.historydescription_Presentation_ChangeBackground);
+    try {
+      slide.changeBackground(next);
+      logic.Recalculate({Drawings:{All:true,Map:{}}});
+      logic.Document_UpdateInterfaceState();
+      logic.DrawingDocument.UpdateThumbnailsAttack();
+    } finally {
+      logic.FinalizeAction();
+    }
+    if(slide.cSld.Bg!==next||tree.some((item,index)=>item!==slide.cSld.spTree[index]))
+      throw Error('背景保存前检查失败');
+    return {page,applied:true};
   }
   async function connect() {
     const reopenToken = window.sessionStorage.getItem('deckwise-reopen-token');
@@ -118,8 +177,9 @@
       }else if(command?.type==='deckwise:readonly-renderer-close'&&readonlyRenderer?.id===command.payload?.id){
         readonlyRenderer.frame.remove();readonlyRenderer=undefined;
       }
-      if (command?.type === 'deckwise:image-source') {
-        const message = await imageSource(command.payload).then(payload => ({ type: 'deckwise:image-source', payload }),
+      if (['deckwise:image-source','deckwise:replace-background'].includes(command?.type)) {
+        const message = await (command.type==='deckwise:image-source'?imageSource(command.payload):replaceBackground(command.payload))
+          .then(payload => ({ type: command.type, payload }),
           error => ({ type: 'document:error', payload: { message: error.message } }));
         await fetch(endpoint('event'), { method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ message: { ...message, id: command.id } }) });

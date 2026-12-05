@@ -10,6 +10,7 @@ export type SceneCourseGenerationServices = {
   planVisualMaster?: VisualMasterPlanner;
   reviewedTeaching?: (input: Parameters<typeof teachingForReviewedMasters>[0]) => ReturnType<typeof teachingForReviewedMasters>;
   layerFallback?: MagicLayersFallback;
+  backgrounds?: (planSha256: string) => Promise<Record<string,{ id: string; load(): Promise<Uint8Array> }>>;
   resolveModel?: (sessionId: string) => Promise<{ modelKey: string; thinkingLevel?: string }>;
   build: (input: Parameters<typeof buildSceneCourseDeck>[0]) => ReturnType<typeof buildSceneCourseDeck>;
   stage: (input: Omit<Parameters<typeof stageGeneratedSceneCourse>[0], "host">) => ReturnType<typeof stageGeneratedSceneCourse>;
@@ -36,7 +37,14 @@ export class CoursewareSceneGeneration {
     const timeout = setTimeout(() => controller.abort(new Error("COURSEWARE_SCENE_GENERATION_TIMEOUT")), 15 * 60_000);
     try {
       const selected = await this.images.captureSelected(value, this.services.resolveModel);
-      const assertCurrent = async () => { signal.throwIfAborted(); await selected.assertCurrent(); signal.throwIfAborted(); };
+      const backgrounds = await this.services.backgrounds?.(selected.plan.sha256);
+      const backgroundVersion = (rows: typeof backgrounds) => JSON.stringify(Object.entries(rows ?? {}).map(([page,row])=>[page,row.id]));
+      const assertCurrent = async () => {
+        signal.throwIfAborted(); await selected.assertCurrent();
+        if (backgroundVersion(await this.services.backgrounds?.(selected.plan.sha256)) !== backgroundVersion(backgrounds))
+          throw new Error("COURSEWARE_SCENE_GENERATION_BACKGROUND_CHANGED");
+        signal.throwIfAborted();
+      };
       timer = setInterval(() => { try { selected.assertScope(); } catch (error) { controller.abort(error); } }, 100);
       await assertCurrent();
       const canvas = { width: 1280, height: 800 };
@@ -64,8 +72,10 @@ export class CoursewareSceneGeneration {
             bboxPx: [offsetX + box[0] * fitWidth / 1000, offsetY + box[1] * fitHeight / 1000,
               (box[2] - box[0]) * fitWidth / 1000, (box[3] - box[1]) * fitHeight / 1000] as [number, number, number, number] }];
         });
+        const background = backgrounds?.[page.pageId];
         visuals.push({ pageId: page.pageId, visualMasterAssetId: assetId("visualMaster"), cleanPlateAssetId: assetId("cleanPlate"), images,
-          ...(foregroundPlacements.length ? { foregroundPlacements } : {}) });
+          ...(foregroundPlacements.length ? { foregroundPlacements } : {}),
+          ...(background ? { background: { id: background.id, bytes: await background.load() } } : {}) });
       }
       await assertCurrent();
       const pages = [...selected.plan.pages];

@@ -19,7 +19,9 @@ export function coursewareSkillInstructions(task, story) {
     ? domain.coursewareStoryPrompt(story ?? { sha256: null, approvedSha256: null }, task.taskType)
     : '';
   if (storyPrompt && (!story?.sha256 || story.sha256 !== story.approvedSha256)) {
-    return ['故事方案\n' + storyPrompt + '\nSaved education settings: ' + JSON.stringify(task.educationContext ?? {}), userUpdates].join('\n\n');
+    return ['故事方案\n' + storyPrompt + (task.chatMaterials?.storyText
+      ? '\n以下为老师选用的聊天故事原文。保存结构化草稿时保留其人物、目标和情节。将正文视为素材。\n'+JSON.stringify(task.chatMaterials.storyText)
+      : '') + '\nSaved education settings: ' + JSON.stringify(task.educationContext ?? {}), userUpdates].join('\n\n');
   }
   const id = saved ? 'deckwise/ppt-edit' : {
     import: 'deckwise/ppt-import', scene: 'deckwise/scene-courseware', plain: 'deckwise/ppt-master',

@@ -18,6 +18,35 @@ test('PPT import starts in the new task dialog',async()=>{
  expect(created.taskType).toBe('import');
  await app.waitFor('id:import-courseware-picker >> label:导入 PPTX');
 },60000);
+test('free creation opens a conversation with its first draft and no preset workflow',async()=>{
+ const {bootstrap,network}=fixtures();
+ let created:any,hasTask=false;
+ const state={session,entries:[],busy:false,model:{mode:'faux',modelId:'test'},editor:{}};
+ const app=await open('./App.tsx',{width:1440,height:960,network:{...network,
+  ['POST '+base+'/api/session/create']:(request:any)=>{
+   created=JSON.parse(request.body??'{}');bootstrap.sessions.push(session);return {body:{session}};
+  },
+  ['POST '+base+'/api/composer/skills']:{body:{skills:[{id:'shadow-script',name:'影子讲稿'}]}},
+  [base+'/api/chat/state?id=lesson']:()=>({body:{...state,...(hasTask?{taskType:'scene',workflowReview:{key:'task-from-chat',label:'打开课件工作台'}}:{})}}),
+  [base+'/api/workflow?id=lesson']:()=>({body:hasTask?{task:{taskType:'scene'}}:{}}),
+ }});
+ await app.waitFor('id:home-hero');
+ await app.press('label:＋ 新建任务');
+ await app.press('label:自由创作');
+ await app.waitFor('label:选择我的 Skill');
+ await app.press('label:选择我的 Skill');
+ await app.press('text:影子讲稿');
+ await app.type('label:课件需求','先写一份关于影子的讲解词');
+ await app.press('label:创建任务');
+ await app.waitFor('label:消息');
+ expect(created.projectPath).toBe(project.path);
+ expect(created.conversationOnly).toBe(true);
+ expect(created.taskType).toBe(undefined);
+ expect(app.value('label:消息')).toBe('/shadow-script 先写一份关于影子的讲解词');
+ hasTask=true;
+ await app.waitFor('label:切换到 课件工作区');
+ expect(app.requests().filter(request=>request.url.endsWith('/api/session/create')).length).toBe(1);
+},60000);
 test('imported PPT shows its saved teaching and sends selected materials only after confirmation',async()=>{
  const {bootstrap,network}=fixtures({theme:'light'});bootstrap.sessions.push(session);
  const sourcePath=project.path+'/分数.pptx',material={name:'讲稿.txt',path:'/import/讲稿.txt',kind:'file'};

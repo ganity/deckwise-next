@@ -1,6 +1,6 @@
 import {Text,Input,fieldSurface} from './Typography';
 import { cleanup, Scroll, signal, View, openUrl } from 'nsh';
-import {Button} from 'nsh/base';
+import {AlertDialog,Button} from 'nsh/base';
 import {Menu} from 'nsh/desktop';
 import {OriginalIcon} from '../DeckWiseIcon';
 import {matchesCapabilitySearch,projectDisplayName} from './origin/capability';
@@ -88,9 +88,27 @@ export function Extensions({s,kind}:{s:Store;kind:string}) {
     void searchMarket(true);
     if(kind==='skill-market')void loadInstalled().catch(()=>{});
   }
-  const localSkill=async(action:'import'|'reveal',item?:any)=>{
+  const localSkill=async(action:'import'|'import-folder'|'reveal',item?:any)=>{
     const result=await request('/api/skills/local',{action,...scope(item),id:item?.id});
-    if(action==='import'&&!result.canceled){await load();s.notice.set('Skill 已导入');}
+    if(action!=='reveal'&&!result.canceled){await load();s.notice.set('Skill 已导入');}
+  };
+  const skillRuntime=async(row:any)=>{
+    const args={...scope(row),id:row.id};
+    const status=await request('/api/skills/local',{action:'runtime-status',...args});
+    if(!status.runtimes.length){s.notice.set('此 Skill 未包含 Python 或 JavaScript 脚本');return;}
+    const result=await AlertDialog.show({title:'Skill 脚本环境',description:status.runtimes.map((runtime:any)=>{
+      const packages=Array.isArray(runtime.dependencies)?runtime.dependencies:Object.entries(runtime.dependencies).map(([name,version])=>name+' '+version);
+      return runtime.runtime+' · '+(runtime.ready?'已准备':'需要准备')+' · '+runtime.image+(packages.length?'\n依赖：'+packages.join('、'):'');
+    }).join('\n\n')+'\n\n脚本在本机 Docker 的独立环境中运行。准备环境时会下载所列镜像及依赖。',
+      actions:[{id:'cancel',label:'关闭',role:'cancel'},...status.runtimes.map((runtime:any)=>({id:runtime.runtime,label:'准备 '+runtime.runtime}))]});
+    if(!status.runtimes.some((runtime:any)=>runtime.runtime===result))return;
+    const job=await request('/api/skills/local',{action:'runtime-install',...args,runtime:result,revision:status.revision});
+    for(;;){
+      const result=await request('/api/skills/local',{action:'runtime-install-status',...args,requestId:job.requestId});
+      if(!result.pending)break;
+      await new Promise(resolve=>setTimeout(resolve,300));
+    }
+    s.notice.set('Skill 脚本环境已准备');
   };
   const sources=()=>{const value=s.boot().settings.skillMarketSources;return Array.isArray(value)?sanitizeSkillSources(value):DEFAULT_SKILL_SOURCES;};
   const saveSources=async(next:SkillMarketSource[])=>{
@@ -158,7 +176,7 @@ export function Extensions({s,kind}:{s:Store;kind:string}) {
     if(scoped&&projectPath())actions.push({label:row.__level==='global'?'移动到项目':'移动到全局',run:async()=>{await rpc(info.method+'.transfer',{id:row.id,from:scope(row),to:{level:row.__level==='global'?'project':'global',projectPath:projectPath()}});await load();}});
     if(kind!=='plugins'){
       actions.push({label:'编辑',run:()=>edit(row)});
-      if(kind==='skills')actions.push({label:'在文件管理器中显示',run:()=>localSkill('reveal',row)});
+      if(kind==='skills')actions.push({label:'脚本环境',run:()=>skillRuntime(row)},{label:'在文件管理器中显示',run:()=>localSkill('reveal',row)});
       actions.push({label:'删除',run:()=>s.remove('删除此扩展？',async()=>{await rpc(info.method+'.remove',{id:row.id,...(scoped?scope(row):{})});await load();})});
     }
     return actions;
@@ -177,7 +195,7 @@ export function Extensions({s,kind}:{s:Store;kind:string}) {
         <If when={scoped&&projects().length>0}><Choose label="扩展项目" value={projectPath()} options={projects().map((project:any)=>[project.path,projectDisplayName(project.path,project.name)])} onChange={value=>{selectedProject.set(value);void s.run(load);}}/></If>
         <View class="flex-1"/>
         <If when={kind!=='plugins'}><Action label={'添加'+info?.label} primary disabled={scoped&&level()==='project'&&!projectPath()} onPress={()=>void s.run(()=>edit())}/></If>
-        <If when={kind==='skills'}><Action label="导入本地 Skill" disabled={level()==='project'&&!projectPath()} onPress={()=>void s.run(()=>localSkill('import'))}/></If>
+        <If when={kind==='skills'}><Action label="导入本地 Skill" disabled={level()==='project'&&!projectPath()} onPress={()=>void s.run(()=>localSkill('import'))}/><Action label="导入 Skill 文件夹" disabled={level()==='project'&&!projectPath()} onPress={()=>void s.run(()=>localSkill('import-folder'))}/></If>
         <If when={scoped}><Action label="浏览市场" onPress={()=>s.go(kind==='skills'?'skill-market':'mcp-market')}/></If>
         <If when={kind==='plugins'}><Action label="插件启动器" onPress={()=>s.go('launcher')}/><Action label="插件市场" onPress={()=>s.go('plugin-market')}/></If>
       </View>

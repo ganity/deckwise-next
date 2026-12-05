@@ -38,7 +38,7 @@ npm run dev
 ## 文档
 
 - [快速开始](docs/quickstart.md) · 从扫码登录到导出第一份 PPTX。
-- [课件使用指南](docs/user-guide.md) · 选择任务、导入 PPTX、补齐教学、预览和发布。
+- [课件使用指南](docs/user-guide.md) · 自由创作、自定义 Skill、导入 PPTX、教学与发布。
 - [开发指南](docs/development.md) · 源码依赖、启动参数、数据目录和检查命令。
 - [安装包与发布](docs/github-actions.md) · 多平台打包、下载、CI 和更新。
 - [DeckWise 与 Bun 迁移记录](docs/deckwise-migration.md) · 课件工作流来源、原版对照和运行时变更。

@@ -25,23 +25,27 @@ export class Permissions {
     if(decision==='deny')throw new Error('当前会话权限禁止此工具');
     if(decision==='allow-once'||decision==='allow-session')return;
     if(this.grants.has(sessionId+':'+toolName))return;
+    await this.requestApproval(sessionId,toolName,args,risk??(readOnly?'low':'medium'));
+    const {session}=await this.core.call('session.get',{id:sessionId,messageLimit:1});
+    if(!readOnly&&session?.mode!=='agent')throw new Error('批准后会话权限已改变');
+  }
+  async requestApproval(sessionId,toolName,args,risk,once=false) {
     const requestId=randomUUID(),receivedAt=Date.now(),expiresAt=receivedAt+PERMISSION_TIMEOUT_MS;
     await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>this.expire(requestId),PERMISSION_TIMEOUT_MS);timer.unref?.();
-      this.pending.set(requestId,{requestId,sessionId,toolName,args,risk:risk??(readOnly?'low':'medium'),receivedAt,expiresAt,timer,resolve,reject});
+      this.pending.set(requestId,{requestId,sessionId,toolName,args,risk,once,receivedAt,expiresAt,timer,resolve,reject});
     });
-    const {session}=await this.core.call('session.get',{id:sessionId,messageLimit:1});
-    if(!readOnly&&session?.mode!=='agent')throw new Error('批准后会话权限已改变');
   }
   expire(requestId) {
     const item=this.pending.get(requestId);if(!item)return;
     clearTimeout(item.timer);this.pending.delete(requestId);if(item.native)this.denyNative(item);else item.reject(new Error('权限请求已超时，工具未执行'));
   }
-  list(sessionId) {return [...this.pending.values()].filter(p=>p.sessionId===sessionId).map(({requestId,toolName,args,risk,receivedAt,expiresAt})=>({requestId,toolName,args,risk,receivedAt,expiresAt}));}
+  list(sessionId) {return [...this.pending.values()].filter(p=>p.sessionId===sessionId).map(({requestId,toolName,args,risk,once,receivedAt,expiresAt})=>({requestId,toolName,args,risk,once,receivedAt,expiresAt}));}
   resolve(sessionId,requestId,decision) {
     const item=this.pending.get(requestId);
     if(!item||item.sessionId!==sessionId)throw new Error('审批已失效');
     if(!['allow-once','allow-session','deny'].includes(decision))throw new Error('审批选项无效');
+    if(item.once&&decision==='allow-session')throw new Error('此操作只能授权本次');
     if(Date.now()>=item.expiresAt){this.expire(requestId);throw new Error('审批已失效');}
     if(item.native){
       if(item.resolving)throw new Error('审批正在处理');item.resolving=true;

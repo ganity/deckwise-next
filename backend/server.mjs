@@ -1,3 +1,5 @@
+import {sceneBackgroundPreview} from './scene-backgrounds.mjs';
+import {SkillRunner,inspectSkillPackage} from './skill-runner.mjs';
 import { pickLocalPaths, pickerJobs } from './file-picker.mjs';
 import { listInstalledFonts } from './vendor/main/system-fonts.ts';
 import { synthesizeSpeech, transcribeAttachment } from './speech.mjs';
@@ -284,6 +286,68 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   const agents = new Agents(core, auth, directory, id => {
     if (!office || officeSession !== id) throw new Error('请在当前会话打开已绑定的课件'); return office;
   },plugins,vendorOAuth);
+  async function startImport(sessionId,sourcePath,sourceName,expectedHash) {
+    const session = await sessionOf(sessionId); if (session.mode !== 'agent') throw new Error('只读会话不能导入');
+    if(startingImport)throw Error('已有课件正在准备导入，请稍后重试');
+    startingImport=true;
+    try{
+      const {task}=await core.call('courseware.task.get',{sessionId:session.id});
+      if(task?.taskType!=='import'||task.importPath)throw Error('请选择尚未绑定课件的导入任务');
+      const source=await localPath(sourcePath);
+      if(!/\.pptx$/i.test(sourceName??source)||(await stat(source)).size>50000000)throw Error('只支持 50 MB 内的 PPTX');
+      const previous=importJob;
+      if(previous){
+        if(previous.opening)throw Error('已有导入正在处理，请稍后重试');
+        const status=await core.call('courseware.parseStatus',{jobId:previous.jobId});
+        if(sourceName&&previous.sessionId===sessionId&&previous.source===source&&['RUNNING','SUCCEEDED'].includes(status.status))
+          return {jobId:previous.jobId,path:previous.path};
+        if(status.status==='RUNNING')throw Error('已有课件正在解析，请稍后重试');
+        await core.call('courseware.parseRelease',{jobId:previous.jobId});
+        importJob=undefined;
+      }
+      const path=await domain.importCoursewarePptx(session.projectPath,source,sourceName,expectedHash);
+      const bytes=await readFile(path);
+      const revision=await domain.adoptionRevision(session.projectPath,path,bytes);
+      const parsed=await core.call('courseware.parseStart',{sessionId:session.id,path:revision.documentPath});
+      importJob={sessionId:session.id,jobId:parsed.jobId,path,source,sha256:domain.sourceHash(bytes),opening:false};
+      return {path,...parsed};
+    }finally{startingImport=false;}
+  }
+  async function finishImport(sessionId,jobId) {
+    const job=importJob;
+    if(!job||job.sessionId!==sessionId||job.jobId!==jobId||job.opening||startingImport)throw Error('此解析任务与当前导入不匹配');
+    job.opening=true;
+    try{
+      const session=await sessionOf(sessionId);
+      if(session.mode!=='agent')throw Error('只读会话不能导入');
+      const status=await core.call('courseware.parseStatus',{jobId});
+      if(status.status!=='SUCCEEDED')throw Error('课件解析尚未成功');
+      if(domain.sourceHash(await domain.readLiveSource(session.projectPath,job.path))!==job.sha256)throw Error('导入课件已修改，请重新选择 PPTX');
+      await core.call('courseware.project.attach',{sessionId,jobId,sourcePath:job.path});
+      const result=await core.call('courseware.project.openSaved',{sessionId,jobId});
+      await core.call('courseware.task.attachImport',{sessionId,path:job.path});
+      await core.call('courseware.parseRelease',{jobId}).catch(()=>{});
+      importJob=undefined;
+      return result;
+    }finally{job.opening=false;}
+  }
+  agents.importChatCourseware=async(sessionId,file,signal)=>{
+    signal?.throwIfAborted();
+    const {jobId}=await startImport(sessionId,file.path,file.name,file.sha256);
+    const deadline=Date.now()+120000;
+    for(;;){
+      signal?.throwIfAborted();
+      const status=await core.call('courseware.parseStatus',{jobId});
+      if(status.status==='SUCCEEDED'){
+        await finishImport(sessionId,jobId);
+        return {imported:true,pages:status.summary?.pages,next:'读取 courseware_workflow_get，按老师所需继续补讲解、配音或互动。'};
+      }
+      if(status.status!=='RUNNING'||Date.now()>deadline)throw Error(status.message??'课件解析未完成，请重试');
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+  };
+  const skillRunner=agents.skillRunner=new SkillRunner(directory);
+  const skillInstall=pickerJobs(({skill,runtime,revision})=>skillRunner.install(skill,runtime,revision),'Skill 环境安装');
   agents.openSavedReviewPreview = openSavedReviewPreview;
   const fixed=fixedCourseware({domain,core,auth,outputDirectory:join(directory,'courseware-builds'),sessionOf,getState:id=>agents.get(id),assertIdle:async session=>{
     if(session.mode!=='agent'||!session.projectPath)throw Error('请在可编辑课件任务中构建固定课堂');
@@ -454,6 +518,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           ? {key:`assets:${plan.sha256}`,label:'查看页面和图片'}
           : {key:`plan:${plan.sha256}`,label:'审阅课件规划'};
     }
+    if(!workflowReview&&task?.chatMaterials)workflowReview={key:'task-from-chat',label:'打开课件工作台'};
     const hidden=backgroundCourseware.worker;
     const confirmedSaveId=editor.confirmedSaveId ?? (hidden?.sessionId===id ? hidden.editor.status().confirmedSaveId : undefined);
     const snapshot={...chat,taskType:task?.taskType,workflowReview,editor,confirmedSaveId,stages:core.progress.activeStages(id)};
@@ -863,6 +928,32 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
             }
             break;
           }
+          if(input.action==='background'){
+            const {planSha256,pageId}=input.args??{};
+            if(!/^scene-\d{3}$/u.test(pageId))throw Error('无效目标页');
+            const history=await state.sceneBackgrounds.get(planSha256);
+            if(!history[pageId]?.length){result={selected:null,canUndo:false};break;}
+            const scope={sessionId:input.sessionId};
+            const rowsForPage=(await state.images.list(scope)).filter(row=>row.current&&row.selected&&row.asset&&row.planSha256===planSha256&&row.pageId===pageId);
+            const selected=state.sceneBackgrounds.selected(history,planSha256,rowsForPage)[pageId];
+            if(!selected){result={selected:null,canUndo:false};break;}
+            const image=await state.sceneBackgrounds.image(selected.id);
+            const base=rowsForPage.find(row=>row.target.kind==='cleanPlate')?.asset;
+            const layers=rowsForPage.filter(row=>row.target.kind==='layer'&&row.asset.normalizedBoundingBox);
+            const preview=await sceneBackgroundPreview(image.bytes,base,layers,async intentId=>{
+              const layer=await state.images.preview({...scope,intentId});
+              if(!layer.image.current||!layer.image.selected)throw Error('场景图层已变化，请刷新');
+              return Buffer.from(layer.dataUrl.split(',')[1],'base64');
+            });
+            result={selected,canUndo:true,preview};
+            break;
+          }
+          if(input.action==='undoBackground'){
+            if((await agents.state(input.sessionId)).busy)throw Error('请先等待当前任务完成');
+            const {planSha256,pageId,expected}=input.args??{};
+            result=await state.changeSceneBackground({planSha256,pageId,expected},()=>!state.busy);
+            break;
+          }
           if(input.action==='thumbnail'){
             const {image,dataUrl}=await state.images.preview({sessionId:input.sessionId,intentId:input.args?.intentId});
             result={intentId:image.intentId,sha256:image.asset.sha256,dataUrl:await imageThumbnail(dataUrl)};
@@ -1129,51 +1220,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           }
           result={sessionId:imported.session.id,messages:imported.messages.length,imported:receipt.imported};break;
         }
-        case '/api/import': {
-          const session = await sessionOf(input.sessionId); if (session.mode !== 'agent') throw new Error('只读会话不能导入');
-          if(startingImport)throw Error('已有课件正在准备导入，请稍后重试');
-          startingImport=true;
-          try{
-            const {task}=await core.call('courseware.task.get',{sessionId:session.id});
-            if(task?.taskType!=='import'||task.importPath)throw Error('请选择尚未绑定课件的导入任务');
-            const source=await localPath(input.path);
-            if(!/\.pptx$/i.test(source)||(await stat(source)).size>50000000)throw Error('只支持 50 MB 内的 PPTX');
-            const previous=importJob;
-            if(previous){
-              if(previous.opening)throw Error('已有导入正在处理，请稍后重试');
-              const status=await core.call('courseware.parseStatus',{jobId:previous.jobId});
-              if(status.status==='RUNNING')throw Error('已有课件正在解析，请稍后重试');
-              await core.call('courseware.parseRelease',{jobId:previous.jobId});
-              importJob=undefined;
-            }
-            const path=await domain.importCoursewarePptx(session.projectPath,source);
-            const bytes=await readFile(path);
-            const revision=await domain.adoptionRevision(session.projectPath,path,bytes);
-            const parsed=await core.call('courseware.parseStart',{sessionId:session.id,path:revision.documentPath});
-            importJob={sessionId:session.id,jobId:parsed.jobId,path,sha256:domain.sourceHash(bytes),opening:false};
-            result={path,...parsed};
-          }finally{startingImport=false;}
-          break;
-        }
-        case '/api/import/status': result=await core.call('courseware.parseStatus',{jobId:input.jobId}); break;
-        case '/api/import/open': {
-          const sessionId=input.sessionId,jobId=input.jobId,job=importJob;
-          if(!job||job.sessionId!==sessionId||job.jobId!==jobId||job.opening||startingImport)throw Error('此解析任务与当前导入不匹配');
-          job.opening=true;
-          try{
-            const session=await sessionOf(sessionId);
-            if(session.mode!=='agent')throw Error('只读会话不能导入');
-            const status=await core.call('courseware.parseStatus',{jobId});
-            if(status.status!=='SUCCEEDED')throw Error('课件解析尚未成功');
-            if(domain.sourceHash(await domain.readLiveSource(session.projectPath,job.path))!==job.sha256)throw Error('导入课件已修改，请重新选择 PPTX');
-            await core.call('courseware.project.attach',{sessionId,jobId,sourcePath:job.path});
-            result=await core.call('courseware.project.openSaved',{sessionId,jobId});
-            await core.call('courseware.task.attachImport',{sessionId,path:job.path});
-            await core.call('courseware.parseRelease',{jobId}).catch(()=>{});
-            importJob=undefined;
-          }finally{job.opening=false;}
-          break;
-        }
+        case '/api/import': result=await startImport(input.sessionId,input.path);break;
+        case '/api/import/status': result=await core.call('courseware.parseStatus',{jobId:input.jobId});break;
+        case '/api/import/open': result=await finishImport(input.sessionId,input.jobId);break;
         case '/api/editor/open': {
           result=await backgroundCourseware.transition(async()=>{
           const officeUrl=new URL(`http://127.0.0.1:${boundPort}/module.html?deckwise=1`);
@@ -1518,19 +1567,23 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
             if(!(await core.call('projects.list')).projects.some(project=>project.path===projectPath))throw Error('请选择已打开的项目');
           }
           const scope={level:input.level,...(projectPath?{projectPath}:{})};
-          if(input.action==='import'){
-            const paths=await (pickFiles??pickLocalPaths)({multiple:false});
+          if(input.action==='import'||input.action==='import-folder'){
+            const folder=input.action==='import-folder';
+            const paths=await (folder?pickFolders:pickFiles??pickLocalPaths)({multiple:false,...(folder?{folders:true}:{})});
             if(!paths.length){result={canceled:true};break;}
-            if(paths.length!==1||!/\.(md|markdown)$/iu.test(paths[0]))throw Error('请选择一个 Markdown 文件');
-            const path=await realpath(paths[0]);
-            if(!(await stat(path)).isFile())throw Error('请选择一个 Markdown 文件');
+            if(paths.length!==1||(!folder&&!/\.(md|markdown)$/iu.test(paths[0])))throw Error('请选择一个 Markdown 文件或 Skill 文件夹');
+            const path=await realpath(paths[0]),info=await stat(path);
+            if(folder?!info.isDirectory():!info.isFile())throw Error(folder?'请选择 Skill 文件夹':'请选择一个 Markdown 文件');
+            if(folder)await inspectSkillPackage({path:join(path,'SKILL.md')},{manifest:false});
             result=await core.call('skills.import',{path,...scope});
-          }else if(input.action==='reveal'){
+          }else if(['reveal','runtime-status','runtime-install','runtime-install-status'].includes(input.action)){
             const {skills}=await core.call('skills.list',scope);
             const skill=skills.find(item=>item.id===input.id);
             if(!skill)throw Error('找不到 Skill');
-            await openFile(dirname(await localPath(skill.path)));
-            result={ok:true};
+            if(input.action==='runtime-status')result=await skillRunner.status(skill);
+            else if(input.action==='runtime-install')result=skillInstall.start({skill,runtime:input.runtime,revision:input.revision});
+            else if(input.action==='runtime-install-status')result=skillInstall.status(input.requestId);
+            else {await openFile(dirname(await localPath(skill.path)));result={ok:true};}
           }else throw Error('无效 Skill 文件操作');
           break;
         }

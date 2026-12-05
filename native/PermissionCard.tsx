@@ -18,6 +18,6 @@ export function PermissionCard(props:{sessionId:string;permission:any;queued:num
   <Text class="text-sm text-foreground">请求执行 {props.permission.toolName}</Text>
   <Scroll style={{maxHeight:160}} class="rounded-lg bg-background p-2"><Text class="text-xs text-foreground">{JSON.stringify(props.permission.args,null,2)}</Text></Scroll>
   <View class="flex-row flex-wrap gap-2"><Text class="flex-1 text-xs text-muted-foreground">工作区：{props.workspace||'临时会话'}</Text><If when={seconds()!==null}><Text class="text-xs text-muted-foreground">{seconds()===0?'已超时，工具不会执行':`${seconds()} 秒后自动拒绝`}</Text></If></View>
-  <View class="flex-row justify-end gap-2"><Action label="拒绝" danger disabled={resolving()||seconds()===0} onPress={()=>void resolve('deny')}/><Action label="此会话允许" disabled={resolving()||seconds()===0} onPress={()=>void resolve('allow-session')}/><Action label="仅允许本次" primary disabled={resolving()||seconds()===0} onPress={()=>void resolve('allow-once')}/></View>
+  <View class="flex-row justify-end gap-2"><Action label="拒绝" danger disabled={resolving()||seconds()===0} onPress={()=>void resolve('deny')}/><If when={!props.permission.once}><Action label="此会话允许" disabled={resolving()||seconds()===0} onPress={()=>void resolve('allow-session')}/></If><Action label="仅允许本次" primary disabled={resolving()||seconds()===0} onPress={()=>void resolve('allow-once')}/></View>
  </View>;
 }

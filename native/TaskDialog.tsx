@@ -1,5 +1,5 @@
 import {Text,Input,fieldSurface} from './Typography';
-import {Scroll,signal,View,windowSize} from 'nsh';
+import {effect,Scroll,signal,View,windowSize} from 'nsh';
 import {Button} from 'nsh/base';
 import {request} from './api';
 import type {CoursewareScriptPage} from '../renderer/vendor/packages/shared/src/courseware-script-generation';
@@ -10,13 +10,25 @@ import type {Store} from './Desktop';
 import {configuredModels,providerReady} from './provider-config';
 import {composerProviderDisplayName} from './origin/composer-models.js';
 
-export type TaskRequest={projectPath:string;taskType:'plain'|'scene'|'import';quickstart:string};
+export type TaskRequest={projectPath:string;taskType:'plain'|'scene'|'import'|'free';quickstart:string};
 export function TaskDialog(props:{s:Store;request:TaskRequest}) {
  const t=labels.coursewareTask,story=labels.coursewareStory;
  const stylePresets=(['cartoon3d','cartoon2d','vector','watercolor','papercut','realistic'] as const).map(key=>t[key]);
  const kind=signal(props.request.taskType),brief=signal(''),project=signal(props.request.projectPath),education=signal<Record<string,any>>({}),mode=signal<'direct'|'story'|'script'>('direct'),more=signal(false),advanced=signal(false),busy=signal(false),failure=signal('');
  const script=signal<{name:string;pages:CoursewareScriptPage[]}|null>(null), previewPage=signal(0),picking=signal(false);
- const scriptMode=()=>kind()!=='import'&&mode()==='script';
+ const free=()=>kind()==='free';
+ const skills=signal<{id:string;name:string}[]>([]),skillId=signal('');
+ effect(()=>{
+  const path=project();
+  if(!free()||!path)return;
+  let active=true;
+  skills.set([]);skillId.set('');
+  void request('/api/composer/skills',{projectPath:path}).then(result=>{
+   if(active)skills.set(result.skills.filter((skill:{id:string})=>!skill.id.startsWith('deckwise/')));
+  },()=>{});
+  return()=>{active=false;};
+ });
+ const scriptMode=()=>!free()&&kind()!=='import'&&mode()==='script';
  const pickScript=async()=>{
   if(picking())return;
   picking.set(true);failure.set('');
@@ -38,6 +50,10 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
  const close=()=>{if(!busy())props.s.taskDialog.set(null);};
  const submit=async()=>{if(busy())return;busy.set(true);failure.set('');try{
   if(!project())throw Error('请选择任务所属的项目');
+  if(free()){
+   await props.s.createTask({projectPath:project(),title:title().trim()||'自由创作',conversationOnly:true,mode:'agent',providerId:provider(),modelId:model()},[skillId()?'/'+skillId():'',brief().trim()||props.request.quickstart].filter(Boolean).join(' '));
+   props.s.taskDialog.set(null);return;
+  }
   const context:Record<string,any>={...education()};
   const pageLimit=String(context.bodyPageLimit??'').trim();
   delete context.bodyPageLimit;
@@ -65,8 +81,8 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
  return <DesktopDialog id="new-task" title={t.title} busy={busy()} closeOnBackdropPress={!busy()} onDismiss={close} width={620} height={860} class="rounded-[18px] bg-popover border border-border" backdropClass="bg-black/55">
   <View class="px-6 pt-6 pb-4 gap-2"><View class="flex-row items-center"><Text class="flex-1 text-lg font-semibold text-foreground">{t.title}</Text><Button accessibilityLabel="关闭" disabled={busy()} onPress={close} class="h-6 w-6 items-center justify-center rounded-md"><OriginalIcon name="IconX" size={16}/></Button></View><Text class="text-xs text-muted-foreground">{t.description}</Text></View>
   <Scroll testID="task-dialog-body" class="flex-1 min-h-0"><View class="px-6 pb-6 gap-5">
-   <View class="gap-2"><Text class="text-sm text-foreground">{t.type}</Text>{(['plain','scene','import'] as const).map(value=><Button accessibilityLabel={t[value]} disabled={busy()} selected={kind()===value} onPress={()=>kind.set(value)} class="min-h-[64px] flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 selected:bg-secondary selected:border-foreground"><Text class="text-base text-muted-foreground">{kind()===value?'◉':'○'}</Text><View class="flex-1 gap-1"><Text class="text-sm font-medium text-foreground">{t[value]}</Text><Text class="text-xs text-muted-foreground">{t[(value+'Hint') as 'plainHint'|'sceneHint'|'importHint']}</Text></View></Button>)}</View>
-   <If when={kind()!=='import'}>
+   <View class="gap-2"><Text class="text-sm text-foreground">{t.type}</Text>{(['plain','scene','import','free'] as const).map(value=><Button accessibilityLabel={value==='free'?'自由创作':t[value]} disabled={busy()} selected={kind()===value} onPress={()=>kind.set(value)} class="min-h-[64px] flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 selected:bg-secondary selected:border-foreground"><Text class="text-base text-muted-foreground">{kind()===value?'◉':'○'}</Text><View class="flex-1 gap-1"><Text class="text-sm font-medium text-foreground">{value==='free'?'自由创作':t[value]}</Text><Text class="text-xs text-muted-foreground">{value==='free'?'先在聊天里写稿、试做素材，或输入 / 选择 Skill。准备好后再决定课件形式。':t[(value+'Hint') as 'plainHint'|'sceneHint'|'importHint']}</Text></View></Button>)}</View>
+   <If when={!free()&&kind()!=='import'}>
     <View class="gap-3">
      <Text class="text-sm font-medium text-foreground">{story.creationMode}</Text>
      <View class={windowSize().width<=520?"gap-2.5":"flex-row gap-2.5"}>
@@ -83,6 +99,7 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
      </View>
     </View>
    </If>
+   <If when={free()&&skills().length>0}><Choose label="选择我的 Skill" value={skillId()} options={[['','先自由聊天'],...skills().map(({id,name})=>[id,name] as [string,string])]} onChange={value=>skillId.set(value)}/></If>
    <If when={scriptMode()}><View class="gap-2">
     <Action label={labels.coursewareScript.upload} disabled={picking()||busy()} onPress={()=>void pickScript()}/>
     <Text class="text-xs text-muted-foreground">{labels.coursewareScript.format}</Text>
@@ -91,8 +108,8 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
       <If when={previewPage()===page.pageNumber}><Text class="text-sm text-foreground">{page.segments.join('\n')}</Text></If></View>)}</If>
    </View></If>
    <View class="gap-2"><Text class="text-xs text-foreground">{t.brief}</Text><Input disabled={busy()} accessibilityLabel="课件需求" multiline value={brief()} maxLength={4000} placeholder={t.briefHint} onChange={event=>brief.set(event.value)} class={`h-[88px] rounded-xl px-3 py-3 text-sm text-foreground ${fieldSurface}`}/><Text class="text-xs text-muted-foreground">{t.briefReview}</Text></View>
-   <View class="gap-3"><Text class="text-sm text-foreground">{t.education}</Text><View class="flex-row flex-wrap gap-4">{selectField('schoolStage',t.schoolStage,[['',t.unspecified],...(['kindergarten','primary','junior_high','senior_high'] as const).map(value=>[value,t[value]] as [string,string])])}{textField('grade',t.grade,t.gradeHint)}{selectField('subject',t.subject,[['',t.unspecified],...(['chinese','math','english','other'] as const).map(value=>[value,t[value]] as [string,string])])}<If when={education().subject==='other'}>{textField('customSubjectName',t.customSubjectName)}</If></View><If when={education().schoolStage==='kindergarten'&&education().subject==='english'}><View class="flex-row items-center gap-3"><Toggle disabled={busy()} label={t.fullEnglishTeaching} checked={education().fullEnglishTeaching===true} onChange={value=>set('fullEnglishTeaching',value)}/><Text class="text-sm text-foreground">{t.fullEnglishTeaching}</Text></View></If><If when={kind()!=='import'&&!scriptMode()}>{textField('bodyPageLimit','正文页数（Quiz 和互动另外增加）','选填')}</If><Action disabled={busy()} label={t.moreDetails} onPress={()=>more.set(!more())}/><If when={more()}><View class="flex-row flex-wrap gap-4">{textField('textbookVersion',t.textbookVersion)}{textField('chapter',t.chapter)}{textField('lessonType',t.lessonType)}</View></If></View>
-   <If when={kind()==='scene'}>
+   <If when={!free()}><View class="gap-3"><Text class="text-sm text-foreground">{t.education}</Text><View class="flex-row flex-wrap gap-4">{selectField('schoolStage',t.schoolStage,[['',t.unspecified],...(['kindergarten','primary','junior_high','senior_high'] as const).map(value=>[value,t[value]] as [string,string])])}{textField('grade',t.grade,t.gradeHint)}{selectField('subject',t.subject,[['',t.unspecified],...(['chinese','math','english','other'] as const).map(value=>[value,t[value]] as [string,string])])}<If when={education().subject==='other'}>{textField('customSubjectName',t.customSubjectName)}</If></View><If when={education().schoolStage==='kindergarten'&&education().subject==='english'}><View class="flex-row items-center gap-3"><Toggle disabled={busy()} label={t.fullEnglishTeaching} checked={education().fullEnglishTeaching===true} onChange={value=>set('fullEnglishTeaching',value)}/><Text class="text-sm text-foreground">{t.fullEnglishTeaching}</Text></View></If><If when={kind()!=='import'&&!scriptMode()}>{textField('bodyPageLimit','正文页数（Quiz 和互动另外增加）','选填')}</If><Action disabled={busy()} label={t.moreDetails} onPress={()=>more.set(!more())}/><If when={more()}><View class="flex-row flex-wrap gap-4">{textField('textbookVersion',t.textbookVersion)}{textField('chapter',t.chapter)}{textField('lessonType',t.lessonType)}</View></If></View>
+   </If><If when={kind()==='scene'}>
     <View class="gap-3">
      <Text class="text-sm text-foreground">{t.visualStyle}</Text>
      <Choose disabled={busy()} field label={t.stylePreset}

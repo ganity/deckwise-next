@@ -14,7 +14,7 @@ export type SettingImage = { id: string; name: string; bytes: Buffer };
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const hash = /^[a-f0-9]{64}$/u;
 
-// An image ID is usable only if the owning chat actually contains that user attachment.
+// The owning chat must contain the user attachment or the host's archived Skill output.
 export async function chatSettingAttachments(host: Host, sessionId: string, ids: string[] | undefined, check: () => void) {
   if (!/^[A-Za-z0-9_-]{1,128}$/u.test(sessionId) || (ids !== undefined && (!ids.every(id => typeof id === "string" && hash.test(id)) || new Set(ids).size !== ids.length)))
     throw new Error("Invalid visual setting IDs; use the image IDs attached to this chat");
@@ -27,7 +27,7 @@ export async function chatSettingAttachments(host: Host, sessionId: string, ids:
         "session.get", { id: sessionId, messageLimit: 100, contentLimit: 1, messageBefore: before })).session;
     check();
     for (const message of session.messages) {
-      if (message.role !== "user") continue;
+      if (message.role !== "user" && message.role !== "artifact") continue;
       for (const image of message.attachments ?? []) {
         const id = image.ref.slice("attachments/".length);
         if (image.kind === "image" && image.ref === "attachments/" + id && hash.test(id) && (!ids || ids.includes(id)) && !found.has(id)) found.set(id, image);

@@ -70,6 +70,7 @@ export function isCoursewareSceneImageTarget(value: unknown): value is Coursewar
 }
 
 export type CoursewareSceneImageView = {
+  manualSelection?: boolean;
   decomposition?: boolean;
   masterReviewed?: boolean;
   referenceImage?: { intentId: string; sha256: string; mimeType: "image/png" | "image/jpeg"; byteLength: number };

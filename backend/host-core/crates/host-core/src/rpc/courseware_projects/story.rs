@@ -298,7 +298,7 @@ pub(super) async fn handle(
     }
     if method == "courseware.story.begin" {
         let _: TaskGetParams = serde_json::from_value(params).map_err(invalid)?;
-        if task["scriptPages"].is_array() {
+        if task["scriptPages"].is_array() && !task["chatMaterials"].is_object() {
             return Err(conflict(
                 "This task uses supplied narration pages; keep script-driven generation or create a separate story task",
             ));

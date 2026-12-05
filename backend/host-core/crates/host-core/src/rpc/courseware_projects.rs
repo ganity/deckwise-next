@@ -216,7 +216,7 @@ pub(super) async fn handle(
                 task["storyFirst"] = json!(true);
             }
             if let Some(pages) = &p.script_pages {
-                if p.story_first
+                if (p.story_first && !p.from_chat)
                     || p.task_type == "import"
                     || pages.is_empty()
                     || pages.len() > 30
@@ -241,6 +241,26 @@ pub(super) async fn handle(
                 }
                 task["scriptPages"] = json!(pages);
                 task["educationContext"]["bodyPageLimit"] = json!(pages.len());
+            }
+            if let Some(materials) = p.chat_materials {
+                let valid_id = |id: &str| {
+                    let parts: Vec<_> = id.split(':').collect();
+                    id.len() <= 40 && (2..=3).contains(&parts.len())
+                        && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|digit| digit.is_ascii_digit()))
+                };
+                if !p.from_chat
+                    || materials.script_message_ids.as_ref().is_some_and(|ids|
+                        p.script_pages.is_none() || ids.is_empty() || ids.len() > 31 || ids.iter().any(|id| !valid_id(id)))
+                    || materials.story_message_id.is_some() != materials.story_text.is_some()
+                    || materials.story_message_id.as_ref().is_some_and(|id| !p.story_first || !valid_id(id))
+                    || materials.story_text.as_ref().is_some_and(|text|
+                        text.trim().is_empty() || text.encode_utf16().count() > 32_000 || text.contains('\0'))
+                    || materials.pptx_ref.as_ref().is_some_and(|reference|
+                        p.task_type != "import" || reference.is_empty() || reference.encode_utf16().count() > 512 || reference.contains('\0'))
+                {
+                    return Err(rpc_err(1002, "Invalid chat material references", "COURSEWARE_INVALID"));
+                }
+                task["chatMaterials"] = json!(materials);
             }
             let session = crate::sessions::get_session(&state.db, &p.session_id)
                 .map_err(error)?
@@ -281,6 +301,18 @@ pub(super) async fn handle(
                 .db
                 .kv_get(TASK_NAMESPACE, &p.session_id)
                 .map_err(error)?;
+            if p.from_chat {
+                if current.as_ref() == Some(&task) {
+                    return Ok(json!({ "task": task }));
+                }
+                if current.is_some() || session.summary.mode != "agent" {
+                    return Err(rpc_err(
+                        1008,
+                        "Current conversation cannot start a new courseware task",
+                        "COURSEWARE_CONFLICT",
+                    ));
+                }
+            }
             if let Some(team) = current.as_ref().and_then(|task| task.get("teamProjectId")) {
                 task["teamProjectId"] = team.clone();
             }
@@ -307,7 +339,7 @@ pub(super) async fn handle(
                     "COURSEWARE_CONFLICT",
                 ));
             }
-            if session.summary.message_count > 0 && current.as_ref() != Some(&task) {
+            if !p.from_chat && session.summary.message_count > 0 && current.as_ref() != Some(&task) {
                 return Err(rpc_err(
                     1008,
                     "Started task cannot change type or education context",

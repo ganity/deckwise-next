@@ -69,8 +69,10 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
   const pageIndex=()=>props.plan.pages.findIndex((page:any)=>page.pageId===focusedPage());
   const page=()=>props.plan.pages[pageIndex()]??props.plan.pages[0];
   const pageRows=()=>rows().filter(row=>row.pageId===page()?.pageId);
-  const focused=()=>pageRows().find(row=>row.intentId===focusedIntent())??master(page()?.pageId)??pageRows()[0];
-  const status=(row:any)=>imageStates[row.selected?'selected':row.asset?'ready':row.task?.state??row.phase]??row.task?.state??row.phase;
+  const focused=()=>pageRows().find(row=>row.intentId===focusedIntent())??
+    pageRows().findLast(row=>row.manualSelection&&!row.selected&&!row.masterReviewed&&row.asset)??
+    master(page()?.pageId)??pageRows()[0];
+  const status=(row:any)=>row.manualSelection&&!row.selected&&row.asset?(row.masterReviewed?'已采用，等待分层':'待采用'):imageStates[row.selected?'selected':row.asset?'ready':row.task?.state??row.phase]??row.task?.state??row.phase;
   const target=(row:any)=>row.target?.kind==='layer'?`${t.layer} · ${row.target.name}`:t[row.target?.kind as 'visualMaster'|'cleanPlate']??'图片';
   const previewReady=()=>!!focused()?.asset||focused()?.task?.state==='ready'&&focused()?.task?.feeState==='settled';
   const movePage=(step:number)=>{
@@ -140,12 +142,15 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
   const adopt=async(row:any)=>{
     if(blocked())return;busy.set(true);actionError.set('');
     try {
-      if(isCover(row)&&reviewedCover()?.intentId!==row.intentId)throw Error('请先查看当前封面图片');
+      if(isCover(row)&&!row.manualSelection&&reviewedCover()?.intentId!==row.intentId)throw Error('请先查看当前封面图片');
       const previous=rows().find(peer=>peer.current&&peer.selected&&peer.pageId===row.pageId&&JSON.stringify(peer.target)===JSON.stringify(row.target));
       listRequest++;const next=await call('adopt',{intentId:row.intentId,expectedSelectedIntentId:previous?.intentId??null});
       if(disposed||props.s.sessionId()!==props.id)return;
       rows.set(next.filter((item:any)=>item.current&&item.planSha256===props.plan.sha256));
-      if(isCover(row)){
+      if(row.manualSelection){
+        check();
+        await request('/api/chat/input',{sessionId:props.id,text:'我已采用第 '+(props.plan.pages.findIndex((item:any)=>item.pageId===row.pageId)+1)+' 页的候选图（'+row.intentId+'）。只完善此候选图的分层，保留其他页面。',requestId:crypto.randomUUID()});
+      }else if(isCover(row)){
         check();
         try{await request('/api/chat/input',{sessionId:props.id,text:labels.coursewareWorkflow.stylePrompt,requestId:crypto.randomUUID()});}
         catch(error){throw Error('画风已确认，继续任务失败；请使用“继续生成”恢复。'+(error instanceof Error?error.message:String(error)));}
@@ -153,11 +158,40 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
     }catch(error){if(!disposed)actionError.set(error instanceof Error?error.message:String(error));}
     finally{if(!disposed)busy.set(false);}
   };
+  const background=signal<any>(null);
+  let backgroundRevision=0;
+  const loadBackground=async(pageId:string)=>{
+    const revision=++backgroundRevision;
+    const result=await call('background',{planSha256:props.plan.sha256,pageId});
+    if(!disposed&&revision===backgroundRevision&&pageId===focusedPage())background.set(result);
+  };
+  effect(()=>{
+    const pageId=focusedPage();
+    if(!pageId)return;
+    backgroundRevision++;
+    background.set(null);
+    if(!props.s.runningSessions()[props.id])void loadBackground(pageId).catch(()=>{});
+  });
+  const undoBackground=async()=>{
+    const pageId=focusedPage(),expected=background()?.selected?.id;
+    if(!pageId||!expected||blocked())return;
+    await call('undoBackground',{planSha256:props.plan.sha256,pageId,expected});
+    await loadBackground(pageId);
+  };
   const visiblePreview=()=>preview()?.intentId===focused()?.intentId&&preview()?.sha256===focused()?.asset?.sha256?preview():null;
+  const visibleBackground=()=>!focusedIntent()&&!(focused()?.asset&&!focused()?.selected)&&background()?.preview;
   const panelError=()=>actionError()||listError()||previewError()||
     (props.compilation?.planSha256===props.plan.sha256?props.compilation?.message:undefined);
   const actions=()=> <View class="gap-2 border-t border-border p-3" testID="scene-review-actions">
-    <If when={!!reviewedCover()}>
+    <If when={!!background()?.selected}>
+      <If when={!visibleBackground()}><Image src={background()?.preview??''} class="h-[100px] w-full" style={{objectFit:'contain'}} accessibilityLabel="采用原图后的页面背景预览"/></If>
+      <Text class="text-xs text-muted-foreground">{'原图背景 · '+background()?.selected?.name}</Text>
+      <Action label="撤销背景更换" disabled={blocked()} onPress={()=>void props.s.run(undoBackground)}/>
+    </If>
+    <If when={!!focused()?.manualSelection&&!focused()?.selected&&!!visiblePreview()&&previewLoaded()}>
+      <Action label="采用本页候选图" primary disabled={blocked()} onPress={()=>void adopt(focused())}/>
+    </If>
+    <If when={!!reviewedCover()&&!focused()?.manualSelection}>
       <Action label={t.confirmStyle} primary disabled={blocked()||props.continuing} onPress={()=>{const row=reviewedCover();if(row)void adopt(row);}}/>
       <Text class="text-xs text-muted-foreground">{t.styleInstruction}</Text>
       <Input accessibilityLabel={t.styleInstruction} value={styleInstruction()} onChange={event=>styleInstruction.set(event.value)}
@@ -217,11 +251,12 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
                   <If when={!webviewAvailable()}><Action label="在浏览器中预览互动页面" onPress={()=>void props.s.run(()=>openUrl(interactiveUrl()))}/></If>
                 </If>
                 <If when={!page()?.quiz&&!page()?.teaching?.question}>
-                  <For each={visiblePreview()?[visiblePreview()!]:[]}>{image=><Image src={image.dataUrl}
+                  <If when={!!visibleBackground()}><Image src={visibleBackground()} class="h-full w-full" style={{objectFit:'contain'}} accessibilityLabel="采用原图后的页面背景预览"/></If>
+                  <For each={!visibleBackground()&&visiblePreview()?[visiblePreview()!]:[]}>{image=><Image src={image.dataUrl}
                     onLoad={()=>{if(preview()===image)previewLoaded.set(true);}}
                     onError={()=>{if(preview()===image){previewLoaded.set(false);preview.set(null);previewError.set(t.previewLoadFailed);}}}
                     class="h-full w-full" style={{objectFit:'contain'}} accessibilityLabel={t.previewAlt}/>}</For>
-                  <If when={!visiblePreview()}>
+                  <If when={!visibleBackground()&&!visiblePreview()}>
                     <View class="items-center gap-2 p-2">
                       <Text class="text-center text-xs text-muted-foreground">{previewError()?t.previewLoadFailed:previewReady()?t.loadingPreview:focused()?status(focused()):t.imageNotPrepared}</Text>
                       <If when={!!previewError()}><Action label={t.retryPreview} disabled={autoBusy()} onPress={()=>void props.s.run(refresh)}/></If>

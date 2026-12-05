@@ -32,7 +32,7 @@ export async function runSceneImagePipeline(plan: CoursewareScenePlanSnapshot, s
       const candidates = rows.filter(row => row.target.kind === kind);
       const matching = candidates.filter(belongs);
       image = kind === "visualMaster" && pageId === pages[0]?.pageId
-        ? matching.find(row => row.selected && row.asset) ?? matching.at(-1) : matching.at(-1);
+        ? matching.find(row => row.selected && row.asset) ?? matching.filter(row => !row.manualSelection || row.selected || row.masterReviewed).at(-1) : matching.filter(row => !row.manualSelection || row.selected || row.masterReviewed).at(-1);
       if (kind === "visualMaster" && image?.selected && image.asset) return image;
       check();
       let result: ImageResult;

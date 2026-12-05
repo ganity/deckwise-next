@@ -10,6 +10,25 @@ function speechId(operationId,index) {
 export function editTeachingPage(page, objects, edit) {
   const actions = structuredClone(page.actions);
   if (page.locked) throw Error('页面已锁定');
+  if (edit.kind === 'adoptScript') {
+    if (!Array.isArray(edit.segments)||!edit.segments.length||edit.segments.length>1000||
+        edit.segments.some(text=>typeof text!=='string'||!text.trim()||text.length>4000||text.includes('\0')))
+      throw Error('讲解词分页不符合要求');
+    let index=0,insertAt=actions.length;
+    const next=[];
+    for(const action of actions){
+      if(action.type!=='speech')next.push(action);
+      else {
+        const text=edit.segments[index++];
+        if(text!==undefined)next.push(replaceNarrationText(action,text));
+        insertAt=next.length;
+      }
+    }
+    next.splice(insertAt,0,...edit.segments.slice(index).map((text,offset)=>({
+      id:speechId(edit.operationId,index+offset),type:'speech',source:'external',text,
+    })));
+    return next;
+  }
   if (edit.kind === 'draft') {
     if (!Array.isArray(edit.segments) || !edit.segments.length) throw Error('缺少可配音的正文');
     if (actions.some(a => a.type === 'speech')) throw Error('本页已有讲稿，请读取已保存的内容');
@@ -127,15 +146,24 @@ export async function applyTeachingEdit(args, current, write, journal) {
   if (!currentVersion && !sentenceBound) {
     throw Error('课件或讲稿版本已改变，请读取目标页。确认对象和语音时长后再提交一次，若再次冲突则报告受影响的页和效果。');
   }
-  const actions = editTeachingPage(page,objects,args);
+  const undo = current.progress && args.kind==='undoScript' && current.progress.readReviewed(
+    current.sessionId,project.projectId,page.pageId,'adopted-chat-script',progressHash(page.actions));
+  if(args.kind==='undoScript'&&!undo)throw Error('讲稿已改变或没有可撤销的采用记录');
+  const actions = undo ? JSON.parse(undo) : editTeachingPage(page,objects,args);
   journal?.prepare(key,progressHash(actions),args.kind === 'sentence' ? prior?.actionsHash : undefined);
   const changed = !isDeepStrictEqual(actions,page.actions);
+  if(changed&&args.kind==='adoptScript')current.progress?.saveReviewed(current.sessionId,project.projectId,page.pageId,
+    'adopted-chat-script',progressHash(actions),JSON.stringify(page.actions));
   const saved = changed ? await write(actions) : {project,objects};
   const savedProject = saved.project;
   const savedPage = changed ? savedProject.pages?.[args.pageNumber-1] : page;
   const savedToken = cueEdit && savedProject.projectId === project.projectId && savedPage?.pageId === page.pageId &&
     isDeepStrictEqual(savedPage.actions,actions) && isDeepStrictEqual(objectBindings(saved.objects),objectBindings(objects))
     ? tokenForPage(savedProject,savedPage,saved.objects) : undefined;
+  if(args.kind==='adoptScript') {
+    receipt.audioNeedsUpdate=actions.some(action=>action.type==='speech'&&!action.audioUrl&&!action.audioAssetId);
+    receipt.canUndo=changed;
+  }
   const result = {...receipt,sourceSha256:savedProject.source.sha256,teachingRevision:savedProject.teachingRevision,...cueContinuation(savedToken)};
   journal?.finish(key,result);
   return result;

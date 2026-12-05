@@ -42,6 +42,15 @@ function sameChatValue(left:unknown,right:unknown):boolean {
 const liveReply=(entries:ChatEntry[])=>entries.at(-1)?.id==='live-answer'?entries.at(-1):undefined;
 const visibleEntry=(entry:ChatEntry)=>entry.role==='toolResult'||entry.text||entry.thinking||entry.calls?.length||entry.error||entry.attachments?.length;
 const coursewareToolPhases = new Map([
+  ['courseware_chat_materials','读取聊天素材'],
+  ['courseware_chat_start','采用聊天素材制作课件'],
+  ['skill_run_script','运行 Skill 脚本'],
+  ['skill_send_material','发送已确认的附件'],
+  ['courseware_scene_use_background','采用或撤销场景原图背景'],
+  ['courseware_scene_restyle_remaining','生成整套换风格候选'],
+  ['courseware_chat_replace_image','更换或恢复指定页图片'],
+  ['courseware_chat_redraw_image','准备或采用图片候选'],
+  ['courseware_chat_apply_narration','采用或恢复指定页讲解词'],
   ['courseware_workflow_get','读取课件进度'],
   ['courseware_scene_plan_submit','校验场景规划'],
   ['courseware_scene_image_prepare','准备场景图'],

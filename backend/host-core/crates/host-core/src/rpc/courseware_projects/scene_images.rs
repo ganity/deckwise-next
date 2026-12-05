@@ -30,6 +30,8 @@ struct Prepare {
     target: Target,
     #[serde(default)]
     instructions: String,
+    #[serde(default)]
+    manual_selection: bool,
     reference_intent_id: Option<String>,
     #[serde(default)]
     decomposition: bool,
@@ -169,6 +171,8 @@ struct Intent {
     source_prompt: Option<String>,
     #[serde(default)]
     planning_required: bool,
+    #[serde(default)]
+    manual_selection: bool,
     phase: Phase,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     planning_instructions: String,
@@ -649,6 +653,7 @@ pub(super) async fn handle(
             .map(|index| format!("scene-{:03}", index + 1))
             .ok_or_else(|| invalid("This plan has no visual teaching pages"))?;
         if !p.target.valid()
+            || (p.manual_selection && !matches!(p.target, Target::VisualMaster {}))
             || (p.planning_required && !matches!(p.target, Target::VisualMaster {}))
             || (p.decomposition
                 && (!matches!(p.target, Target::CleanPlate {}) || p.reference_intent_id.is_none()))
@@ -689,7 +694,7 @@ pub(super) async fn handle(
         let mut instructions = p.instructions.clone();
         if let Some(guide) = p.reference_input.as_ref().and_then(|r| r.guide.as_ref()) {
             if !matches!(p.target, Target::VisualMaster {})
-                || page.visual_setting_ids.is_none()
+                || (page.visual_setting_ids.is_none() && !p.manual_selection)
                 || guide.is_empty()
                 || guide.chars().any(char::is_control)
             {
@@ -739,7 +744,8 @@ pub(super) async fn handle(
         let source_reference_image = if let Some(encoded) = &p.reference_input {
             let source = request.reference_image.clone();
             let settings =
-                matches!(p.target, Target::VisualMaster {}) && page.visual_setting_ids.is_some();
+                matches!(p.target, Target::VisualMaster {})
+                    && (page.visual_setting_ids.is_some() || p.manual_selection && encoded.guide.is_some());
             if (!p.decomposition && !settings)
                 || source.as_ref().map(|r| &r.sha256) != encoded.source_sha256.as_ref()
                 || encoded.bytes_base64.len() > (8usize * 1024 * 1024).div_ceil(3) * 4
@@ -763,6 +769,7 @@ pub(super) async fn handle(
                 && i.plan_sha256 == p.plan_sha256
                 && i.page_id == p.page_id
                 && i.target == p.target
+                && i.manual_selection == p.manual_selection
                 && {
                     let mut source = i.request.clone();
                     if let Some(prompt) = &i.source_prompt {
@@ -829,11 +836,13 @@ pub(super) async fn handle(
             plan_sha256: p.plan_sha256,
             page_id: p.page_id,
             setting_sheet: matches!(p.target, Target::VisualMaster {})
-                && page.visual_setting_ids.is_some(),
+                && (page.visual_setting_ids.is_some()
+                    || p.manual_selection && p.reference_input.as_ref().is_some_and(|r| r.guide.is_some())),
             target: p.target,
             request_hash: request.hash(),
             source_prompt: None,
             planning_required: p.planning_required,
+            manual_selection: p.manual_selection,
             planning_instructions: if p.planning_required {
                 p.instructions
             } else {

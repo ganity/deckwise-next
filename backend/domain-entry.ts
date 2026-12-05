@@ -55,7 +55,7 @@ export { CoursewareTtsCoordinator } from './vendor/main/courseware-tts';
 export { convertSession, scanAllSources } from './vendor/main/importers/index';
 export {importComposerFiles} from './vendor/main/composer-paste';
 export {rememberComposerPickerSelection,consumeComposerPickerSelection} from './vendor/main/composer-picker';
-export {preparePromptAttachments,isStructuredDocumentAttachment} from './vendor/main/prompt-attachments';
+export {ensureAttachmentBlob,preparePromptAttachments,isStructuredDocumentAttachment} from './vendor/main/prompt-attachments';
 export {nativeWebSearchToolFor} from '@pi-desktop/shared';
 export { CoursewareTeachingCoordinator } from './vendor/main/courseware-teaching';
 export { CoursewareCandidateCoordinator } from './vendor/main/courseware-candidates';

@@ -33,7 +33,7 @@ export function projectChat(view){
  const edits=new Map(view.entries.filter(entry=>entry.kind==='deckwise.revision').map(entry=>[entry.data.target,entry.data.text]));
  // Pi Durable writes onYield continuations as task-owned pi.user entries.
  const entries=view.entries.filter(entry=>entry.kind!=='pi.user'||entry.byTaskId===undefined)
-  .flatMap(entry=>entry.kind==='deckwise.answer'?[{id:`${entry.id}:0`,role:'user',text:entry.data.text}]:entry.kind==='pi.compaction'?[projectCompaction(entry,view.compactionGenerations?.get(entry.id))]:((entry.model??[]).map((message,index)=>project(message,`${entry.id}:${index}`,message.role==='user'&&entry.kind==='deckwise.user'?{...entry.data,text:view.overrides?.[entry.id]??edits.get(entry.id)??entry.data.text}:undefined,entry.byTaskId,invalidArgumentFields(entry,message)))));
+  .flatMap(entry=>entry.kind==='deckwise.answer'?[{id:`${entry.id}:0`,role:'user',text:view.answersOnly?(entry.data.answers??[]).flat().filter(Boolean).join('\n'):entry.data.text}]:entry.kind==='pi.compaction'?[projectCompaction(entry,view.compactionGenerations?.get(entry.id))]:((entry.model??[]).map((message,index)=>project(message,`${entry.id}:${index}`,message.role==='user'&&entry.kind==='deckwise.user'?{...entry.data,text:view.overrides?.[entry.id]??edits.get(entry.id)??entry.data.text}:undefined,entry.byTaskId,invalidArgumentFields(entry,message)))));
  if(live?.generation?.message)entries.push(project(live.generation.message,'live-answer',undefined,live.run?.taskId));
  const pending=new Map();
  for(const entry of entries){

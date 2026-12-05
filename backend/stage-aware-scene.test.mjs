@@ -723,6 +723,30 @@ test('scene approval checks owning durable Chat and journals its reference sheet
   const selected = status.result;
   assert.deepEqual(selected.filter(row => row.selected).map(row => row.intentId), [replacement.intentId]);
   assert.equal((await readWorkflow()).styleConfirmed, true);
+  const manual = await post('/api/scene', { sessionId, action: 'prepare', args: {
+    ...args, replacementImageIds: [id], instructions: 'Redraw only the first page using the uploaded fox',
+  } });
+  assert.equal(manual.manualSelection, true);
+  assert.notEqual(manual.intentId, replacement.intentId);
+  const manualImage = image('purple');
+  await archiveCover(manual, manualImage);
+  const manualRefresh = await resumedWorkflow.execute(sessionId,'courseware_scene_image_refresh',{intentId:manual.intentId},()=>true);
+  assert.equal(manualRefresh.requiresHumanSelection,true);
+  const beforeAdoption = await resumedImages.list({sessionId});
+  assert.deepEqual(beforeAdoption.filter(row=>row.selected).map(row=>row.intentId),[replacement.intentId]);
+  resumedImages.reviewMaster = async ({image}) => assert.equal(image.sha256,digest(manualImage));
+  const adopted = await post('/api/scene', {sessionId,action:'adopt',
+    args:{intentId:manual.intentId,expectedSelectedIntentId:replacement.intentId}});
+  assert.deepEqual(adopted.filter(row=>row.selected).map(row=>row.intentId),[manual.intentId]);
+  const sceneStateAfterRestart=await app.agents.get(sessionId);
+  app.agents.auth.coursewareMedia.getImageModels = async () => { throw Error('Image model catalog unavailable'); };
+  await sceneStateAfterRestart.changeSceneBackground({planSha256:sha256,pageId:args.pageId,imageId:id,expected:null},()=>true);
+  const backgroundRequest={sessionId,args:{planSha256:sha256,pageId:args.pageId}};
+  const background=await post('/api/scene',{...backgroundRequest,action:'background'});
+  assert.equal(background.selected.id,id);
+  assert.match(background.preview,/^data:image\/png;base64,/);
+  await post('/api/scene',{...backgroundRequest,action:'undoBackground',args:{...backgroundRequest.args,expected:id}});
+  assert.equal((await post('/api/scene',{...backgroundRequest,action:'background'})).selected,null);
   const { session: plain } = await post('/api/session/create', { projectPath: project.path, taskType: 'plain' });
   const { files: plainFiles } = await post('/api/composer/paste', { sessionId: plain.id, files: [{ name: 'fox.png', data: bytes.toString('base64'), mimeType: 'image/png' }] });
   await post('/api/chat/input', { sessionId: plain.id, requestId: 'attach-plain-setting', text: 'Use the attached fox for the illustration.', attachments: plainFiles });
@@ -856,6 +880,9 @@ test('scene submission and desktop approval both preserve Quiz and oral practice
     return { pageId: page.pageId, visualMasterAssetId: images[0].assetIds[0], cleanPlateAssetId: images[1].assetIds[0], images,
       foregroundPlacements: [{ assetId: images[2].assetIds[0], bboxPx: [100, 100, 300, 200], semanticRole: 'fox' }] };
   });
+  const originalVisuals = structuredClone(visuals);
+  const uploadedBackground = image('purple');
+  visuals[1].background = { id: digest(uploadedBackground), bytes: uploadedBackground };
   const authoring = await import('../.tools/business/pptx-worker/authoring.mjs');
   const deck = await buildSceneCourseDeck({ sessionId, modelKey: 'unused', pages: approved.pages, visuals, canvas: { width: 1280, height: 800 } },
     () => assert.fail('Approved layers must compile without generating assessments via a model'), authoring);
@@ -866,6 +893,11 @@ test('scene submission and desktop approval both preserve Quiz and oral practice
   assert.doesNotMatch(quizXml, /A fox lives in the forest/);
   assert.deepEqual(deck.canonicalClassroom.scenes[1].content.questions[0].answer, ['A']);
   assert.equal(deck.canonicalClassroom.scenes[2].actions[0].type, 'interaction_checkpoint');
+  const elements = index => deck.canonicalClassroom.scenes[index].content.canvas.elements;
+  assert.equal(elements(0)[0].assetId, 'image-' + originalVisuals[0].images[1].sha256);
+  assert.equal(elements(3)[0].assetId, 'image-' + digest(uploadedBackground));
+  assert.equal(elements(3)[1].assetId, 'image-' + originalVisuals[1].images[2].sha256);
+  assert.deepEqual([elements(3)[1].left, elements(3)[1].top, elements(3)[1].width, elements(3)[1].height], [100, 100, 300, 200]);
   assert.ok(!(await app.core.call('courseware.task.get',{sessionId})).task.generatedPath);
 });
 

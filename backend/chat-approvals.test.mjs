@@ -23,6 +23,8 @@ test('confirmed answers are durably recorded before the tool resumes and survive
   assert.equal(projected.entries[0]?.role,'user');
   assert.match(projected.entries[0].text,/如何处理已有讲解/);
   assert.match(projected.entries[0].text,/改写这两页讲解以去掉随页题目/);
+  const consent=projectChat({entries:[{id:11,...committed}],docs:{},answersOnly:true});
+  assert.equal(consent.entries[0].text,'改写这两页讲解以去掉随页题目');
 });
 
 test('failed persistence does not consume the pending confirmation',async()=>{

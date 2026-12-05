@@ -97,7 +97,8 @@ pub(super) fn verify_reference(
             &intent.plan_sha256,
             page,
             id,
-            allow_reviewed && intent.request.kind == "image-layers",
+            (allow_reviewed && intent.request.kind == "image-layers")
+                || (intent.selected && matches!(intent.target, Target::VisualMaster {})),
         )?;
         if asset.sha256 != reference.sha256
             || asset.mime_type != reference.mime_type

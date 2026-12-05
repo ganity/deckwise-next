@@ -668,7 +668,7 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
       imageMetadata=JSON.stringify(asset);
       return result;
     },
-    async imageSource(expected, selected, includeReference = selected) {
+    async imageSource(expected, selected, includeReference = selected, background = false) {
       const owner = client;
       const assertTarget = async () => {
         const current = await context();
@@ -676,12 +676,24 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
           throw Error('图片目标已改变');
       };
       await assertTarget();
-      const result = await command('deckwise:image-source', { page: expected.page, selected, includeReference }, 'deckwise:image-source');
+      const result = await command('deckwise:image-source', { page: expected.page, selected, includeReference, background }, 'deckwise:image-source');
       await assertTarget();
       if (![result.width, result.height].every(value => Number.isFinite(value) && value > 0)) throw Error('幻灯片尺寸无效');
       return result;
     },
-    async applyGeneratedImage(expected, asset, bytes, operation, check, description) {
+    async replaceSceneBackground(expected, bytes, size, check) {
+      if (bytes.length>4*1024*1024 || dirty || saving || !status().ready) throw Error('请先保存目标页，背景 PNG 上限为 4 MB');
+      const owner=client,current=await context();
+      if(owner!==client||current.readOnly||['projectId','documentId','sessionId','page','editGeneration'].some(key=>current[key]!==expected[key]))
+        throw Error('背景目标页已改变');
+      await check();
+      const result=await command('deckwise:replace-background',{page:current.page,...size,
+        png:'data:image/png;base64,'+bytes.toString('base64')},'deckwise:replace-background');
+      if(owner!==client||result?.page!==current.page||result.applied!==true)throw Error('背景修改结果待确认');
+      dirty=true;
+      return {page:current.page};
+    },
+    async applyGeneratedImage(expected, asset, bytes, operation, check, description, selectionId) {
       if (operation !== 'insert' && operation !== 'replace') throw Error('图片操作无效');
       const owner = client;
       const sameTarget = (current, generation = expected.editGeneration) => owner === client && !current.readOnly &&
@@ -701,6 +713,8 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
       if (!sameTarget(reviewed, reviewed.editGeneration) || !reviewed.capabilities.some(item => item.name === tool))
         throw Error(operation === 'replace' ? '请在幻灯片上选中要替换的图片' : '请先取消幻灯片上的选择，再插入图片');
       await check();
+      if (selectionId!==undefined&&(await this.imageSource(reviewed,true,false)).selectionId!==selectionId)
+        throw Error('当前选中的图片已改变');
       if (!sameTarget(await context(), reviewed.editGeneration)) throw Error('生成图片的目标页已改变');
       const input = { ...owner.binding, requestId: randomUUID(), editGeneration: reviewed.editGeneration, tool,
         input: { assetId: asset.assetId, ...placement } };

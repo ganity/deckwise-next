@@ -32,6 +32,8 @@ export class CoursewareChatWorkflow {
   pageTeaching?: (args: Record<string, unknown>, canDispatch: () => boolean) => Promise<unknown>;
   questionAudio?: (saved: import("./courseware-classroom").ClassroomView | undefined, repair: boolean, check: () => void) =>
     ReturnType<typeof import("./courseware-question-audio").classroomQuestionAudio>;
+  confirmImageReplacement?: (image: CoursewareSceneImageView, pageNumber: number,
+    quote: Awaited<ReturnType<CoursewareSceneImages["quote"]>>, check: () => void) => Promise<void>;
   pageProgress?: (document?: string) => CoursewareWorkflowView["pageProgress"];
   private compiling = false;
   private readonly imagePipelines = new Set<string>();
@@ -437,6 +439,15 @@ export class CoursewareChatWorkflow {
       }
       return image;
     };
+    const submitImage = async (image: CoursewareSceneImageView) => {
+      const args = { sessionId, intentId: image.intentId };
+      if (!image.manualSelection || !this.confirmImageReplacement) return images.generate(args);
+      const quote = await images.quote(args);
+      check();
+      await this.confirmImageReplacement(image, view.plan!.pages.findIndex(page => page.pageId === image.pageId)+1, quote, check);
+      check();
+      return images.submitConfirmed({ ...args, quoteId: quote.quoteId });
+    };
     const finishImage = async (initial: CoursewareSceneImageView) => {
       let image = initial;
       check();
@@ -454,6 +465,12 @@ export class CoursewareChatWorkflow {
         ...(image.pageId === firstPage && image.target.kind === "visualMaster" ? {
           nextForAuthorizedWholeCourse: { tool: "courseware_scene_generate_remaining", arguments: {} },
         } : {}) };
+      if (image.manualSelection && !image.selected) {
+        if (!image.masterReviewed) return { image, styleConfirmed, requiresHumanSelection: true };
+        if (image.pageId !== firstPage)
+          return { image, styleConfirmed, requiresHumanSelection: false, nextTool: "courseware_scene_image_prepare",
+            nextArgs: { planSha256: image.planSha256, pageId: image.pageId, target: { kind: "cleanPlate" }, referenceIntentId: image.intentId } };
+      }
       if (image.pageId === firstPage && image.target.kind === "visualMaster") {
         if (!styleConfirmed) {
           const currentCover = sceneCoverCandidate(view.plan!, await images.list({ sessionId })); check();
@@ -502,7 +519,7 @@ export class CoursewareChatWorkflow {
         input.referenceIntentId = master.intentId;
       }
       const image = await images.prepare({ ...input, sessionId }); check();
-      const submitted = image.phase === "prepared" ? await images.generate({ sessionId, intentId: image.intentId }) :
+      const submitted = image.phase === "prepared" ? await submitImage(image) :
         await images.status({ sessionId, intentId: image.intentId });
       check();
       return finishImage(submitted);
@@ -540,7 +557,7 @@ export class CoursewareChatWorkflow {
         }
         if (!styleConfirmed && image.asset && image.pageId === firstPage && image.target.kind === "visualMaster" &&
             sceneCoverCandidate(view.plan, rows)?.intentId !== image.intentId) throw new Error("Newer cover image exists; refresh the current cover");
-        return { image, styleConfirmed, ...(image.task?.state === "ready" && !image.asset ? {nextTool:"courseware_scene_image_advance",nextArgs:{intentId:image.intentId}} : {}), requiresGeneration: image.phase === "prepared", requiresHumanSelection: !!image.asset && !image.selected && !styleConfirmed && image.pageId === firstPage,
+        return { image, styleConfirmed, ...(image.task?.state === "ready" && !image.asset ? {nextTool:"courseware_scene_image_advance",nextArgs:{intentId:image.intentId}} : {}), requiresGeneration: image.phase === "prepared", requiresHumanSelection: !!image.asset && !image.selected && (image.manualSelection && !image.masterReviewed || !styleConfirmed && image.pageId === firstPage),
           pageProgress: view.pageProgress ?? [] };
       }
       if (!rows.some(row => row.current && row.intentId === input.intentId))
@@ -577,7 +594,7 @@ export class CoursewareChatWorkflow {
         if (!image.current || image.planSha256 !== view.plan.sha256) throw new Error("Scene plan changed; read the current workflow");
         canGenerate(image.pageId, image.target);
         image = await images.retry({ intentId: input.intentId, sessionId }); check();
-        image = image.phase === "prepared" ? await images.generate({ sessionId, intentId: image.intentId }) :
+        image = image.phase === "prepared" ? await submitImage(image) :
           await images.status({ sessionId, intentId: image.intentId });
         check();
       }
@@ -585,7 +602,7 @@ export class CoursewareChatWorkflow {
       if (!image.current || image.planSha256 !== view.plan.sha256) throw new Error("Scene plan changed; read the current workflow");
       if (input.generatePrepared === true && image.phase === "prepared") {
         canGenerate(image.pageId, image.target);
-        image = await images.generate({ sessionId, intentId: image.intentId }); check();
+        image = await submitImage(image); check();
       }
       return finishImage(image);
     }

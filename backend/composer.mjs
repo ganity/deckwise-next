@@ -83,8 +83,10 @@ export async function attachmentInput(directory,session,input,supportsVision,aut
  const normalized=attachments.map(file=>typeof file==='string'?{path:file,name:basename(file),kind:'file'}:file);
  if(normalized.some(file=>!file||typeof file.path!=='string'||typeof file.name!=='string'))throw Error('附件参数无效');
  const prepared=await domain.preparePromptAttachments(directory,session.id,session.projectPath,normalized,supportsVision);
- let text=input.text??'';const images=[],cleanup=[];
+ let text=input.text??'';const images=[],cleanup=[],textMaterials=[];
  const material=async(name,content,parser)=>{
+  if(content?.trim()&&!content.includes('\0')&&Buffer.byteLength(content)<=2*1024*1024)
+    textMaterials.push({name,ref:domain.ensureAttachmentBlob(directory,Buffer.from(content)),preview:content.slice(0,1500)});
   if(!recordMaterial)return '';
   const result=await recordMaterial(basename(name.replaceAll('\\','/')),content,parser);
   return result? '\n资料编号 '+result.sourceId : '';
@@ -120,7 +122,7 @@ export async function attachmentInput(directory,session,input,supportsVision,aut
     else text+='\n附件 '+JSON.stringify(file.message.name)+'：'+file.absolutePath+'（文件引用，当前模型未内联该文件）';
    }
   }
-  return {content:images.length?[{type:'text',text},...images]:text,attachments:prepared.map(file=>file.message)};
+  return {content:images.length?[{type:'text',text},...images]:text,attachments:prepared.map(file=>file.message),textMaterials};
  }finally{if(cleanup.length)await auth.cleanupDocuments(cleanup).catch(()=>{});}
 }
 
@@ -134,6 +136,13 @@ export async function resolveAttachment(directory,session,path){
 
 export async function resolveChatReference(directory,session,ref){
  if(typeof ref!=='string'||!ref.trim()||ref.length>512)throw Error('无效文件引用');
+ const internal=ref.trim().replace(/^@/u,'').replace(/^"|"$/gu,'');
+ if(/^(skill-runs|image-candidates)\//u.test(internal)){
+  if(internal.split('/').some(part=>!part||part==='.'||part==='..'||/[\\:\u0000-\u001f]/u.test(part)))throw Error('无效会话产物路径');
+  const scratch=join(directory,'scratch',session.id),path=await domain.resolveRealOpenablePath(join(scratch,internal),scratch);
+  if(!path||!(await stat(path)).isFile())throw Error('会话产物不存在');
+  return {path,name:basename(path)};
+ }
  const project=session.projectRoots??(session.projectPath?[{path:session.projectPath,name:'',primary:true}]:[]);
  const match=await domain.resolveChatFileRef(ref,{project,scratch:join(directory,'scratch',session.id),attachments:join(directory,'attachments')});
  if(!match)throw Error('未找到引用的文件：'+ref);

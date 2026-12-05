@@ -11,9 +11,22 @@ import {CoursewareImageReview} from '../backend/domain.mjs';
 import {createOffice} from '../office.mjs';
 
 const root=resolve(import.meta.dirname,'..'),dir=await mkdtemp(join(root,'.tools/results/image-review-'));
-const source=process.env.DECKWISE_TEST_REAL_COURSEWARE==='1'?'fixtures/real-courseware/source.pptx':'fixtures/demo.pptx';
+const testBackground=process.env.DECKWISE_TEST_REPLACE_BACKGROUND==='1';
+let source=process.env.DECKWISE_TEST_REAL_COURSEWARE==='1'?'fixtures/real-courseware/source.pptx':'fixtures/demo.pptx';
 const count=path=>JSON.parse(execFileSync('python3',['-c',`import json,sys,zipfile\nz=zipfile.ZipFile(sys.argv[1]);x=z.read('ppt/slides/slide1.xml').decode();print(json.dumps({'pictures':x.count('<p:pic>'),'media':len([n for n in z.namelist() if n.startswith('ppt/media/')])}))`,path],{encoding:'utf8'}));
-const before=count(join(root,source));
+if(testBackground){
+  const {default:PptxGen}=await import('../renderer/vendor/packages/courseware-runtime/vendor/pptxgenjs/index.cjs');
+  const deck=new PptxGen(),blue=createCanvas(32,32),ctx=blue.getContext('2d');
+  ctx.fillStyle='blue';ctx.fillRect(0,0,32,32);
+  for(const title of ['Keep foreground','Unrelated page']){
+    const slide=deck.addSlide();
+    slide.background={data:blue.toDataURL('image/png')};
+    slide.addText(title,{x:1,y:1,w:5,h:1});
+  }
+  source=join(dir,'scenes.pptx');
+  await deck.writeFile({fileName:source});
+}
+const before=count(resolve(root,source));
 const office=createOffice({rootDir:root,dataDir:dir,sourcePath:source});
 const canvas=createCanvas(32,32);canvas.getContext('2d').fillRect(0,0,32,32);
 const bytes=canvas.toBuffer('image/png'),sha256=createHash('sha256').update(bytes).digest('hex');
@@ -34,6 +47,36 @@ try{
  const page=await browser.newPage();await page.goto(`http://127.0.0.1:${server.address().port}/module.html?deckwise=1`);
  const end=Date.now()+90000;while(!office.status().ready&&Date.now()<end){if(office.status().failure)throw Error(office.status().failure);await delay(100);}
  assert.equal(office.status().ready,true);
+ if(testBackground){
+   const background=createCanvas(32,32),ctx=background.getContext('2d');
+   ctx.fillStyle='red';ctx.fillRect(0,0,32,32);
+   const bytes=background.toBuffer('image/png'),hash=createHash('sha256').update(bytes).digest('hex');
+   const target=await office.getContext();
+   const previous=Buffer.from((await office.imageSource(target,false,true,true)).data.split(',')[1],'base64');
+   await office.replaceSceneBackground(target,bytes,{width:32,height:32},()=>{});
+   await office.save();
+   const saved=join(dir,'edited.pptx');
+   const backgrounds=path=>JSON.parse(execFileSync('python3',['-c',`import hashlib, json, sys, zipfile, posixpath, xml.etree.ElementTree as E
+z=zipfile.ZipFile(sys.argv[1]);ns={'p':'http://schemas.openxmlformats.org/presentationml/2006/main','a':'http://schemas.openxmlformats.org/drawingml/2006/main','r':'http://schemas.openxmlformats.org/officeDocument/2006/relationships'}
+def bg(n):
+ p=E.fromstring(z.read(f'ppt/slides/slide{n}.xml'))
+ r=p.find('.//p:bg//a:blip',ns).attrib['{'+ns['r']+'}embed']
+ rels=E.fromstring(z.read(f'ppt/slides/_rels/slide{n}.xml.rels'))
+ tgt=next(x.attrib['Target'] for x in rels if x.attrib['Id']==r)
+ return [hashlib.sha256(z.read(posixpath.normpath(posixpath.join('ppt/slides',tgt)))).hexdigest(),[t.text for t in p.findall('.//a:t',ns)]]
+print(json.dumps([bg(1),bg(2)]))`,path],{encoding:'utf8'}));
+   const original=backgrounds(source),updated=backgrounds(saved);
+   assert.deepEqual(updated,[[hash,original[0][1]],original[1]]);
+   office.close();await page.goto(`http://127.0.0.1:${server.address().port}/module.html?deckwise=1`);
+   const reopenEnd=Date.now()+90000;while(!office.status().ready&&Date.now()<reopenEnd){if(office.status().failure)throw Error(office.status().failure);await delay(100);}
+   assert.equal(office.sourceHash(),createHash('sha256').update(await readFile(saved)).digest('hex'));
+   const restored=await import('../backend/electron-adapter.mjs').then(({nativeImage})=>nativeImage.createFromBuffer(previous));
+   await office.replaceSceneBackground(await office.getContext(),restored.toPNG(),restored.getSize(),()=>{});
+   await office.save();
+   assert.deepEqual(backgrounds(saved),[[createHash('sha256').update(restored.toPNG()).digest('hex'),original[0][1]],original[1]]);
+   console.log('Scene background replacement, restoration, foreground and neighboring page verified after reopen');
+   process.exitCode=0;
+ }else{
  snapshot={...office.binding(),sha256:office.sourceHash(),revision:0};
  const prepared=await review.prepare({sessionId:'test-session',intentId:'test-intent',operation:'insert'});
  await assert.rejects(review.load(prepared.asset.assetId,root),/not been reviewed/);
@@ -66,8 +109,11 @@ try{
    const reference=await office.imageSource(current,true);
    assert.equal(reference.aspect,1);assert.deepEqual(Buffer.from(reference.data.split(',')[1],'base64'),bytes);
    const art=JSON.stringify({schema:'deckwise-art-text/1',text:'学习目标',style:'kg-story',instruction:'红色字',model:'illustration'});
-   const replaced=await office.applyGeneratedImage(current,{assetId:preparedReplacement.asset.assetId,sha256:replacementHash,
-     mime:'image/png',byteLength:replacementBytes.length,width:32,height:32},replacementBytes,'replace',async()=>{},art);
+   const replacementAsset={assetId:preparedReplacement.asset.assetId,sha256:replacementHash,
+     mime:'image/png',byteLength:replacementBytes.length,width:32,height:32};
+   assert.ok(reference.selectionId);
+   await assert.rejects(office.applyGeneratedImage(current,replacementAsset,replacementBytes,'replace',async()=>{},undefined,'another-picture'),/选中的图片已改变/);
+   const replaced=await office.applyGeneratedImage(await office.getContext(),replacementAsset,replacementBytes,'replace',async()=>{},art,reference.selectionId);
    assert.equal(replaced.page,1);
    await office.save();assert.equal(count(saved).pictures,counts.pictures);
    const savedHashes=JSON.parse(execFileSync('python3',['-c',`import hashlib,json,sys,zipfile\nz=zipfile.ZipFile(sys.argv[1]);print(json.dumps([hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if n.startswith('ppt/media/') and not n.endswith('/')]))`,saved],{encoding:'utf8'}));
@@ -94,4 +140,5 @@ try{
  await assert.rejects(review.load(approved.asset.assetId,root),/frozen after narration starts/);
  assert.equal(await review.metadata(root),null);
  console.log(JSON.stringify({passed:true,reviewed:true,inserted:true,saved:true,reopened:true,frozenAfterNarration:true,...counts,directory:dir}));
+ }
 }finally{await browser?.close();office.close();server.close();server.closeAllConnections();}

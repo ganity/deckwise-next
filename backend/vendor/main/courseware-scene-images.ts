@@ -18,6 +18,7 @@ type Journal = { current: boolean; intent: {
   intentId: string; planSha256: string; pageId: string; request: Omit<CoursewareImageRequest, "referenceImage"> & { referenceImage?: Omit<Reference, "intentId"> };
   referenceIntentId?: string;
   settingSheet?: boolean;
+  manualSelection?: boolean;
   sourceReferenceImage?: Omit<Reference, "intentId">;
   target?: CoursewareSceneImageTarget;
   idempotencyKey: string; requestHash: string; phase: CoursewareSceneImageView["phase"]; taskRef: CoursewareTaskRef | null;
@@ -73,6 +74,7 @@ function masterReviewed(j: Journal): boolean {
 
 function view(j: Journal, task: CoursewareImageTask | null = null): CoursewareSceneImageView {
   return { intentId: j.intent.intentId, planSha256: j.intent.planSha256, pageId: j.intent.pageId,
+    ...(j.intent.manualSelection ? { manualSelection: true } : {}),
     ...(j.intent.request.kind === "image-layers" ? { decomposition: true } : {}),
     target: j.intent.target ?? { kind: "visualMaster" },
     ...(j.intent.referenceIntentId && j.intent.request.referenceImage ? { referenceImage: { ...(j.intent.sourceReferenceImage ?? j.intent.request.referenceImage), intentId: j.intent.referenceIntentId! } } : {}),
@@ -144,7 +146,7 @@ export class CoursewareSceneImages {
     const asset = selected?.intent.asset;
     const plan = await this.approved(c.host, c.scope.sessionId, j.intent.planSha256);
     const firstVisualPage = plan.pages.find(page => !page.quiz && !page.teaching?.question);
-    if (!selected?.current || !(selected.intent.selected || j.intent.request.kind === "image-layers" && masterReviewed(selected)) || selected.intent.planSha256 !== j.intent.planSha256 ||
+    if (!selected?.current || !(selected.intent.selected || (j.intent.request.kind === "image-layers" || j.intent.selected && j.intent.target?.kind === "visualMaster") && masterReviewed(selected)) || selected.intent.planSha256 !== j.intent.planSha256 ||
         selected.intent.pageId !== ((j.intent.target?.kind ?? "visualMaster") === "visualMaster" ? firstVisualPage?.pageId : j.intent.pageId) ||
         selected.intent.intentId === j.intent.intentId || (selected.intent.target?.kind ?? "visualMaster") !== "visualMaster" ||
         !asset || asset.sha256 !== ref.sha256 || asset.mimeType !== ref.mimeType || asset.byteLength !== ref.byteLength)
@@ -232,7 +234,7 @@ export class CoursewareSceneImages {
 
   async prepare(value: unknown): Promise<CoursewareSceneImageView> {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("COURSEWARE_SCENE_IMAGE_INVALID_REQUEST");
-    const { target = { kind: "visualMaster" }, instructions = "", referenceIntentId: requestedReference, ...payload } = structuredClone(value) as Record<string, unknown>;
+    const { target = { kind: "visualMaster" }, instructions = "", referenceIntentId: requestedReference, replacementImageIds, manualSelection: restyle, ...payload } = structuredClone(value) as Record<string, unknown>;
     if (!isCoursewareSceneImageTarget(target) || typeof instructions !== "string" || instructions.length > 1200 ||
         /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(instructions))
       throw new Error("COURSEWARE_SCENE_IMAGE_INVALID_REQUEST");
@@ -247,7 +249,15 @@ export class CoursewareSceneImages {
     const plan = await this.approved(c.host, sessionId, payload.planSha256);
     const page = plan.pages.find(page => page.pageId === payload.pageId && !page.quiz && !page.teaching?.question);
     if (!page) throw new Error("COURSEWARE_SCENE_IMAGE_INVALID_REQUEST");
-    const ids = target.kind === "visualMaster" ? page.visualSettingIds ?? [] : [];
+    const manualSelection = replacementImageIds !== undefined || restyle === true;
+    if(restyle !== undefined && (restyle !== true || target.kind !== "visualMaster" || !requestedReference || page.pageId === plan.pages.find(page=>!page.quiz&&!page.teaching?.question)?.pageId))
+      throw new Error("Choose the selected cover as style reference for a remaining scene page");
+    if (replacementImageIds !== undefined && (target.kind !== "visualMaster" || !Array.isArray(replacementImageIds) ||
+        !replacementImageIds.length || replacementImageIds.length > 4 ||
+        !replacementImageIds.every(id => typeof id === "string" && hash(id))))
+      throw new Error("请选择本聊天的 1–4 张参考图用于重画插画页");
+    const ids: string[] = replacementImageIds !== undefined ? [...new Set(replacementImageIds as string[])] :
+      target.kind === "visualMaster" ? page.visualSettingIds ?? [] : [];
     const preferred = ids.length ? candidates.find(model => model.supportsReferenceImage) : candidates[0];
     if (ids.length && !preferred) throw new Error("COURSEWARE_SCENE_IMAGE_REFERENCE_UNSUPPORTED");
     const chosen = payload.model === undefined ? preferred : available.find(m => m.model === payload.model);
@@ -292,6 +302,7 @@ export class CoursewareSceneImages {
     const request = { ...c.scope,
       planSha256: p.planSha256, pageId: p.pageId, model: p.model, target, instructions,
       ...(referenceInput ? { referenceInput } : {}),
+      ...(manualSelection ? { manualSelection } : {}),
       ...(target.kind === "visualMaster" && this.planVisualMaster ? { planningRequired: true } : {}),
       ...(referenceIntentId === undefined ? {} : { referenceIntentId }), ...(chosen.layerDecomposition ? { decomposition: true } : {}) };
     let j = checked(await c.host.call<Journal>("courseware.sceneImage.prepare", request));

@@ -2,10 +2,11 @@
 export function savedNarrationPages(entries){
  const pages=new Map();
  for(const entry of entries){
-  if(entry.role!=='toolResult'||entry.isError||!['courseware_narration_propose','ppt_propose_page_narration'].includes(entry.toolName))continue;
+  if(entry.role!=='toolResult'||entry.isError||!['courseware_narration_propose','ppt_propose_page_narration','courseware_chat_apply_narration'].includes(entry.toolName))continue;
   try{
    const payload=JSON.parse(entry.text);
    const results=entry.toolName==='courseware_narration_propose'?payload?.savedPages:
+    entry.toolName==='courseware_chat_apply_narration'?[payload]:
     payload?.kind==='page-narration'&&payload.applied===true?[{...payload,pageId:payload.baseline?.pageId}]:[];
    if(!Array.isArray(results))continue;
    for(const result of results){
