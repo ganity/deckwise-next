@@ -1502,12 +1502,8 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
             result=await creative.choose(id,input.key,input.number);
           }else if(input.action==='retry'){
             const round=creative.round(id,input.key);
-            if(!round?.proposal)throw Error('找不到本轮生成要求');
-            if(round.order?.submitted)result=round.order;
-            else{
-              if(!round.error||round.errorCode)throw Error(round.error??'订单正在处理，请稍后查询');
-              result=await creative.generate(id,input.key,JSON.parse(round.proposal));
-            }
+            if(!round?.error||!round.proposal||round.errorCode||round.order?.submitted)throw Error('该订单已有提交记录，请查询原单');
+            result=await creative.generate(id,input.key,JSON.parse(round.proposal));
           }else throw Error('无效创作操作');
           break;
         }
