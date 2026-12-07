@@ -87,7 +87,7 @@ export async function packageInstaller({ dir, temp, unpacked, native, name, labe
       const app = join(installed, 'app');
       for (const path of [join(temp, artifact), uninstaller, join(app, launcher), join(app, 'desktop', launcher)]) {
         const resources = execFileSync(sevenZip, ['l', '-tPE', '-slt', path], { encoding: 'utf8' });
-        assert((resources.match(/^Path = \.rsrc\/ICON\//gm) ?? []).length > 1, `Missing multi-size application icon in ${path}`);
+        assert((resources.match(/^Path = \.rsrc[\\/]ICON[\\/]/gm) ?? []).length > 1, `Missing multi-size application icon in ${path}`);
       }
       run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
         $ErrorActionPreference = 'Stop'
