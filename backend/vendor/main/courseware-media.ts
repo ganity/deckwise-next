@@ -146,9 +146,15 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
   async getTtsModels(signal?: AbortSignal, education?: CoursewareEducationContext): Promise<{ model: string; voices: string[]; providerDefaultVoice: boolean }[]> {
     if (!this.options.imageBaseUrl) return this.models("tts", signal);
     const principal = this.principal();
-    const direct = await this.models("tts", signal, true);
+    const direct = await this.models("tts", signal, true).catch((error: unknown) => ({ error }));
     this.assertPrincipal(principal);
     signal?.throwIfAborted();
+    if ("error" in direct) {
+      const legacy = await this.models("tts", signal).catch(() => { throw direct.error; });
+      this.assertPrincipal(principal);
+      signal?.throwIfAborted();
+      return legacy.filter(entry => !entry.model.startsWith("tts-doubao-"));
+    }
     const v2 = direct.find(entry => entry.model === COURSEWARE_DOUBAO_TTS_V2);
     if (v2) return [{ ...v2, voices: coursewareDoubaoVoices(education) }];
     // Older gateways still publish the fixed-voice aliases and use the Platform catalog.

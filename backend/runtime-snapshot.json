@@ -13309,7 +13309,7 @@
     "backend/vendor/main/courseware-media-contracts.ts": "139298285f2536499c9cde45cd03df0d917247c035b94ae11fed9a0ce9fbba01",
     "backend/vendor/main/courseware-media-scope.ts": "76811b49d824e353891cd422f7aae87c2a23f15a4c1ba43764c877c2ee70ca65",
     "backend/vendor/main/courseware-media-transport.ts": "5d8d18cb6067a39f7e45f1978c45c323998d89d00c5cb8994529cf3d0b84c8fe",
-    "backend/vendor/main/courseware-media.ts": "c05077c56cf4ac4540a3b309a5f8dcca6e4c25fc6e313dfab5add593a4986c3b",
+    "backend/vendor/main/courseware-media.ts": "03f3ee641c18e17afdbd9a67e7f59ea40899e8adfa38e9b046ce9b66bd1bac40",
     "backend/vendor/main/courseware-music-media.ts": "bc66330c8237163abad1d99d40714d2d43bff0b072692ba01bf3c9c0e816094b",
     "backend/vendor/main/courseware-music-request.ts": "e10238811f58cd2542b1de78fa90517b46a991a6f3cb30f485517c6b156577ec",
     "backend/vendor/main/courseware-narration-batch.ts": "261a5a771f6b1907a663c2d0e53efa7110f188e82eeb7f321d2aefbd51c42e91",
