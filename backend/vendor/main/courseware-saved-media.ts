@@ -147,7 +147,7 @@ export class CoursewareSavedMedia {
           }
         }
         const models = input.kind === "video" ? embedded ? nativeVideo?.models : await this.auth.coursewareMedia.video.models()
-          : input.kind === "tts" ? embedded ? native?.models : await this.auth.coursewareMedia.getTtsModels()
+          : input.kind === "tts" ? embedded ? native?.models : await this.auth.coursewareMedia.getTtsModels(undefined, project.educationContext)
           : input.kind === "music" ? embedded ? nativeMusic?.models : await music.models({ sessionId }) : undefined;
         await saved.check(); principal.assertCurrent();
         const originals = [...unresolvedOriginals, ...(native?.unresolvedOriginals.filter(job => !assessmentNumbers.has(job.pageNumber)) ?? []), ...(nativeVideo?.unresolvedOriginals ?? []), ...(nativeMusic?.unresolvedOriginals ?? [])];

@@ -69,10 +69,11 @@ test('question TTS reuses the paid order after a lost save, verifies the file an
   saved.classroom.scenes=saved.classroom.scenes.slice(0,1);
   const bytes=Buffer.from('test audio'),sha256=createHash('sha256').update(bytes).digest('hex');
   let submitted=0, loseWrite=true, catalogReads=0;
+  let model={model:'doubao-tts',voices:['zh_female_yingyujiaoxue_uranus_bigtts']};
   const orders=new Map();
   const input={workspace,sessionId:'session',repair:false,check(){},decode:async()=>800,
     auth:{getCoursewarePrincipal:()=>({key:'account',assertCurrent(){}}),coursewareMedia:{
-      getTtsModels:async()=>{catalogReads++;return [{model:'tts',voices:['voice']}]},
+      getTtsModels:async()=>{catalogReads++;return [model]},
       getTtsQuote:async()=>({}),findTts:async ref=>orders.get(ref.idempotencyKey),
       submitConfirmedTts:async(key,request,_quote,_sig,_pid,check,admit)=>{
         check();await admit();assert.equal(request.input,'Which shape?');submitted++;
@@ -88,6 +89,7 @@ test('question TTS reuses the paid order after a lost save, verifies the file an
     }}};
   assert.equal((await classroomQuestionAudio(saved,input)).missing.length,1);assert.equal(catalogReads,0);
   input.repair=true;await assert.rejects(classroomQuestionAudio(saved,input),/concurrent change/);
+  model={model:'tts-doubao-v2',voices:['zh_male_tiancaitongsheng_uranus_bigtts']};
   await classroomQuestionAudio(saved,input);assert.equal(submitted,1);
   input.repair=false;assert.deepEqual((await classroomQuestionAudio(saved,input)).missing,[]);
   const speech=saved.classroom.scenes[0].actions[0];

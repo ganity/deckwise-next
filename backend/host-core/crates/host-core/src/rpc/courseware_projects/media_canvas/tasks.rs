@@ -24,6 +24,7 @@ struct Params {
     draft_id: Option<String>,
     expected_draft_revision: Option<u64>,
     model: Option<String>,
+    parameters: Option<Value>,
     task_ref: Option<TaskRef>,
     asset: Option<ImageAsset>,
     bytes_base64: Option<String>,
@@ -69,13 +70,8 @@ fn hash(value: &str) -> bool {
 
 impl Intent {
     fn validate(&self) -> Result<(), JsonRpcError> {
-        if self.phase == Phase::Rejected
-            && !self
-                .submission_scope
-                .as_ref()
-                .is_some_and(|scope| scope.team_project_id.is_some())
-        {
-            return Err(invalid("Rejected request has no team scope"));
+        if self.phase == Phase::Rejected && self.submission_scope.is_none() {
+            return Err(invalid("Rejected request has no submission scope"));
         }
         let sample = Document {
             version: 1,
@@ -249,13 +245,18 @@ pub(super) async fn handle(
 ) -> Result<Value, JsonRpcError> {
     let mut fields = vec!["sessionId", "principalKey"];
     match method {
-        "courseware.mediaCanvas.image.prepare" => fields.extend([
+        "courseware.mediaCanvas.image.prepare" => {
+            fields.extend([
             "intentId",
             "expectedRevision",
             "draftId",
             "expectedDraftRevision",
             "model",
-        ]),
+            ]);
+            if params.get("parameters").is_some() {
+                fields.push("parameters");
+            }
+        }
         "courseware.mediaCanvas.image.list" => {}
         "courseware.mediaCanvas.image.reference.import" =>
             fields.extend(["bytesBase64", "mimeType", "width", "height"]),
@@ -398,15 +399,30 @@ pub(super) async fn handle(
         {
             return Err(invalid("Reference images must be at most 8 MiB each and 12 MiB total"));
         }
+        let existing = intents.iter().find(|intent| intent.intent_id == intent_id);
+        if let Some(parameters) = p.parameters.as_ref() {
+            if !parameters.as_object().is_some_and(|object| !object.is_empty() && object.iter().all(|(key, value)|
+                matches!(key.as_str(), "size" | "image_size" | "resolution" | "aspect_ratio")
+                    && value.as_str().is_some_and(|value| !value.is_empty() && value.len() <= 32 && !value.chars().any(char::is_control))
+            )) {
+                return Err(invalid("Invalid canvas image output settings"));
+            }
+            if existing.is_some_and(|intent| intent.request.parameters.as_ref() != Some(parameters)) {
+                return Err(conflict());
+            }
+        }
+        let parameters = p.parameters.or_else(|| existing
+            .map(|intent| intent.request.parameters.clone())
+            .unwrap_or_else(|| if creative.is_some() { None } else { Some(ImageRequest::default_parameters(false)) }));
         let request = ImageRequest {
-            parameters: Some(ImageRequest::default_parameters(false)),
+            parameters,
             kind: "image".into(),
             model,
             input: draft.prompt.clone(),
             reference_image: if references.len() == 1 { references.pop() } else { None },
             reference_images: references,
         };
-        if let Some(existing) = intents.iter().find(|intent| intent.intent_id == intent_id) {
+        if let Some(existing) = existing {
             if existing.draft.id != draft.id
                 || existing.draft.revision != draft.revision
                 || existing.request_hash != request.hash()
@@ -517,7 +533,7 @@ pub(super) async fn handle(
             || !intent
                 .submission_scope
                 .as_ref()
-                .is_some_and(|scope| scope.team_project_id.is_some())
+                .is_some_and(|scope| creative.is_some() || scope.team_project_id.is_some())
         {
             return Err(conflict());
         }

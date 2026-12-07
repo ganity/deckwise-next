@@ -33,6 +33,19 @@ const exact = (v: unknown, required: string[], optional: string[] = []): v is Re
 const id = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9._-]{1,128}$/u.test(v) && v !== "." && v !== "..";
 const integer = (v: unknown, max: number): v is number => Number.isSafeInteger(v) && Number(v) >= 0 && Number(v) <= max;
 const invalid = () => new Error("COURSEWARE_MEDIA_INVALID_RESPONSE");
+export const validCanvasResolutions = (value: unknown) => Array.isArray(value) && value.length > 0 &&
+  value.length <= 8 && value.every(item => typeof item === "string" && /^(?:\d+(?:\.\d)?K|\d{3,4}p)$/u.test(item));
+export const validCanvasRatios = (value: unknown) => Array.isArray(value) && value.length > 0 &&
+  value.length <= 20 && value.every(item => typeof item === "string" && /^(?:adaptive|[1-9]\d?:[1-9]\d?)$/u.test(item));
+export function validCanvasImageOptions(value: unknown) {
+  if (!exact(value, ["resolutions","sizeKey"], ["ratios","dimensionsKey","customSize"]) ||
+      !validCanvasResolutions(value.resolutions) || !["resolution","image_size","size"].includes(String(value.sizeKey)) ||
+      (value.ratios !== undefined && !validCanvasRatios(value.ratios)) ||
+      (value.dimensionsKey !== undefined && value.dimensionsKey !== "image_size")) return false;
+  const options = value.customSize;
+  return options === undefined || (exact(options, ["minPixels","maxPixels","maxAspect","step","maxSide"]) &&
+    Object.values(options).every(item => integer(item, 100_000_000) && item > 0));
+}
 
 export function mediaQuote<K extends MediaKind>(value: unknown, model: string, kind: K): MediaQuote<K> {
   if (!exact(value, ["version", "kind", "model", "priceVersion", "maxPoints", "maxChars", "expiresAt", "quoteToken"]) ||

@@ -35,7 +35,7 @@ export class CoursewareNativeAudio {
       if (!canDispatch()) throw new Error("Native media operation cancelled");
     };
     await check();
-    if (operation === "tts:models") { const models = await this.auth.coursewareMedia.getTtsModels(); await check(); return models; }
+    if (operation === "tts:models") { const models = await this.auth.coursewareMedia.getTtsModels(undefined, view.project.educationContext); await check(); return models; }
     const key = "task:native-" + digest(sessionId + ":" + view.project.projectId);
     let journal = await host.call<Journal | null>("courseware.mediaRelay.read", { principalKey: principal.key, key });
     let intents = journal?.value.intents ?? [];
@@ -94,7 +94,7 @@ export class CoursewareNativeAudio {
     if (!intent) throw Object.assign(new Error("Speech receipt was not found on the selected page"), { code: "COURSEWARE_TTS_RECEIPT_NOT_FOUND" });
     if (operation === "tts:quote") {
       if (intent.phase !== "prepared" || !currentIntent(intent)) throw new Error("Native speech task is stale");
-      const quote = await this.auth.coursewareMedia.getTtsQuote(intent.request.model); await check();
+      const quote = await this.auth.coursewareMedia.getTtsQuote(intent.request.model, intent.request.voice); await check();
       if (intent.request.input.length > quote.maxChars) throw new Error("Narration exceeds model limit");
       for (const [id, offer] of this.quotes) if (Date.parse(offer.quote.expiresAt) <= Date.now()) this.quotes.delete(id);
       if (this.quotes.size >= 1000) throw new Error("Too many unconfirmed native speech quotes");

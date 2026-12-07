@@ -1,6 +1,6 @@
 import { isCoursewareSpeechTrigger, rebaseSpeechTrigger, type CoursewareSpeechTrigger } from './courseware-speech-trigger.js';
 import { isCoursewareQuestionResponse } from "./courseware-question.js";
-import type { CoursewareBuildRef, CoursewareProject, CoursewareSnapshot } from "./courseware-contract.js";
+import type { CoursewareBuildRef, CoursewareEducationContext, CoursewareProject, CoursewareSnapshot } from "./courseware-contract.js";
 import { isCoursewareProject, isTeachingWrite } from "./courseware-contract.js";
 import type { CoursewareChatChange, CoursewareSourceChange } from "./courseware-source-change.js";
 
@@ -283,6 +283,24 @@ export type CoursewareStyleReview = {
 };
 
 export type CoursewareTtsModel = { model: string; voices: string[]; providerDefaultVoice: boolean };
+export const COURSEWARE_DOUBAO_TTS_V2 = "tts-doubao-v2";
+const TIANCAI_VOICE = "zh_male_tiancaitongsheng_uranus_bigtts";
+const TINA_VOICE = "zh_female_yingyujiaoxue_uranus_bigtts";
+const COURSEWARE_TTS_VOICE_NAMES = new Map([
+  [TIANCAI_VOICE, "天才童声 2.0"],
+  [TINA_VOICE, "Tina 老师 2.0"],
+]);
+
+export function coursewareDoubaoVoices(education?: CoursewareEducationContext): string[] {
+  const preferred = education?.schoolStage?.trim().toUpperCase() === "KINDERGARTEN"
+    && education.subject?.trim().toUpperCase() === "ENGLISH" ? TINA_VOICE : TIANCAI_VOICE;
+  return [preferred, ...[...COURSEWARE_TTS_VOICE_NAMES.keys()].filter(id => id !== preferred)];
+}
+
+export function coursewareTtsVoiceName(id: string): string {
+  return COURSEWARE_TTS_VOICE_NAMES.get(id) ?? id;
+}
+
 export type CoursewareTtsQuoteView = { quoteId: string; intentId: string; model: string; voice: string | null;
   maxPoints: number; maxChars: number; expiresAt: string };
 

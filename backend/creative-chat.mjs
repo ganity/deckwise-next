@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { compileReferencePrompt } from './generation-references.ts';
+import { compileReferencePrompt, imageOutput } from './generation-references.ts';
 import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -7,8 +7,15 @@ import { join } from 'node:path';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const kinds=['image','video','music'];
 const incompatibleBilling='COURSEWARE_MEDIA_SUCCESS_BILLING_UNAVAILABLE';
+const invalidImageRequest='COURSEWARE_MEDIA_PLATFORM_46001';
+const imageErrors={
+  [invalidImageRequest]:'网关拒绝了图片请求（46001）。请检查所选模型和参考图。',
+  COURSEWARE_MEDIA_HTTP_422:'图片网关拒绝了提交（422）。请检查网关版本和提交参数。',
+  COURSEWARE_MEDIA_PLATFORM_46010:'图片网关或计费服务暂不可用。如果本轮已经提交，可查询原订单。',
+  COURSEWARE_MEDIA_PLATFORM_46016:'图片网关尚未启用画布计费。请管理员在 LLM-HA 的「计费」页启用后重试。',
+};
 const creativeError=(error,kind)=>error===incompatibleBilling?'图片网关尚未升级到成功后扣费，这轮没有下单。升级后可重新生成。':
-  kind==='image'&&error==='COURSEWARE_MEDIA_HTTP_422'?'图片网关拒绝了提交（422）。请等待网关修复后再生成。':error;
+  kind==='image'&&Object.hasOwn(imageErrors,error)?imageErrors[error]:error;
 function candidateId(song){
   const id=song.result?.custom_id??song.result?.customId;
   return typeof id==='string'||Number.isSafeInteger(id)?String(id):undefined;
@@ -115,8 +122,34 @@ export function creativeChat(directory, auth, core, services) {
   function remember(id, requestId, input) {
     const scope=authorize(id,true);
     if(!uuid.test(requestId)||typeof input.text!=='string'||!input.text.trim()||input.text.length>4000||
-        !kinds.includes(input.mode)||!Array.isArray(input.references)||input.references.length>8)
+        !(input.mode==='agent'||kinds.includes(input.mode))||!Array.isArray(input.references)||input.references.length>8)
       throw Error('无效创作消息');
+    if(input.mode==='agent'){
+      for(const kind of ['image','video']){
+        const settings=input.agentSettings?.[kind];
+        if(settings===undefined)continue;
+        if(!settings||typeof settings!=='object'||Array.isArray(settings)||
+            settings.model!==undefined&&(typeof settings.model!=='string'||settings.model.length>256))
+          throw Error('无效的创作设置');
+        if(kind==='image'&&settings.imageFormat!==undefined){
+          const {imageFormat}=settings;
+          if(!imageFormat||typeof imageFormat!=='object'||Array.isArray(imageFormat)||
+              Object.values(imageFormat).some(value=>typeof value!=='string'||value.length>24))
+            throw Error('无效的图片尺寸');
+        }
+        if(kind==='video'&&(settings.durationSeconds!==undefined&&!Number.isSafeInteger(settings.durationSeconds)||
+            settings.ratio!==undefined&&typeof settings.ratio!=='string'||
+            settings.resolution!==undefined&&typeof settings.resolution!=='string'))
+          throw Error('无效的视频设置');
+      }
+      if(input.source&&(!uuid.test(input.source)||!getRound.get(id,input.source)?.order_json))throw Error('找不到所引用的作品');
+    }
+    if(input.frameRoles!==undefined&&(
+        input.mode!=='video'||input.source||input.extendVideo||input.editVideo||
+        !Array.isArray(input.frameRoles)||input.frameRoles.length!==input.references.length||
+        input.frameRoles[0]!=='first_frame'||input.frameRoles.length>2||
+        (input.frameRoles.length===2&&input.frameRoles[1]!=='last_frame')||
+        input.references.some(ref=>ref?.kind!=='image')))throw Error('请选择首帧，尾帧可选');
     for(const ref of input.references){
       if(!ref||ref.role!==undefined&&ref.role!=='appearance'||ref.number!==undefined&&(!Number.isSafeInteger(ref.number)||ref.number<1)||typeof ref.assetId!=='string'||ref.assetId.length>160||typeof ref.label!=='string'||!ref.label.trim()||
           ref.label.length>200||typeof ref.revision!=='string'||ref.revision.length>128||!['image','video','audio'].includes(ref.kind))
@@ -144,8 +177,13 @@ export function creativeChat(directory, auth, core, services) {
     const image=(await services.owner(id)).canvasImages;
     const args={sessionId:id,intentId:key};
     const cached=await image.local(args);
-    if(cached?.asset)return cached;
-    let job=await image.status(args);
+    let job=cached?.asset?cached:await image.status(args);
+    if(job.phase==='submitted'){
+      const row=getRound.get(id,key);
+      const order=JSON.parse(row?.order_json??'null');
+      if(order?.kind==='image'&&!order.submitted)
+        db.query('UPDATE creative_rounds SET order_json=?,error=NULL WHERE seq=?').run(JSON.stringify({...order,submitted:true}),row.seq);
+    }
     if(!job.asset&&job.task?.state==='ready'){
       job=(await image.archive(args)).image;
     }
@@ -262,12 +300,12 @@ export function creativeChat(directory, auth, core, services) {
       const localImage=kind==='image'?await owner.canvasImages.local(imageArgs):null;
       async function submitImage(){
         const status=localImage?.phase==='submission-unknown'?await owner.canvasImages.status(imageArgs):localImage;
-        if(status?.phase==='submission-unknown')throw Error('正在核对原图片订单，尚未收到网关回执');
-        if(status?.phase==='rejected')throw Error('原图片订单已被拒绝');
+        if(status?.phase==='submission-unknown')throw Error(row.error===invalidImageRequest?row.error:'网关暂未返回原图片订单的回执');
+        if(status?.phase==='rejected')throw Error(row.error===invalidImageRequest?row.error:'原图片订单已被拒绝');
         if(status?.phase==='submitted')return;
         allowNewOrders();
         const {quoteId}=await owner.canvasImages.quote(imageArgs);
-        const result=await owner.canvasImages.submitConfirmed({...imageArgs,quoteId});
+        const result=await owner.canvasImages.submitConfirmed({...imageArgs,quoteId},true);
         if(result.phase!=='submitted')throw Error(result.phase==='rejected'?'原图片订单已被拒绝':'正在核对原图片订单');
       }
       if(savedOrder){
@@ -355,6 +393,10 @@ export function creativeChat(directory, auth, core, services) {
           if(uses.length)prompt=uses.join('；')+'。'+prompt;
         }
       }
+      if(kind==='image'&&proposal.action!=='repeat'&&/@图片[0-9]+/u.test(input.text)&&
+          input.references.every(ref=>Number.isSafeInteger(ref.number))){
+        prompt=compileReferencePrompt(input.text,references);
+      }
       if(kind==='image'&&references.length>1&&references.some(ref=>ref.role)&&!(proposal.action==='repeat'&&prompt===inherited?.prompt)){
         const roles=references.map((ref,index)=>ref.role==='base'?'图'+(index+1)+'是待修改的底图':
           ref.role==='appearance'?'图'+(index+1)+'仅用于参考角色外观':'图'+(index+1)+'是辅助参考图');
@@ -363,32 +405,58 @@ export function creativeChat(directory, auth, core, services) {
       const models=kind==='image'?await owner.canvasImages.models({sessionId:id}):
         kind==='video'?await service.run(id,'models'):(await service.run(id,'models')).generation.map(model=>({model}));
       const extendVideo=kind==='video'&&proposal.action==='extend';
+      const frameRoles=kind==='video'?(input.frameRoles??inherited?.frameRoles):undefined;
       const audioOnly=references.length>0&&references.every(ref=>ref.kind==='audio');
       if(extendVideo&&(sourceOrder?.kind!=='video'||references.length!==1||references[0].kind!=='video'))
         throw Error('续长需要一段原视频');
       if(editVideo&&(sourceOrder?.kind!=='video'||references.length!==1||references[0].kind!=='video'))
         throw Error('编辑需要一段原视频');
-      const available=models.filter(model=>editVideo?model.supportsVideoEdit:extendVideo?model.supportsVideoExtension:!references.length||(kind==='video'
+      const available=models.filter(model=>editVideo?model.supportsVideoEdit:extendVideo?model.supportsVideoExtension:frameRoles?model.supportsFirstLastFrames:!references.length||(kind==='video'
         ? (audioOnly?model.supportsAudioOnlyReference:model.supportsMultimodalReference) || references.length===1&&(
           references[0].kind==='image'&&model.supportsReferenceImage || references[0].kind==='video'&&model.supportsVideoReference)
         :model.supportsReferenceImage));
-      const wanted=savedOrder?.model||proposal.model||(kind===input.mode?input.model:undefined)||inherited?.model;
+      const agentSettings=input.mode==='agent'&&proposal.action!=='repeat'?input.agentSettings?.[kind]:undefined;
+      const explicitVideo=kind==='video'&&input.mode===kind&&(input.frameRoles||input.videoOptionsSelected===true);
+      const explicitSettings=kind===input.mode&&(input.imageParameters||explicitVideo);
+      const wanted=savedOrder?.model||(explicitSettings?input.model:undefined)||proposal.model||agentSettings?.model||(kind===input.mode?input.model:undefined)||inherited?.model;
       const selected=wanted?available.find(model=>model.model===wanted):available[0];
       if(wanted&&!selected)throw Error('所选模型 '+wanted+' 不支持这组输入，请选择其他模型');
       if(!selected)throw Error('当前没有支持这组素材的模型');
-      const durationSeconds=editVideo?30:proposal.durationSeconds??inherited?.durationSeconds??input.durationSeconds??5;
+      const durationSeconds=editVideo?30:(explicitVideo?input.durationSeconds:proposal.durationSeconds)??agentSettings?.durationSeconds??inherited?.durationSeconds??input.durationSeconds??5;
       const mxapiVideo=kind==='video'&&selected.model.startsWith('mxapi-');
       const measured=kind==='video'&&(!mxapiVideo||editVideo);
       const operation=editVideo?'edit':extendVideo?'extend':undefined;
       if(kind==='video'&&(!Number.isSafeInteger(durationSeconds)||durationSeconds<4||durationSeconds>(selected.maxDurationSeconds??30)))
         throw Error('视频时长超出所选模型的范围');
-      const ratio=operation?'adaptive':proposal.ratio??inherited?.ratio??input.ratio;
+      const ratio=operation||frameRoles&&selected.framesRequireAdaptiveRatio?'adaptive':
+        (explicitVideo?input.ratio:proposal.ratio)??agentSettings?.ratio??inherited?.ratio??input.ratio;
+      if(input.mode==='agent'&&kind==='video'&&ratio&&selected.videoRatios&&!selected.videoRatios.includes(ratio)&&!operation&&!(frameRoles&&selected.framesRequireAdaptiveRatio))
+        throw Error('所选模型不支持该视频比例');
+      const resolution=kind==='video'&&!operation?(proposal.resolution??agentSettings?.resolution??input.resolution??inherited?.resolution):undefined;
+      if(resolution!==undefined&&!selected.videoResolutions?.includes(resolution))throw Error('所选模型不支持该视频分辨率');
+      let imageParameters=kind==='image'?(input.imageParameters??inherited?.imageParameters):undefined;
+      if(kind==='image'&&input.mode==='agent'&&proposal.action!=='repeat'){
+        const options=selected.imageOptions;
+        const requestedRatio=proposal.ratio;
+        const requestedResolution=proposal.resolution;
+        if(requestedRatio&&requestedRatio!=='adaptive'&&!options?.ratios?.includes(requestedRatio))
+          throw Error('所选模型未提供该图片比例');
+        if(requestedResolution&&!options?.resolutions.includes(requestedResolution))
+          throw Error('所选模型未提供该图片分辨率');
+        const format=agentSettings?.imageFormat;
+        const sizes=imageOutput(options,requestedRatio||requestedResolution?{
+          ratio:requestedRatio??format?.ratio,resolution:requestedResolution??format?.resolution,
+        }:format);
+        if(sizes.error)throw Error(sizes.error);
+        imageParameters=sizes.parameters;
+      }
       const instrumental=inherited?.instrumental??input.instrumental??true, lyrics=inherited?.lyrics??input.lyrics;
       const page=proposal.page??(proposal.action==='new'?undefined:sourceOrder?.page);
       if(page!==undefined&&(!Number.isSafeInteger(page)||page<1||page>500))throw Error('无效的创作页码');
       const pageName=proposal.pageName??sourceOrder?.pageName;
       if(pageName!==undefined&&(typeof pageName!=='string'||pageName.length>80))throw Error('无效的创作页名');
-      const order={key:requestId,kind,prompt,model:selected.model,source:proposal.source,action:proposal.action,references,durationSeconds,ratio,instrumental,lyrics,extend,page,pageName};
+      const order={key:requestId,kind,prompt,model:selected.model,source:proposal.source,action:proposal.action,references,
+        durationSeconds,ratio:input.mode==='agent'&&kind!=='video'?undefined:ratio,instrumental,lyrics,extend,page,pageName,resolution,frameRoles,imageParameters};
       const prepareDraft=async()=>{
         const canvas=await owner.canvas.run(id,'get',{});
         const document={...(canvas.document??{version:1,projectId:canvas.projectId,revision:0,viewport:{x:0,y:0,zoom:1},drafts:[]})};
@@ -406,17 +474,19 @@ export function creativeChat(directory, auth, core, services) {
         db.query('UPDATE creative_rounds SET order_json=?,error=NULL WHERE seq=?').run(JSON.stringify(order),row.seq);
         if(!localImage){
           const args=await prepareDraft();
-          const {phase}=await owner.canvasImages.prepare({...args,...imageArgs});
+          const {phase}=await owner.canvasImages.prepare({...args,...imageArgs,...(imageParameters?{parameters:imageParameters}:{})});
           if(phase!=='prepared')throw Error('图片订单状态已改变');
         }
         await submitImage();
       }else{
         const args=await prepareDraft();
         const referenceVideoSeconds=Math.ceil(references.reduce((sum,ref)=>sum+(ref.kind==='video'?ref.durationMs??0:0),0)/1000);
-        const quote=await service.run(id,'quote',kind==='video'?{model:order.model,durationSeconds,referenceVideoSeconds,measured,operation}:{operation:'generate',model:order.model});
+        const quote=await service.run(id,'quote',kind==='video'?{model:order.model,durationSeconds,referenceVideoSeconds,measured,operation,
+          ...(resolution?{resolution}:{})}:{operation:'generate',model:order.model});
         if(measured&&!/-v2-[0-9]+$/u.test(quote.priceVersion))throw Error('视频服务尚未启用按实际时长结算');
         db.query('UPDATE creative_rounds SET order_json=?,error=NULL WHERE seq=?').run(JSON.stringify(order),row.seq);
-        await service.run(id,'submit',{...args,key:requestId,quote,...(kind==='video'?{durationSeconds,ratio,measured,operation}:
+        await service.run(id,'submit',{...args,key:requestId,quote,...(kind==='video'?{durationSeconds,ratio,measured,operation,
+          ...(resolution?{resolution}:{}),...(frameRoles?{frameRoles}:{})}:
           {operation:'generate',instrumental,extend,...(!instrumental&&lyrics?{lyrics,tags:prompt}:{})})});
       }
       const committed={...order,submitted:true};
@@ -433,7 +503,22 @@ export function creativeChat(directory, auth, core, services) {
     return task;
   }
 
-  return {authorize, check, allowNewOrders, hasSession, projectList, create, chat, remember, rounds, context, imageJobs, generate, archivedImage, clarify, choose,
+  async function generateBatch(id,requestId,input,count,proposal){
+    if(!uuid.test(requestId)||!Number.isSafeInteger(count)||count<2||count>4||
+        !['video','image'].includes(input.mode)||input.editVideo||input.extendVideo)throw Error('生成数量必须为 1 至 4');
+    const keys=db.transaction(()=>{
+      return Array.from({length:count},(_,index)=>{
+        const digest=createHash('sha256').update(requestId+':'+index).digest('hex');
+        const key=index===0?requestId:[digest.slice(0,8),digest.slice(8,12),digest.slice(12,16),digest.slice(16,20),digest.slice(20,32)].join('-');
+        const row=remember(id,key,{...input,natural:false,batch:{index:index+1,count}});
+        if(!row.proposal)db.query('UPDATE creative_rounds SET proposal=? WHERE seq=?').run(JSON.stringify(proposal),row.seq);
+        return key;
+      });
+    })();
+    return Promise.allSettled(keys.map(key=>generate(id,key,proposal)));
+  }
+
+  return {authorize, check, allowNewOrders, hasSession, projectList, create, chat, remember, rounds, context, imageJobs, generate, generateBatch, archivedImage, clarify, choose,
     resume(id){
       if(closing||active.has(id))return;
       const pending=db.query(`SELECT request,proposal FROM creative_rounds WHERE owner=? AND proposal IS NOT NULL AND (json_extract(proposal,'$.choices') IS NULL OR json_extract(proposal,'$.choice') IS NOT NULL)

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CoursewareTaskRef } from "@pi-desktop/shared";
 import type { CoursewareImageReference } from "./courseware-media";
-import { mediaQuote, validReadyMediaFee, validMediaFee, taskRef, mediaModelDisplayHeaders, validMediaModelDisplayName, type MediaQuote } from "./courseware-media-contracts";
+import { mediaQuote, validReadyMediaFee, validMediaFee, taskRef, mediaModelDisplayHeaders, validMediaModelDisplayName, validCanvasRatios, validCanvasResolutions, type MediaQuote } from "./courseware-media-contracts";
 import { CoursewareMediaTransport } from "./courseware-media-transport";
 
 type VideoReference = { kind: "image" | "audio"; asset: Omit<CoursewareImageReference, "mimeType"> & { mimeType: string } }
@@ -93,27 +93,34 @@ function videoTask(value: unknown, expected: Pick<CoursewareTaskRef, "idempotenc
 
 /** User-authenticated llm-ha video tasks; only the Host downloads the supplier URL. */
 export class CoursewareVideoMediaClient extends CoursewareMediaTransport {
-  async models() {
+  async models(canvas = false) {
     const value = await this.gatewayJson("/courseware/media/models?kind=video", this.principal(), undefined, {
-      headers: { ...mediaModelDisplayHeaders, "X-Courseware-Video-References": "multimodal", "X-Courseware-Video-Edit": "1" },
+      headers: { ...mediaModelDisplayHeaders, "X-Courseware-Video-References": "multimodal", "X-Courseware-Video-Edit": "1",
+        ...(canvas ? {"X-Courseware-Canvas-Options":"1"} : {}) },
     });
     if (!Array.isArray(value) || value.length > 100 || value.some(row => !record(row) ||
       !/^[\w.-]{1,128}$/u.test(String(row.model)) || !Array.isArray(row.voices) || row.voices.length || row.providerDefaultVoice !== false ||
-      typeof row.supportsReferenceImage !== "boolean" || Object.keys(row).some(key => !["model","displayName","providerDefaultVoice","supportsReferenceImage","supportsVideoReference","supportsVideoExtension","supportsVideoEdit","supportsMultimodalReference","supportsAudioOnlyReference","maxDurationSeconds","voices"].includes(key)) ||
+      typeof row.supportsReferenceImage !== "boolean" || Object.keys(row).some(key => !["model","displayName","providerDefaultVoice","supportsReferenceImage","supportsVideoReference","supportsVideoExtension","supportsVideoEdit","supportsMultimodalReference","supportsAudioOnlyReference","maxDurationSeconds","voices",
+        ...(canvas ? ["supportsFirstLastFrames","framesRequireAdaptiveRatio","videoRatios","videoResolutions"] : [])].includes(key)) ||
       !validMediaModelDisplayName(row.displayName) ||
       (row.supportsVideoReference !== undefined && typeof row.supportsVideoReference !== "boolean") ||
       (row.supportsVideoExtension !== undefined && typeof row.supportsVideoExtension !== "boolean") ||
       (row.supportsVideoEdit !== undefined && typeof row.supportsVideoEdit !== "boolean") ||
       (row.supportsAudioOnlyReference !== undefined && typeof row.supportsAudioOnlyReference !== "boolean") ||
       (row.supportsMultimodalReference !== undefined && typeof row.supportsMultimodalReference !== "boolean") ||
+      (row.supportsFirstLastFrames !== undefined && typeof row.supportsFirstLastFrames !== "boolean") ||
+      (row.framesRequireAdaptiveRatio !== undefined && typeof row.framesRequireAdaptiveRatio !== "boolean") ||
+      (row.videoRatios !== undefined && !validCanvasRatios(row.videoRatios)) ||
+      (row.videoResolutions !== undefined && !validCanvasResolutions(row.videoResolutions)) ||
       (row.maxDurationSeconds !== undefined && row.maxDurationSeconds !== 15 && row.maxDurationSeconds !== 30)) ||
       new Set(value.map(row => row.model)).size !== value.length) throw invalid();
-    return value as Array<{ model: string; displayName?: string; voices: string[]; providerDefaultVoice: false; supportsReferenceImage: boolean; supportsVideoReference?: boolean; supportsVideoExtension?: boolean; supportsVideoEdit?: boolean; supportsMultimodalReference?: boolean; supportsAudioOnlyReference?: boolean; maxDurationSeconds?: number }>;
+    return value as Array<{ model: string; displayName?: string; voices: string[]; providerDefaultVoice: false; supportsReferenceImage: boolean; supportsVideoReference?: boolean; supportsVideoExtension?: boolean; supportsVideoEdit?: boolean; supportsMultimodalReference?: boolean; supportsAudioOnlyReference?: boolean; maxDurationSeconds?: number; supportsFirstLastFrames?: boolean; framesRequireAdaptiveRatio?: boolean; videoRatios?: string[]; videoResolutions?: string[] }>;
   }
-  async quote(model: string, durationSeconds = 5, referenceVideoSeconds = 0, measured = false, videoEdit = false) {
+  async quote(model: string, durationSeconds = 5, referenceVideoSeconds = 0, measured = false, videoEdit = false, resolution?: string) {
     if (!/^[\w.-]{1,128}$/u.test(model)) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
     if (!Number.isInteger(durationSeconds) || durationSeconds < 4 || durationSeconds > 30 || !Number.isInteger(referenceVideoSeconds) || referenceVideoSeconds < 0 || referenceVideoSeconds > 15 || durationSeconds + referenceVideoSeconds > 30) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
-    return mediaQuote(await this.gatewayJson(`/courseware/media/models/${model}/quote?kind=video&durationSeconds=${durationSeconds}${referenceVideoSeconds ? `&referenceVideoSeconds=${referenceVideoSeconds}` : ""}${measured ? "&measuredVideo=true" : ""}${videoEdit ? "&videoEdit=true" : ""}`, this.principal()), model, "video");
+    if (resolution !== undefined && !validCanvasResolutions([resolution])) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
+    return mediaQuote(await this.gatewayJson(`/courseware/media/models/${model}/quote?kind=video&durationSeconds=${durationSeconds}${referenceVideoSeconds ? `&referenceVideoSeconds=${referenceVideoSeconds}` : ""}${measured ? "&measuredVideo=true" : ""}${videoEdit ? "&videoEdit=true" : ""}${resolution ? `&resolution=${resolution}` : ""}`, this.principal()), model, "video");
   }
   async submit(key: string, input: VideoRequest, quote: MediaQuote<"video">, projectId?: string, check?: () => void | Promise<void>, admit?: () => Promise<string | undefined>, durationSeconds = 5, canvasBilling = false) {
     const body = videoRequest(input), confirmed = mediaQuote(quote, body.model, "video"), principal = this.principal();
@@ -123,8 +130,9 @@ export class CoursewareVideoMediaClient extends CoursewareMediaTransport {
         (projectId !== undefined && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(projectId))) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
     if (body.referenceImage && !(await this.models()).some(model => model.model === body.model && model.supportsReferenceImage))
       throw new Error("COURSEWARE_MEDIA_REFERENCE_UNSUPPORTED");
-    if (body.references && (!(await this.models()).some(model => model.model === body.model &&
-        (model.supportsMultimodalReference || (model.supportsVideoReference && body.references?.length === 1 && body.references[0].kind === "video"))) ||
+    if (body.references && (!(await this.models(!!body.parameters?.frameRoles)).some(model => model.model === body.model &&
+        (body.parameters?.frameRoles ? model.supportsFirstLastFrames : model.supportsMultimodalReference ||
+          (model.supportsVideoReference && body.references?.length === 1 && body.references[0].kind === "video"))) ||
         body.references.some(ref => "sha256" in ref && !ref.url?.startsWith("https://"))))
       throw new Error("COURSEWARE_MEDIA_REFERENCE_UNSUPPORTED");
     this.assertPrincipal(principal);

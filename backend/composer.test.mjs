@@ -314,6 +314,26 @@ test('prompt enhancement forwards a long draft to the configured model without t
  assert.equal(response.status,400);assert.ok(payload);const actual=payload.input.at(-1).content[0].text,expected=PROMPT_ENHANCEMENT_USER_PREFIX+draft;assert.equal(actual.length,expected.length);assert.equal(actual===expected,true,`first mismatch ${[...expected].findIndex((ch,i)=>ch!==actual[i])}`);
 });
 
+test('video prompt enhancement rewrites the draft and rejects altered media references',async t=>{
+ const {createServer}=await import('node:http');let payload,reply='镜头缓慢推近 @图片1，按 @视频2 的动作演出。';
+ const modelServer=createServer(async(req,res)=>{
+  const chunks=[];for await(const chunk of req)chunks.push(chunk);payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const chunk=(delta,finish_reason)=>({id:'video-prompt',object:'chat.completion.chunk',created:1,model:payload.model,choices:[{index:0,delta,finish_reason}]});
+  res.writeHead(200,{'content-type':'text/event-stream'});
+  res.end([chunk({role:'assistant',content:reply},null),chunk({},'stop')].map(value=>'data: '+JSON.stringify(value)+'\n\n').join('')+'data: [DONE]\n\n');
+ });
+ await new Promise(resolve=>modelServer.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>modelServer.close(resolve)));
+ const directory=await mkdtemp(join(root,'.tools/results/enhance-video-')),app=await startServer({port:0,directory});t.after(()=>app.close());
+ const {provider}=await app.core.call('providers.create',{name:'Local video prompt',type:'custom',protocol:'openai',baseUrl:'http://127.0.0.1:'+modelServer.address().port+'/v1',authKind:'api-key',apiStyle:'chat_completions',defaultModelId:'local-model',secretValue:'local-test-key'});
+ const draft='拍 @图片1，模仿 @视频2 的动作';
+ const enhance=()=>fetch(app.url+'/api/composer/enhance',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({purpose:'video',providerId:provider.id,modelId:'local-model',draft})});
+ const success=await enhance();assert.equal(success.status,200);assert.deepEqual(await success.json(),{enhancedDraft:reply});
+ assert.ok(payload.messages.some(message=>message.role==='system'&&message.content.includes('camera movement')));
+ assert.equal(payload.messages.at(-1).content,PROMPT_ENHANCEMENT_USER_PREFIX+draft);
+ reply='镜头缓慢推近 @图片1，按 @视频3 的动作演出。';
+ const rejected=await enhance();assert.equal(rejected.status,400);assert.match((await rejected.json()).error,/改动了素材引用/);
+});
+
 test('pasted bytes become isolated session attachments and invalid payloads are rejected',async()=>{
  const directory=await mkdtemp(join(root,'.tools/results/composer-paste-'));
  const result=await pasteComposerFiles(directory,'paste-one',[{name:'截图.png',data:Buffer.from('image bytes').toString('base64')}]);

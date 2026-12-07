@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { CoursewareNativeAudio, nativeChatAudio } from './domain.mjs';
+import { tmpdir } from 'node:os';
+import { CoursewareNativeAudio, DesktopAuthSession, nativeChatAudio } from './domain.mjs';
 
 function fixture() {
   const hash = value => createHash('sha256').update(value).digest('hex');
@@ -133,4 +134,58 @@ test('an explicitly retried failed receipt has only one successor', async () => 
   assert.equal((await f.command('refresh', args)).job.intentId, replacement.job.intentId);
   assert.deepEqual((await f.command('context', {})).jobs.map(job => job.intentId), [replacement.job.intentId]);
   assert.deepEqual(f.counts(), { saves: 0, submissions: 2, quotes: 2 });
+});
+
+test('managed TTS uses the DeckWise voice catalog and sends the chosen voice to LLM-HA', async t => {
+ const auth=new DesktopAuthSession({dataDir:tmpdir(),log(){}});
+ t.after(()=>auth.dispose());
+ const media=auth.coursewareMedia, principal={};
+ const model='tts-doubao-v2';
+ const child='zh_male_tiancaitongsheng_uranus_bigtts';
+ const tina='zh_female_yingyujiaoxue_uranus_bigtts';
+ const quotes=[], submissions=[];
+ Object.assign(media.options, {
+  getPrincipal:()=>principal,
+  resolveAccessToken:async()=> 'test-token',
+  async fetch(raw,init) {
+   const url=new URL(raw);
+   assert.match(url.pathname,/\/llm-ha\/v1\/courseware\/media\//);
+   let data;
+   if(url.pathname.endsWith('/models')) {
+    assert.equal(url.searchParams.get('kind'),'tts');
+    assert.equal(init.headers.get('x-courseware-tts-voice'),'client');
+    data=[{model,voices:[],providerDefaultVoice:false},
+      {model:'tts-doubao-tina',voices:[tina],providerDefaultVoice:true}];
+   } else if(url.pathname.endsWith('/quote')) {
+    assert.ok(url.pathname.endsWith('/'+model+'/quote'));
+    const voice=url.searchParams.get('voice');
+    quotes.push(voice);
+    const expiry=Math.ceil(Date.now()/1000)+60;
+    data={version:'courseware-media-quote-v1',kind:'tts',model,priceVersion:'gateway-tts-micro-3-40000000-6',
+      maxPoints:16,maxChars:4000,expiresAt:new Date(expiry*1000).toISOString(),quoteToken:expiry+'.'+'a'.repeat(43)};
+   } else {
+    assert.ok(url.pathname.endsWith('/tasks/confirmed'));
+    const {request,confirmation}=JSON.parse(init.body);
+    assert.equal(confirmation.chargeOnSuccess,true);
+    submissions.push(request.voice);
+    const canonical=[request.kind,request.model,request.input,request.voice].reduce((text,field)=>
+      text+':'+field.length+':'+field,'courseware-media-v1');
+    data={version:'courseware-media-v1',taskId:'gw-'+randomUUID(),idempotencyKey:init.headers.get('idempotency-key'),
+      requestHash:createHash('sha256').update(canonical).digest('hex'),kind:'tts',model,state:'submitting',
+      maxPoints:16,reservedPoints:0,feeState:'pending',actualPoints:null,receiptId:null,errorCode:null,assetRef:null};
+   }
+   return Response.json({code:200,data});
+  },
+ });
+ assert.deepEqual(await media.getTtsModels(),[{model,voices:[child,tina],providerDefaultVoice:false}]);
+ const [english]=await media.getTtsModels(undefined,{schoolStage:'kindergarten',subject:'English'});
+ assert.deepEqual(english.voices,[tina,child]);
+ await assert.rejects(media.getTtsQuote(model),/COURSEWARE_MEDIA_INVALID_REQUEST/);
+ for(const voice of [english.voices[0],'other_upstream_voice']){
+  const quote=await media.getTtsQuote(model,voice);
+  const task=await media.submitConfirmedTts(randomUUID(),{kind:'tts',model,voice,input:'Hello 小朋友'},quote);
+  assert.equal(task.feeState,'pending');
+ }
+ assert.deepEqual(quotes,[tina,'other_upstream_voice']);
+ assert.deepEqual(submissions,quotes);
 });

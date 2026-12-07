@@ -32,18 +32,24 @@ export function insertComposerAttachments(draft:ComposerDraft,files:Attachment[]
  const insertion=attached.map(file=>file.token).join(' ');
  return {...draft,text:draft.text.slice(0,selection.start)+insertion+draft.text.slice(selection.end),attachments:[...draft.attachments,...attached]};
 }
+export function createComposerCatalog(providers:()=>any[],onError:(message:string)=>void){
+ let mounted=true;cleanup(()=>{mounted=false;});
+ const catalogs=signal<Record<string,any[]>>({}),catalogLoads=new Map<string,{key:string}>();
+ const loadCatalogs=async()=>{
+  await Promise.all(providers().filter(item=>item.enabled&&(item.hasSecret||item.hasOauth||item.authKind==='none')).map(async provider=>{
+   const key=JSON.stringify(provider);if(catalogLoads.get(provider.id)?.key===key)return;const load={key};catalogLoads.set(provider.id,load);
+   try{const result=await rpc('providers.listModels',{providerId:provider.id});if(mounted&&catalogLoads.get(provider.id)===load)catalogs.set({...catalogs(),[provider.id]:result.models??[]});}
+   catch(error){if(catalogLoads.get(provider.id)===load){catalogLoads.delete(provider.id);if(mounted)onError(error instanceof Error?error.message:String(error));}}
+  }));
+ };
+ const metadata=(value:string)=>{const {providerId,modelId}=JSON.parse(value),provider=providers().find(item=>item.id===providerId);return provider?composerModelsForProvider(provider,catalogs()[provider.id]).find(item=>typeof modelId==='string'&&modelIdsMatch(item.modelId,modelId)):undefined;};
+ return {catalogs,loadCatalogs,metadata};
+}
+
 export function Composer(props:{workspacePath?:string;directories?:string[];onDirectories?:(paths:string[])=>void;onOpenDirectory?:(path:string)=>Promise<void>;draft:ComposerDraft;onChange:(draft:ComposerDraft)=>void;onAttach:(selection?:PasteSelection)=>Promise<void>;onVisualSettings?:(files:Attachment[],sessionId:string,selection?:PasteSelection)=>void|Promise<void>;createVisualSettingsSession?:()=>Promise<string>;onDropFiles?:(uris:string[],selection?:PasteSelection)=>Promise<void>;onPasteFiles?:(files:{name:string;data:string;mimeType?:string}[],selection?:PasteSelection)=>Promise<void>;onOpenAttachment?:(file:FileTarget)=>void;onSubmit:()=>Promise<void>;onPluginResult?:(result:any)=>void;onPluginComplete?:(text:string)=>void;onPluginError?:(message:string)=>void;onSteer?:()=>Promise<void>;onStop?:()=>void;configuration:any;providers:any[];onConfigure:(patch:any)=>Promise<void>;sessionId?:string;busy?:boolean;submissionBlocked?:boolean;disabled?:boolean;enterToSend?:boolean;largePasteThreshold?:number;home?:boolean;placeholderIndex?:number;modelLabel?:string;modelReady?:boolean;webSearchSupported?:boolean;managedSignedOut?:boolean;usage?:{input:number;output:number;contextTokens?:number;contextWindow?:number;latest?:{input:number;output:number;cacheRead?:number;cacheWrite?:number;reasoningTokens?:number};throughput?:number;throughputEstimated?:boolean;cacheRate?:number;toolCalls?:number;toolKinds?:number;toolTokens?:number;compaction?:{generation:number;summaryTokens:number}};contextUsageDisplay?:string;setRef?:(ref:InputRef)=>void;onError:(message:string)=>void}){
  const enhancementError=signal<{message:string;code:string}|null>(null);
  const attaching=signal(false),enhancing=signal(false),undo=signal<string|null>(null),composerWidth=signal(1000);let editVersion=0,mounted=true,inputRef:InputRef|undefined,composerRef:ViewRef|undefined,selection={start:0,end:0},unbindSteer:(()=>void)|undefined;cleanup(()=>{mounted=false;unbindSteer?.();});
- const catalogs=signal<Record<string,any[]>>({}),catalogLoads=new Map<string,{key:string}>();
- const loadCatalogs=async()=>{
-  await Promise.all(props.providers.filter(item=>item.enabled&&(item.hasSecret||item.hasOauth||item.authKind==='none')).map(async provider=>{
-   const key=JSON.stringify(provider);if(catalogLoads.get(provider.id)?.key===key)return;const load={key};catalogLoads.set(provider.id,load);
-   try{const result=await rpc('providers.listModels',{providerId:provider.id});if(mounted&&catalogLoads.get(provider.id)===load)catalogs.set({...catalogs(),[provider.id]:result.models??[]});}
-   catch(error){if(catalogLoads.get(provider.id)===load){catalogLoads.delete(provider.id);if(mounted)props.onError(error instanceof Error?error.message:String(error));}}
-  }));
- };
- const metadata=(value:string)=>{const {providerId,modelId}=JSON.parse(value),provider=props.providers.find(item=>item.id===providerId);return provider?composerModelsForProvider(provider,catalogs()[provider.id]).find(item=>typeof modelId==='string'&&modelIdsMatch(item.modelId,modelId)):undefined;};
+ const {catalogs,loadCatalogs,metadata}=createComposerCatalog(()=>props.providers,props.onError);
  const contentHeight=signal(0),nativeLineHeight=signal(21),focused=signal(false),caret=signal(0),composition=signal(false),dismissed=signal(''),fileIndex=signal<{path:string;kind:'file'|'dir'}[]>([]),fileIndexPath=signal(''),skills=signal<{id:string;name:string;description?:string;argumentHint?:string;kind?:'template'|'plugin'}[]>([]),skillsPath=signal(''),highlight=signal(0);let composing=false,indexLoadedAt=0,skillsLoadedAt=0;const completionLoads=new Map<string,Promise<any>>();
  const completionLoad=(key:string,url:string,body:object)=>{let pending=completionLoads.get(key);if(!pending){pending=request(url,body).finally(()=>completionLoads.delete(key));completionLoads.set(key,pending);}return pending;};
  const visualPick=signal<PasteSelection|null>(null);

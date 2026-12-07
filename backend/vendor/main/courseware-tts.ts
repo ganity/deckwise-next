@@ -101,7 +101,7 @@ export class CoursewareTtsCoordinator {
 
   async models(value: unknown) {
     const context = await this.context(payload(value, []));
-    const models = await this.auth.coursewareMedia.getTtsModels();
+    const models = await this.auth.coursewareMedia.getTtsModels(undefined, context.project.educationContext);
     await context.assertCurrent();
     return models;
   }
@@ -114,7 +114,7 @@ export class CoursewareTtsCoordinator {
         journal.intent.selection.expectedSourceRevision !== context.expectedSourceRevision ||
         journal.intent.selection.expectedTeachingRevision !== context.expectedTeachingRevision) throw new Error("COURSEWARE_TTS_STALE");
     assertNotOutline(context, journal.intent.selection.actionId);
-    const quote = await this.auth.coursewareMedia.getTtsQuote(journal.intent.selection.model);
+    const quote = await this.auth.coursewareMedia.getTtsQuote(journal.intent.request.model, journal.intent.request.voice);
     await context.assertCurrent();
     if (journal.intent.request.input.length > quote.maxChars) throw new Error("COURSEWARE_TTS_TEXT_TOO_LONG");
     for (const [key, saved] of this.quotes) {

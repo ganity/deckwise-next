@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { prepareMaicAssessmentSpeech } from "@pi-desktop/courseware-runtime/node";
+import { COURSEWARE_DOUBAO_TTS_V2, coursewareDoubaoVoices, type CoursewareEducationContext } from "@pi-desktop/shared";
 import type { ClassroomView } from "./courseware-classroom";
 import type { DesktopAuthSession } from "./auth-session";
 import { readClassroomAsset } from "./courseware-classroom-assets";
@@ -14,6 +15,7 @@ type Host = { call<T>(method: string, params: unknown): Promise<T> };
 export async function classroomQuestionAudio(saved: ClassroomView, input: {
   sessionId: string; workspace: string; host: Host; repair: boolean; check(): void;
   auth: Pick<DesktopAuthSession, "getCoursewarePrincipal" | "coursewareMedia">;
+  education?: CoursewareEducationContext;
   decode(bytes: Buffer): Promise<number>;
 }) {
   if (!saved.classroom || !saved.revision) throw new Error("Saved classroom questions unavailable");
@@ -35,20 +37,44 @@ export async function classroomQuestionAudio(saved: ClassroomView, input: {
   if (input.repair && missing.length) {
     const media = input.auth.coursewareMedia, principal = input.auth.getCoursewarePrincipal();
     const check = () => { input.check(); principal.assertCurrent(); };
-    const model = (await media.getTtsModels()).find(m => m.voices.length || m.providerDefaultVoice);
+    const model = (await media.getTtsModels(undefined, input.education)).find(m => m.voices.length || m.providerDefaultVoice);
     if (!model) throw new Error("没有可用的题干配音模型或音色");
     for (const { sceneId, speech } of missing) {
       check();
       const scope = { sessionId: input.sessionId, projectId: saved.projectId, expectedRevision: revision, expectedSourceRevision: saved.sourceRevision };
       const request: CoursewareTtsRequest = { kind: "tts", model: model.model, voice: model.voices[0] ?? null, input: speech.text };
-      const hash = requestHash(request);
-      const key = "maic-" + createHash("sha256").update(JSON.stringify([principal.key, saved.projectId, sceneId, speech.id, hash])).digest("hex");
-      const original = await media.findTts({ idempotencyKey: key, requestHash: hash }, undefined, model.model);
+      const reference = (candidate: CoursewareTtsRequest) => {
+        const hash = requestHash(candidate);
+        const key = "maic-" + createHash("sha256").update(JSON.stringify([principal.key, saved.projectId, sceneId, speech.id, hash])).digest("hex");
+        return { idempotencyKey: key, requestHash: hash };
+      };
+      let order = reference(request);
+      let original = await media.findTts(order, undefined, request.model);
+      if (!original && request.model === COURSEWARE_DOUBAO_TTS_V2) {
+        // Previous automatic readings may have been charged before their audio was saved to the classroom.
+        const [tiancai, tina] = coursewareDoubaoVoices();
+        const legacySelections = [
+          ["doubao-tts", tina],
+          ["doubao-tts", tiancai],
+          ["doubao-tts", "zh_female_vv_uranus_bigtts"],
+          ["tts-doubao-tiancai", tiancai],
+          ["tts-doubao-tina", tina],
+        ];
+        for (const [legacyModel, voice] of legacySelections) {
+          check();
+          const previous = reference({ ...request, model: legacyModel, voice });
+          original = await media.findTts(previous, undefined, legacyModel);
+          if (original) {
+            order = previous;
+            break;
+          }
+        }
+      }
       check();
-      let task = original ?? await media.submitConfirmedTts(key, request, await media.getTtsQuote(model.model), undefined, undefined, check, async () => {
+      let task = original ?? await media.submitConfirmedTts(order.idempotencyKey, request, await media.getTtsQuote(request.model, request.voice), undefined, undefined, check, async () => {
         check(); return coursewareMediaSubmissionProject(await input.host.call("courseware.classroom.mediaScope", scope), input.sessionId);
       });
-      const ref = { taskId: task.taskId, idempotencyKey: key, requestHash: hash };
+      const ref = { ...order, taskId: task.taskId };
       const deadline = Date.now() + 120_000;
       while (["queued","submitting","submitted","archiving"].includes(task.state) && Date.now() < deadline) {
         check(); await delay(1000); check(); task = await media.get(ref);

@@ -82,8 +82,10 @@ test('creative conversation edits the archived originals, uses the first version
   const imageIntents=[first,second,third,unclear,separate,prepared];
   const images=imageIntents.map((_,index)=>nativeImage.createFromBitmap(Buffer.from([30,index*40,150,255]),
     {width:1,height:1,scaleFactor:1}).toPNG());
-  const gateway=app.agents.auth.coursewareMedia;
-  gateway.getImageModels=async()=>[{model:'plain',supportsReferenceImage:false},{model:'editable',supportsReferenceImage:true}];
+  let gateway=app.agents.auth.coursewareMedia;
+  const flash='mxapi-draw-5-0-flash';
+  gateway.getImageModels=async()=>[{model:flash,supportsReferenceImage:true,
+    imageOptions:{sizeKey:'resolution',resolutions:['1K','2K'],ratios:['1:1','16:9']}},{model:'plain',supportsReferenceImage:false},{model:'editable',supportsReferenceImage:true}];
   gateway.getImageQuote=async model=>({model,maxChars:4000,maxPoints:10,expiresAt:new Date(Date.now()+60_000).toISOString()});
   gateway.submitConfirmedImage=async (idempotencyKey,input,_quote,_project,_signal,current,admit,chargeOnSuccess)=>{
     assert.equal(chargeOnSuccess,true);
@@ -96,6 +98,9 @@ test('creative conversation edits the archived originals, uses the first version
     const {intent}=await app.core.call('courseware.mediaCanvas.image.get',{
       sessionId:id,principalKey:teacher,intentId:imageIntents[index],
     });
+    const parameters=index===0?{aspect_ratio:'16:9',resolution:'2K'}:undefined;
+    assert.deepEqual(input.parameters,parameters);
+    assert.deepEqual(intent.request.parameters,parameters);
     await current();
     await admit();
     const bytes=images[index];
@@ -108,7 +113,8 @@ test('creative conversation edits the archived originals, uses the first version
   const imageJob=ref=>submitted.find(job=>job.task.taskId===ref.taskId);
   gateway.getImage=async ref=>imageJob(ref).task;
   gateway.downloadImage=async ref=>imageJob(ref);
-  gateway.video.models=async()=>[{model:'video',supportsReferenceImage:true,supportsMultimodalReference:true}];
+  gateway.video.models=async()=>[{model:'video',supportsReferenceImage:true,supportsMultimodalReference:true,
+    videoRatios:['16:9','4:3'],videoResolutions:['480p','720p']}];
   gateway.video.quote=async (model,seconds,referenceSeconds,measured)=>{
     assert.deepEqual([model,seconds,referenceSeconds,measured],['video',5,0,true]);
     return {model,priceVersion:'test-v2-5'};
@@ -122,7 +128,7 @@ test('creative conversation edits the archived originals, uses the first version
   const faux=fauxProvider({models:[{id:'deckwise-demo',input:['text','image']}]});
   const tool=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args,{id:randomUUID()}),{stopReason:'toolUse'});
   faux.setResponses([
-    tool('creative_generate',{kind:'image',action:'new',prompt:'一张小花海报',page:2}),
+    tool('creative_generate',{kind:'image',action:'new',prompt:'一张小花海报',page:2,resolution:'2K'}),
     fauxAssistantMessage('第一版正在生成'),
     tool('creative_context',{}),
     tool('creative_generate',{kind:'image',action:'edit',prompt:'换蓝背景、红花，加“春天来了”',source:first}),
@@ -131,7 +137,7 @@ test('creative conversation edits the archived originals, uses the first version
     tool('creative_generate',{kind:'image',action:'edit',prompt:'仅把字放大',source:second}),
     fauxAssistantMessage('已在第二版上修改'),
     tool('creative_context',{}),
-    tool('creative_generate',{kind:'video',action:'edit',prompt:'让海报中的花轻轻摇动',source:first,durationSeconds:5}),
+    tool('creative_generate',{kind:'video',action:'edit',prompt:'让海报中的花轻轻摇动',durationSeconds:5}),
     fauxAssistantMessage('已将第一版提交给视频模型'),
     tool('creative_clarify',{kind:'image',action:'edit',prompt:'把花改成黄色',choices:[{source:first},{source:second}]}),
     fauxAssistantMessage('改哪一张？'),
@@ -141,8 +147,8 @@ test('creative conversation edits the archived originals, uses the first version
     fauxAssistantMessage('第 2 页使用了清晰的配色'),
   ]);
   childState.model.models.setProvider(faux.provider);
-  async function send(requestId,text,mode='image'){
-    const body={requestId,text,mode,natural:true,references:[]};
+  async function send(requestId,text,mode='image',settings={}){
+    const body={requestId,text,mode,natural:true,references:[],...settings};
     await chat('send',body);
     let snapshot;
     for(let i=0;i<300;i++){
@@ -153,7 +159,11 @@ test('creative conversation edits the archived originals, uses the first version
     assert.ok(snapshot.rounds.find(round=>round.request===requestId)?.order?.submitted,JSON.stringify(snapshot));
     return body;
   }
-  await send(first,'请生成一张小花海报');
+  await send(first,'请生成一张 2K 小花海报','agent',{
+    agentSettings:{image:{model:flash,imageFormat:{ratio:'16:9',resolution:'1K'}}},
+    agentModel:{providerId:'deckwise-managed',modelId:'test-creative-model'},
+  });
+  assert.equal(childState.session.modelId,'test-creative-model');
   const edit={requestId:second,text:'背景换蓝、小花换红，加上“春天来了”',mode:'image',natural:true,references:[]};
   await chat('send',edit);
   let waiting;
@@ -172,11 +182,15 @@ test('creative conversation edits the archived originals, uses the first version
   assert.equal(submitted.length,3);
   assert.equal(submitted[1].input.referenceImage.bytesBase64,images[0].toString('base64'));
   assert.equal(submitted[2].input.referenceImage.bytesBase64,images[1].toString('base64'));
-  const videoMessage=await send(video,'把第一版做成 5 秒视频');
+  const videoMessage=await send(video,'把引用的图片做成 5 秒视频','agent',{
+    source:first,agentSettings:{video:{model:'video',ratio:'4:3',durationSeconds:6,resolution:'480p'}},
+  });
   await chat('send',videoMessage);
   assert.equal(videos.length,1);
   assert.equal(videos[0].referenceImage.bytesBase64,images[0].toString('base64'));
   assert.equal(videos[0].parameters.duration,5);
+  assert.equal(videos[0].parameters.ratio,'4:3');
+  assert.equal(videos[0].parameters.resolution,'480p');
   const waitAnswer=async text=>{
     for(let i=0;i<150;i++){
       const snapshot=await chat('state');
@@ -195,10 +209,11 @@ test('creative conversation edits the archived originals, uses the first version
   assert.equal(submitted[3].input.referenceImage.bytesBase64,images[1].toString('base64'));
   await chat('choose',{key:unclear,number:2});
   assert.equal(submitted.length,4);
-  await chat('send',{requestId:randomUUID(),text:'第 2 页的配色合适吗',mode:'image',natural:true,references:[]});
+  await chat('send',{requestId:randomUUID(),text:'第 2 页的配色合适吗',mode:'agent',natural:true,references:[]});
   const advice=await waitAnswer('第 2 页使用了清晰的配色');
   assert.equal(submitted.length,4);
   assert.equal(advice.rounds.find(row=>row.request===third).order.page,2);
+  assert.equal(advice.rounds.find(row=>row.input.text==='第 2 页的配色合适吗').order,null);
   const scratch=join(directory,'scratch',id,'pasted');
   await mkdir(scratch,{recursive:true});
   const audioPath=join(scratch,'voice.mp3');
@@ -243,11 +258,13 @@ test('creative conversation edits the archived originals, uses the first version
   await writeFile(rolePath,images[1]);
   const appearance={...await attach('image',rolePath),role:'appearance',number:1};
   const quote=gateway.getImageQuote;
-  gateway.getImageQuote=async()=>{throw Error('模拟询价断线');};
+  gateway.getImageQuote=async()=>{throw Error('COURSEWARE_MEDIA_PLATFORM_46016');};
   const pending={sessionId:id,action:'send',requestId:prepared,mode:'image',text:'保留海报，只改角色',natural:false,source:first,references:[appearance]};
-  assert.match((await post('/api/creative',pending,400)).error,/模拟询价断线/);
+  assert.match((await post('/api/creative',pending,400)).error,/尚未启用画布计费/);
   const inspect=()=>app.core.call('courseware.mediaCanvas.image.get',{sessionId:id,principalKey:teacher,intentId:prepared});
-  const original=(await inspect()).intent.idempotencyKey;
+  const preparedIntent=(await inspect()).intent;
+  assert.equal(preparedIntent.phase,'prepared');
+  const original=preparedIntent.idempotencyKey;
   gateway.getImageQuote=quote;
   await chat('send',{requestId:separate,mode:'image',text:'另一张图',natural:false,references:[]});
   await chat('retry',{key:prepared});
@@ -265,6 +282,61 @@ test('creative conversation edits the archived originals, uses the first version
     assert.match(rejected.error,/尚未升级到成功后扣费/);
   }
   assert.equal(refusedPosts,1);
+  const unknown=randomUUID(), originalSubmit=gateway.submitConfirmedImage, originalFind=gateway.findImage;
+  const invalid=randomUUID();
+  let invalidPosts=0;
+  gateway.submitConfirmedImage=async (_key,input,_quote,_signal,_project,_check,admit)=>{
+    assert.equal(input.model,flash);
+    await admit();
+    invalidPosts++;
+    throw Error('COURSEWARE_MEDIA_PLATFORM_46001');
+  };
+  gateway.findImage=async()=>null;
+  const rejected=await post('/api/creative',{action:'send',sessionId:id,requestId:invalid,mode:'image',model:flash,
+    text:'模拟网关拒绝参数',natural:false,references:[]},400);
+  assert.equal(rejected.code,'COURSEWARE_MEDIA_PLATFORM_46001');
+  assert.match(rejected.error,/网关拒绝了图片请求/);
+  assert.equal((await chat('image',{key:invalid})).phase,'rejected');
+  assert.equal((await post('/api/creative',{action:'retry',sessionId:id,key:invalid},400)).error,rejected.error);
+  assert.equal(invalidPosts,1);
+  let unknownPosts=0, originalReceipt;
+  gateway.submitConfirmedImage=async (key,input,_quote,_signal,_project,_check,admit)=>{
+    await admit();
+    unknownPosts++;
+    const {intent}=await app.core.call('courseware.mediaCanvas.image.get',{sessionId:id,principalKey:teacher,intentId:unknown});
+    originalReceipt={taskId:randomUUID(),idempotencyKey:key,requestHash:intent.requestHash,kind:'image',model:input.model,
+      state:'submission_unknown',feeState:'pending',reservedPoints:0,errorCode:'BILLING_RESERVATION_UNKNOWN'};
+    throw Error('COURSEWARE_MEDIA_PLATFORM_46010');
+  };
+  const failedOrder=await post('/api/creative',{action:'send',sessionId:id,requestId:unknown,mode:'image',text:'计费故障时的订单',natural:false,references:[]},400);
+  assert.match(failedOrder.error,/查询原订单/);
+  gateway.findImage=async()=>null;
+  const absent=await chat('image',{key:unknown});
+  assert.equal(absent.phase,'submission-unknown');
+  assert.equal(absent.task,null);
+  gateway.findImage=async()=>originalReceipt;
+  assert.equal((await chat('image',{key:unknown})).task.errorCode,'BILLING_RESERVATION_UNKNOWN');
+  const recovered=(await chat('state')).rounds.find(round=>round.request===unknown);
+  assert.equal(recovered.order.submitted,true);
+  assert.equal(recovered.error,null);
+  assert.equal(unknownPosts,1);
+  const getImage=gateway.getImage;
+  const failedTask={...originalReceipt,state:'failed',feeState:'released',actualPoints:0,errorCode:'UPSTREAM_HTTP_200',
+    upstreamResponse:{status:200,contentType:'application/json',requestId:null,bodyEncoding:'utf-8',truncated:false,
+      body:JSON.stringify({data:{status:'failed',error_msg:'任务请求失败: 400: The request failed because the output image may be related to copyright restrictions. Request id: upstream-id'}})}};
+  gateway.getImage=async()=>failedTask;
+  const imageStatus=()=>post('/api/canvas/media',{sessionId:id,kind:'image',action:'status',args:{intentId:unknown}});
+  const rejectedImage=await imageStatus();
+  assert.equal(rejectedImage.task.state,'failed');
+  assert.equal(rejectedImage.task.failureReason,'供应商拒绝生成，结果可能涉及版权限制。');
+  assert.equal(Object.hasOwn(rejectedImage.task,'upstreamResponse'),false);
+  failedTask.upstreamResponse.body=JSON.stringify({error:{message:'Unsupported image size. Request ID: upstream-id'}});
+  assert.equal((await imageStatus()).task.failureReason,'Unsupported image size.');
+  failedTask.upstreamResponse.body='{"error":';
+  assert.equal((await imageStatus()).task.failureReason,undefined);
+  gateway.getImage=getImage;
+  gateway.submitConfirmedImage=originalSubmit;
+  gateway.findImage=originalFind;
   await chat('draft',{draft:{text:'明天继续'}});
   principal=otherAccount;
   assert.deepEqual(await post('/api/creative',{action:'list'}),{sessions:[]});
@@ -273,9 +345,10 @@ test('creative conversation edits the archived originals, uses the first version
   await app.close();
   await open();
   const resumed=await chat('state');
-  assert.deepEqual(resumed.rounds.filter(row=>row.order?.submitted).map(row=>row.order.source),[undefined,first,video,video,first,second,first,second,first,undefined]);
+  assert.deepEqual(resumed.rounds.filter(row=>row.order?.submitted).map(row=>row.order.source),[undefined,undefined,first,video,video,first,second,first,second,first,undefined]);
   assert.equal(resumed.rounds.find(row=>row.request===videoEdit.requestId).order.action,'edit');
   assert.match(resumed.rounds.find(row=>row.request===refused).error,/这轮没有下单/);
+  assert.equal(resumed.rounds.find(row=>row.request===invalid).error,rejected.error);
   assert.equal(resumed.draft.text,'明天继续');
   assert.ok(resumed.entries.some(entry=>entry.text==='已在第二版上修改'));
   app.agents.auth.coursewareMedia.getImage=async()=>{throw Error('原作品服务暂时无法访问');};
@@ -323,6 +396,52 @@ test('creative conversation edits the archived originals, uses the first version
   const [base]=await ledger.context(id,oldSeq+1,1);
   assert.equal(base.request,first);
   assert.equal(base.candidates[0].sha256,reopened.asset.sha256);
+
+  const format={size:'1920x1080'}, batchId=randomUUID(), batchSent=[];
+  const {getImageModels,getImageQuote}=gateway;
+  gateway=app.agents.auth.coursewareMedia;
+  Object.assign(gateway,{getImageModels,getImageQuote});
+  gateway.submitConfirmedImage=async(idempotencyKey,input,_quote,_project,_signal,current,admit)=>{
+    await current();await admit();
+    const {request:intentId}=ledger.rounds(id).find(round=>round.input.batch&&round.order&&!round.order.submitted);
+    const {intent}=await app.core.call('courseware.mediaCanvas.image.get',{sessionId:id,principalKey:teacher,intentId});
+    assert.equal(intent.idempotencyKey,idempotencyKey);
+    assert.deepEqual(intent.request.parameters,format);
+    assert.deepEqual(input.parameters,format);
+    batchSent.push(idempotencyKey);
+    return {taskId:randomUUID(),idempotencyKey,requestHash:intent.requestHash,kind:'image',model:input.model,
+      state:'submitted',feeState:'pending',reservedPoints:0,actualPoints:null,assetRef:null};
+  };
+  const batch={requestId:batchId,mode:'image',text:'同一张海报的两种版本',natural:true,model:flash,count:2,
+    imageParameters:format,references:[]};
+  await chat('send',batch);
+  await chat('send',batch);
+  const batchRounds=ledger.rounds(id).filter(round=>round.input.batch);
+  assert.deepEqual(batchRounds.map(round=>round.error),[null,null]);
+  assert.equal(new Set(batchSent).size,2);
+  assert.equal(batchSent.length,2);
+  assert.deepEqual(batchRounds.map(round=>round.input.batch.index),[2,1]);
+  assert.ok(batchRounds.every(round=>round.order.submitted));
+
+  gateway.video.models=async()=>[{model:'mxapi-seedance2-5',maxDurationSeconds:30,supportsFirstLastFrames:true,
+    framesRequireAdaptiveRatio:true,videoResolutions:['480p','720p','1080p']}];
+  gateway.video.quote=async(model,seconds,referenceSeconds,measured,edit,resolution)=>{
+    assert.deepEqual([model,seconds,referenceSeconds,measured,edit,resolution],['mxapi-seedance2-5',7,0,false,false,'480p']);
+    return {model,priceVersion:'test-fixed-seconds'};
+  };
+  gateway.video.submit=async (_key,input,_quote,_project,current,admit)=>{
+    current();
+    await admit();
+    videos.push(input);
+    return {taskId:randomUUID(),state:'submitted'};
+  };
+  const framePath=join(scratch,'second-frame.png');
+  await writeFile(framePath,images[2]);
+  const endFrame={...await attach('image',framePath),number:2};
+  await chat('send',{requestId:randomUUID(),mode:'video',model:'mxapi-seedance2-5',text:'过渡到第二张图',natural:false,
+    durationSeconds:7,resolution:'480p',ratio:'16:9',frameRoles:['first_frame','last_frame'],references:[appearance,endFrame]});
+  assert.deepEqual(videos.at(-1).parameters,{duration:7,ratio:'adaptive',resolution:'480p',frameRoles:['first_frame','last_frame']});
+  assert.deepEqual(videos.at(-1).references.map(ref=>ref.asset.bytesBase64),[images[1],images[2]].map(bytes=>bytes.toString('base64')));
 
   const team=randomUUID();
   let member=true;

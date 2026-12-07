@@ -5,6 +5,12 @@ const project={id:1,name:'验证项目',path:'/isolated/project'};
 const session={id:'native-session',title:'八页正文课件',projectPath:project.path,mode:'agent'};
 const bootstrap={settings:{theme:'light',enterToSend:true},projects:[project],sessions:[session],groups:[],providers:[],auth:authenticated,workspace:{path:project.path}};
 
+async function chooseCreativeType(app:Awaited<ReturnType<typeof open>>,label:string){
+ await app.press('label:创作类型');
+ await app.press('label:'+label);
+ await app.waitFor('label:'+label,{state:'gone'});
+}
+
 test('plugin launcher displays notifications retained during background refresh',async()=>{
  const network:any={[base+'/api/bootstrap']:{body:bootstrap},['POST '+base+'/api/plugins']:{body:{plugins:[],commands:[],events:[{type:'toast',message:'插件加载完成'},{type:'toast',message:'第二条通知'}]}}};
  const app=await open('./App.tsx',{width:1200,height:800,network});await app.waitFor('label:设置');await app.press('label:设置');await app.press('label:插件启动器');await app.waitFor('text:插件加载完成');await app.waitFor('text:第二条通知');await app.press('label:关闭通知 插件加载完成');await app.waitFor('text:插件加载完成',{state:'gone'});expect(app.shows('text:第二条通知')).toBe(true);
@@ -898,7 +904,9 @@ test('native generation page selects library images, inserts media mentions, and
  await app.press('label:添加 2 张');
  await app.waitFor('label:移除图片2');await app.waitFor('text:2/4 张图片');
  await app.screenshot('.tools/results/native-generation-reference-images.png');
- await app.press('label:视频生成');await app.waitFor('text:seedance-2-5');
+ await chooseCreativeType(app,'视频生成');await app.waitFor('text:seedance-2-5');
+ await app.press('label:画面比例');await app.waitFor('text:当前网关只提供 720P。更新 LLM-HA 后，界面会按模型显示可选分辨率。');
+ await app.keyboard.press('escape');await app.waitFor('label:720p',{state:'gone'});
  await app.press('label:上传参考素材');await app.waitFor('label:移除音频1');
  await app.type('label:生成提示词','让@');await app.waitFor('label:插入 @图片1');await app.press('label:插入 @图片1');
  await app.waitUntil(()=>app.value('label:生成提示词')==='让@图片1');
@@ -910,22 +918,25 @@ test('native generation page selects library images, inserts media mentions, and
  await app.press('label:最大化工作面板');await app.waitFor('label:还原工作面板');
  await app.screenshot('.tools/results/native-generation.png');
  await app.press('label:生成');
- await app.waitUntil(()=>saved.length===1&&!!submitted.video&&app.enabled('label:音乐生成'));
+ await app.waitUntil(()=>saved.length===1&&!!submitted.video&&app.enabled('label:创作类型'));
  expect(saved[0].prompt).toBe('让图片1 模仿视频1 的动作，配音参考音频1');
  expect(saved[0].references.map((item:any)=>item.assetId)).toEqual(refs.map(ref=>ref.assetId));
- await app.press('label:音乐生成');await app.waitFor('text:music-v5');
+ await chooseCreativeType(app,'音乐生成');await app.waitFor('text:music-v5');
  expect(app.shows('label:从视觉设定库选择')).toBe(false);
  await app.press('label:纯音乐');await app.waitFor('label:歌词');
  await app.type('label:歌词','雨落下来');await app.type('label:生成提示词','柔和木琴');
  await app.screenshot('.tools/results/native-generation-music.png');
- await app.press('label:生成');await app.waitUntil(()=>!!submitted.music&&app.enabled('label:图片生成'));
+ await app.press('label:生成');await app.waitUntil(()=>!!submitted.music&&app.enabled('label:创作类型'));
  expect(submitted.music.lyrics).toBe('雨落下来');expect(submitted.music.tags).toBe('柔和木琴');expect(submitted.music.instrumental).toBe(false);
- await app.press('label:图片生成');await app.waitFor('label:移除图片1');
+ await chooseCreativeType(app,'图片生成');await app.waitFor('label:移除图片1');
+ await app.press('label:图片尺寸');
+ await app.waitFor('text:此模型将按默认尺寸生成。网关提供尺寸选项后，可在这里设置比例和分辨率。');
+ await app.keyboard.press('escape');await app.waitFor('text:此模型将按默认尺寸生成。网关提供尺寸选项后，可在这里设置比例和分辨率。',{state:'gone'});
  await app.type('label:生成提示词','保持角色造型，画一张课件封面');
- await app.press('label:生成');await app.wait(1500);await app.waitUntil(()=>!!submitted.image&&app.enabled('label:视频生成'));
+ await app.press('label:生成');await app.wait(1500);await app.waitUntil(()=>!!submitted.image&&app.enabled('label:创作类型'));
  expect(saved[2].references.map((item:any)=>item.assetId)).toEqual([refs[0].assetId,rear.assetId]);
  expect(submitted.image.quoteId).toBe('image-offer');
- await app.press('label:视频生成');await app.waitFor('label:编辑视频');await app.press('label:编辑视频');
+ await chooseCreativeType(app,'视频生成');await app.waitFor('label:编辑视频');await app.press('label:编辑视频');
  await app.waitFor('text:mxapi-seedance2-5');
  expect(app.shows('label:视频时长')).toBe(false);
  await app.clear('label:生成提示词');await app.type('label:生成提示词','把原视频改成夜景');
@@ -933,7 +944,7 @@ test('native generation page selects library images, inserts media mentions, and
  expect(submitted.videoEdit.operation).toBe('edit');
  expect(submitted.videoEdit.durationSeconds).toBe(30);
  expect(saved[3].references[0].assetId).toBe('canvas-video:'+submitted.video.key);
-});
+},60_000);
 
 test('switching to a teaching story and back preserves the open PPT',async()=>{
  let continuation:any,opens=0;
@@ -1093,10 +1104,12 @@ test('creative image opens a single preview that stays open through refresh',asy
 test('creative workspace sends a follow-up without selecting or reuploading the previous image',async()=>{
  const id='creative-session', first='b2a019d7-27c1-4235-8207-e5319917487b';
  let created=0;
+ const longModelName='GPT Image Sunburst 2.6 Flare · 高清长文本与多语言课程海报专业版 Enterprise Image Studio';
+ const otherModelName='GPT Image 2.5';
  const rounds=[{seq:1,request:first,input:{text:'生成一张小花海报',mode:'image'},order:{key:first,kind:'image'}}];
  const sent:any[]=[];
  const app=await open('./App.tsx',{width:1200,height:800,network:{
-  [base+'/api/bootstrap']:{body:bootstrap},
+  [base+'/api/bootstrap']:{body:{...bootstrap,settings:{...bootstrap.settings,theme:'system'}}},
   ['POST '+base+'/api/creative']:request=>{
    const input=JSON.parse(request.body??'{}');
    switch(input.action){
@@ -1110,24 +1123,51 @@ test('creative workspace sends a follow-up without selecting or reuploading the 
    }
   },
   ['POST '+base+'/api/canvas/media']:{body:[
-   {model:'seedream',supportsReferenceImage:true},
-   {model:'scene-sunburst',displayName:'GPT Image Sunburst',supportsReferenceImage:true},
+   {model:'seedream',displayName:'即梦 5.0 Flash',supportsReferenceImage:true},
+   {model:'scene-sunburst',displayName:longModelName,supportsReferenceImage:true},
+   {model:'gpt-image-2.5',displayName:otherModelName,supportsReferenceImage:true},
+   ...['即梦 5.0 Pro','即梦 5.5','即梦 4.0','GPT Image 2','GPT Image 2.6','GPT Image Sunburst 2.5 Flare',
+    ...Array.from({length:12},(_,index)=>'图片模型 '+(index+1)),'Nano 2.1'].map((displayName,index)=>({model:'extra-'+index,displayName})),
   ]},
   ['POST '+base+'/api/canvas/video']:request=>({body:JSON.parse(request.body??'{}').action==='models'?[{model:'seedance-2-5',displayName:'Seedance 视频'}]:[]}),
   ['POST '+base+'/api/canvas/mxapi']:request=>({body:JSON.parse(request.body??'{}').action==='models'?{generation:['music-v5'],displayNames:{'music-v5':'Suno 音乐'}}:[]}),
  }});
+ await app.setColorScheme('light');
  await app.waitFor('label:创作');await app.press('label:创作');
  await app.waitFor('id:creative-chat');await app.waitFor('text:生成一张小花海报');
+ await app.waitFor('text:已完成');
+ expect(app.shows('id:image-generation-activity')).toBe(false);
  await app.waitFor('label:生成模型');
+ await app.press('label:创作类型');
  expect(app.shows('label:智能创作')).toBe(false);
  await app.press('label:视频生成');await app.waitFor('label:视频时长');await app.waitFor('text:Seedance 视频');await app.waitFor('label:生成');
- await app.press('label:音乐生成');await app.waitFor('label:纯音乐');await app.waitFor('text:Suno 音乐');
+ await chooseCreativeType(app,'音乐生成');await app.waitFor('label:纯音乐');await app.waitFor('text:Suno 音乐');
  expect(app.shows('label:视频时长')).toBe(false);
- await app.press('label:图片生成');await app.waitFor('label:生成模型');
+ await chooseCreativeType(app,'图片生成');await app.waitFor('label:生成模型');
  expect(app.shows('label:纯音乐')).toBe(false);
  await app.press('label:生成模型');
- await app.waitFor('text:GPT Image Sunburst');
- await app.press('text:GPT Image Sunburst');
+ await app.waitFor('label:'+longModelName);
+ const longRow=app.layout('label:'+longModelName)!;
+ const nextRow=app.layout('label:'+otherModelName)!;
+ expect(longRow.width).toBeGreaterThan(300);
+ expect(longRow.height).toBeGreaterThan(nextRow.height);
+ expect(longRow.y+longRow.height).toBeLessThanOrEqual(nextRow.y+1);
+ await app.press('label:'+longModelName);
+ await app.waitFor('text:'+longModelName);
+ await app.setColorScheme('dark');
+ await app.setViewport(700,730);
+ expect(app.layout('label:生成')?.clipped).toBe(false);
+ expect(app.layout('text:'+longModelName)?.clipped).toBe(false);
+ await app.press('label:生成模型');
+ await app.waitFor('label:'+longModelName);
+ const narrowRow=app.layout('label:'+longModelName)!;
+ expect(narrowRow.x+narrowRow.width).toBeLessThanOrEqual(700);
+ expect(narrowRow.clipped).toBe(false);
+ await app.scroll('label:'+longModelName,800);
+ await app.waitUntil(()=>app.layout('label:Nano 2.1')?.clipped===false);
+ await app.keyboard.press('escape');
+ await app.waitFor('label:'+longModelName,{state:'gone'});
+ await app.setViewport(1200,800);
  const followUp='把背景改蓝，小花改红';
  await app.type('label:生成提示词',followUp);
  await app.press('label:生成');
@@ -1144,3 +1184,195 @@ test('creative workspace sends a follow-up without selecting or reuploading the 
  await app.waitFor('label:视频时长');
  expect(sent[1].mode).toBe('image');
 });
+
+// Run with --target linux to exercise drag selection and the system clipboard.
+test('creative workspace follows the theme and keeps failure details and messages copyable during refresh',async()=>{
+ const id='creative-session',first='b2a019d7-27c1-4235-8207-e5319917487b';
+ const prompt='生成一张小花海报';
+ const reply='前半段是这次创作的简短说明，可以先阅读。这是需要选中的文字，复制后可以粘贴到其他位置。请继续拖动鼠标选择这里。';
+ const reason='供应商拒绝生成，结果可能涉及版权限制。';
+ let imageState='submitted',imageError:string|undefined,polls=0;
+ const app=await open('./App.tsx',{width:1200,height:800,network:{
+  [base+'/api/bootstrap']:{body:{...bootstrap,settings:{...bootstrap.settings,theme:'system'}}},
+  ['POST '+base+'/api/creative']:request=>{
+   const {action}=JSON.parse(request.body??'{}');
+   if(action==='list')return {body:{sessions:[{id,title:'小花海报',team:null}]}};
+   if(action==='state'){
+    polls++;
+    return {body:{busy:false,rounds:[{seq:1,request:first,input:{text:prompt,mode:'image'},order:{kind:'image',submitted:true}}],
+     entries:[{id:'1:0',role:'user',creativeRequestId:first,text:prompt},{id:'1:1',role:'assistant',text:reply}]}};
+   }
+   if(action==='image-jobs')return {body:[{intentId:first,phase:'submitted'}]};
+   return {body:{}};
+  },
+  ['POST '+base+'/api/canvas/media']:request=>({body:JSON.parse(request.body??'{}').action==='status'
+    ? {intentId:first,phase:'submitted',task:{state:imageState,errorCode:imageError,failureReason:imageState==='failed'?reason:undefined}} : [{model:'seedream'}]}),
+  ['POST '+base+'/api/canvas/video']:{body:[]},
+  ['POST '+base+'/api/canvas/mxapi']:{body:[]},
+ }});
+ await app.setColorScheme('light');
+ await app.waitFor('label:创作');await app.press('label:创作');
+ await app.waitFor('text:生成中');
+ await app.waitFor('id:image-generation-activity');
+ imageError='ASSET_ORIGIN_DENIED';
+ await app.waitFor('text:暂未取到图片');
+ await app.waitFor('text:供应商已出图，图片域名尚未加入模型的下载白名单。');
+ expect(app.shows('id:image-generation-activity')).toBe(false);
+ imageError=undefined;
+ imageState='failed';
+ await app.waitFor('text:'+reason);await app.waitFor('text:'+reply);
+ expect(app.shows('id:image-generation-activity')).toBe(false);
+ expect(app.viewStyle('id:creative-workspace')?.backgroundColor).toBe('#ffffffff');
+ await app.setColorScheme('dark');
+ expect(app.viewStyle('id:creative-workspace')?.backgroundColor).toBe('#181818ff');
+
+ await app.press('label:复制消息 '+first);
+ await app.waitUntil(()=>app.clipboard()===prompt);
+ await app.press('label:复制消息 1:1');
+ await app.waitUntil(()=>app.clipboard()===reply);
+
+ await app.drag('text:'+reply,{x:130});
+ const afterDrag=polls;
+ await app.waitUntil(()=>polls>afterDrag);
+ await app.keyboard.press('mod+c');
+ await app.type('label:生成提示词','');
+ await app.keyboard.press('mod+v');
+ const selected=app.value('label:生成提示词')??'';
+ expect(selected).toContain('粘贴');
+ expect(selected.length<reply.length).toBe(true);
+
+ await app.clear('label:生成提示词');
+ await app.drag('text:'+prompt,{x:50});
+ await app.keyboard.press('mod+c');
+ await app.type('label:生成提示词','');
+ await app.keyboard.press('mod+v');
+ const selectedPrompt=app.value('label:生成提示词')??'';
+ expect(selectedPrompt).toContain('花');
+ expect(selectedPrompt.length<prompt.length).toBe(true);
+},60_000);
+
+test('creative workspace sends image settings and swapped first and last video frames',async()=>{
+ const id='creative-session', sent:any[]=[];
+ const original='让镜头慢慢靠近小花', enhanced='镜头缓慢推近，最后停在小花的近景。';
+ const picture='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8UZnKwMDAxMDAwMDAAAAWxQHa17gv5wAAAABJRU5ErkJggg==';
+ const picked=['封面.png','开场.png','结尾.png'];
+ const app=await open('./App.tsx',{width:1200,height:800,network:{
+  [base+'/api/bootstrap']:{body:{...bootstrap,providers:[
+   {id:'local-chat',name:'本地模型',enabled:true,authKind:'none',defaultModelId:'chat-pro',models:[{id:'chat-pro'}]},
+  ]}},
+  ['POST '+base+'/api/rpc']:{body:{models:[{modelId:'chat-pro',displayName:'课件 Agent Pro'}]}},
+  ['POST '+base+'/api/creative']:request=>{
+   const input=JSON.parse(request.body??'{}');
+   if(input.action==='list')return {body:{sessions:[{id,title:'尺寸和首尾帧',team:null}]}};
+   if(input.action==='state')return {body:{rounds:[],entries:[],busy:false}};
+   if(input.action==='send')sent.push(input);
+   return {body:{}};
+  },
+  ['POST '+base+'/api/canvas/media']:request=>{
+   return {body:[{model:'gpt-image',supportsReferenceImage:true,
+     imageOptions:{sizeKey:'resolution',resolutions:['1K','2K','4K'],ratios:['1:1','3:4','16:9','9:16'],
+       dimensionsKey:'image_size',customSize:{step:16,minPixels:655360,maxPixels:8294400,maxAspect:3,maxSide:3840}}}]};
+  },
+  ['POST '+base+'/api/canvas/video']:request=>{
+   const {action,args}=JSON.parse(request.body??'{}');
+   if(action==='reference'){
+    const label=args.path.split('/').at(-1);
+    return {body:{kind:'image',assetId:'upload:'+label,revision:label,label,byteLength:512,preview:picture}};
+   }
+   if(action==='quote')return {body:{maxPoints:25}};
+   return {body:[{model:'mxapi-seedance2-mini',supportsFirstLastFrames:true,supportsMultimodalReference:true,maxDurationSeconds:15,
+     videoRatios:['16:9','4:3','9:16'],videoResolutions:['480p','720p']}]};
+  },
+  ['POST '+base+'/api/canvas/mxapi']:{body:[]},
+  ['POST '+base+'/api/composer/enhance']:req=>{
+   expect(JSON.parse(req.body??'{}')).toEqual({sessionId:id,draft:original,purpose:'video'});
+   return {body:{enhancedDraft:enhanced}};
+  },
+  ['POST '+base+'/api/composer/pick/start']:{body:{requestId:'upload'}},
+  ['POST '+base+'/api/composer/pick/status']:{body:{canceled:false,token:'upload'}},
+  ['POST '+base+'/api/composer/import']:()=>{
+   const name=picked.shift();
+   return {body:{files:[{path:'/scratch/'+name,name,kind:'file'}]}};
+  },
+ }});
+ await app.waitFor('label:创作');await app.press('label:创作');
+ await app.waitFor('label:图片尺寸');await app.waitFor('text:1 张');
+ await app.press('label:插入参考素材');await app.waitFor('text:添加参考素材后即可引用。');
+ await app.keyboard.press('escape');await app.waitFor('text:添加参考素材后即可引用。',{state:'gone'});
+ await app.press('label:图片尺寸');await app.press('label:3:4');await app.press('label:1K');
+ await app.waitUntil(()=>app.value('label:图片宽度')==='880'&&app.value('label:图片高度')==='1184');
+ await app.press('label:16:9');await app.press('label:2K');
+ await app.waitUntil(()=>app.value('label:图片宽度')==='2736'&&app.value('label:图片高度')==='1536');
+ await app.screenshot('.tools/results/creative-image-format.png');
+ await app.keyboard.press('escape');await app.waitFor('label:2K',{state:'gone'});
+ await app.press('label:生成数量');await app.press('label:2');await app.keyboard.press('escape');
+ expect(app.shows('text:费用上限 6 积分')).toBe(false);
+ await app.press('label:文字效果增强');await app.waitUntil(()=>app.value('label:生成提示词')==='“”');
+ await app.clear('label:生成提示词');await app.press('label:上传参考图');await app.waitFor('label:移除图片1');
+ await app.type('label:生成提示词','参考 ');await app.press('label:插入参考素材');await app.press('label:插入 @图片1');
+ await app.press('label:生成');await app.waitUntil(()=>sent.length===1);
+ expect(sent[0].count).toBe(2);
+ expect(sent[0].imageParameters).toEqual({aspect_ratio:'16:9',resolution:'2K'});
+ expect(sent[0].prompt).toBe('参考 图片1');
+ await app.waitFor('label:创作类型');await chooseCreativeType(app,'视频生成');
+ await app.waitFor('text:全能参考');await app.waitFor('text:1 个');
+ expect(app.shows('text:费用上限 25 积分')).toBe(false);
+ expect(app.enabled('label:优化提示词')).toBe(false);
+ await app.waitUntil(()=>app.enabled('label:生成提示词'));
+ await app.type('label:生成提示词',original);
+ await app.waitUntil(()=>app.value('label:生成提示词')===original);
+ await app.waitUntil(()=>app.enabled('label:优化提示词'));
+ await app.press('label:优化提示词');await app.waitUntil(()=>app.value('label:生成提示词')===enhanced);
+ expect(sent.length).toBe(1);
+ await app.press('label:撤销提示词优化');await app.waitUntil(()=>app.value('label:生成提示词')===original);
+ await app.clear('label:生成提示词');
+ await app.type('label:生成提示词','保留全能参考的草稿');
+ await app.press('label:视频模式');await app.press('label:首尾帧');
+ await app.waitFor('label:上传首帧');expect(app.shows('label:插入参考素材')).toBe(false);
+ expect(app.value('label:生成提示词')).toBe('');
+ await app.press('label:上传首帧');await app.waitFor('label:更换首帧');
+ await app.press('label:上传尾帧');await app.waitFor('label:更换尾帧');
+ await app.press('label:交换首尾帧');
+ await app.press('label:画面比例');await app.press('label:4:3');await app.waitFor('label:720p');await app.press('label:480p');
+ await app.keyboard.press('escape');await app.waitFor('label:480p',{state:'gone'});
+ await app.type('label:生成提示词','从尾图缓慢过渡到首图');
+ await app.screenshot('.tools/results/creative-video-frames.png');
+ await app.press('label:生成');await app.waitUntil(()=>sent.length===2);
+ expect(sent[1].count).toBeUndefined();
+ expect(sent[1].natural).toBe(false);
+ expect(sent[1].frameRoles).toEqual(['first_frame','last_frame']);
+ expect(sent[1].references.map((ref:any)=>ref.label)).toEqual(['结尾.png','开场.png']);
+ expect(sent[1].resolution).toBe('480p');
+ expect(sent[1].ratio).toBe('4:3');
+ await app.press('label:视频模式');await app.press('label:全能参考');
+ await app.waitFor('label:插入参考素材');
+ expect(app.value('label:生成提示词')).toBe('保留全能参考的草稿');
+ await chooseCreativeType(app,'Agent 模式');
+ await app.waitFor('text:自动模式');
+ await app.press('label:Agent 对话模型');
+ await app.waitFor('label:本地模型 · 课件 Agent Pro');
+ await app.press('label:本地模型 · 课件 Agent Pro');
+ await app.press('label:创作设置');
+ await app.waitFor('label:图片设置');
+ await app.press('label:Agent 图片模型');
+ await app.press('label:gpt-image');
+ await app.waitFor('label:16:9');
+ await app.press('label:16:9');
+ await app.press('label:4K');
+ await app.press('label:视频设置');
+ await app.waitFor('label:480p');
+ await app.press('label:480p');
+ await app.screenshot('.tools/results/creative-agent-settings.png');
+ await app.keyboard.press('escape');
+ await app.press('label:技能');
+ await app.press('label:构思画面');
+ await app.waitUntil(()=>String(app.value('label:生成提示词')).includes('帮我构思'));
+ await app.press('label:发送');
+ await app.waitUntil(()=>sent.length===3);
+ expect(sent[2].mode).toBe('agent');
+ expect(sent[2].natural).toBe(true);
+ expect(sent[2].agentModel).toEqual({providerId:'local-chat',modelId:'chat-pro'});
+ expect(sent[2].agentSettings.image.model).toBe('gpt-image');
+ expect(sent[2].agentSettings.image.imageFormat).toEqual({ratio:'16:9',resolution:'4K'});
+ expect(sent[2].agentSettings.video.resolution).toBe('480p');
+},60_000);

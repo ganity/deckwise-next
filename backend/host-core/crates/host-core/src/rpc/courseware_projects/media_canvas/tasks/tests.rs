@@ -29,6 +29,21 @@ fn operation(prepare: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn creative_image_uses_model_defaults_only_for_new_orders() {
+    let (_dir, state, mut prepare, _) = fixture().await;
+    prepare["model"] = json!("mxapi-draw-5-0-flash");
+    let method = "courseware.mediaCanvas.image.prepare";
+    let legacy = call(&state, method, prepare.clone()).await.unwrap();
+    assert_eq!(legacy["intent"]["request"]["parameters"], ImageRequest::default_parameters(false));
+    state.lock().await.db.kv_set("creativeMedia.scope", prepare["sessionId"].as_str().unwrap(), &Value::Null).unwrap();
+    assert_eq!(call(&state, method, prepare.clone()).await.unwrap(), legacy);
+    prepare["intentId"] = json!("fresh-creative-image");
+    let fresh = call(&state, method, prepare).await.unwrap();
+    assert!(fresh["intent"]["request"].get("parameters").is_none());
+    assert_ne!(fresh["intent"]["requestHash"], legacy["intent"]["requestHash"]);
+}
+
+#[tokio::test]
 async fn canvas_image_request_has_unique_explicit_attempts_but_stable_retry_and_restart_receipt() {
     let (dir, state, prepare, saved) = fixture().await;
     let first = call(

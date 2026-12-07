@@ -1,3 +1,4 @@
+import { coursewareTtsVoiceName } from "@pi-desktop/shared";
 import type { CoursewareTeachingView, CoursewareTtsModel, CoursewareTtsQuoteView, CoursewareTtsView } from "@pi-desktop/shared";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -74,7 +75,7 @@ export function CoursewareTtsTasks({ view, enabled, onActiveChange, onAdopt }: {
       </select></label>
       <label>{t("panel.pptEditor.ttsVoiceLabel")}<select value={voice} onChange={(event) => { setVoice(event.target.value); clearQuote(); }}>
         <option value="">{selectedModel?.providerDefaultVoice ? t("panel.pptEditor.ttsDefaultVoice") : "—"}</option>
-        {selectedModel?.voices.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
+        {selectedModel?.voices.map((entry) => <option key={entry} value={entry}>{coursewareTtsVoiceName(entry)}</option>)}
       </select></label>
       <button type="button" disabled={!actionId || !selectedModel || (!voice && !selectedModel.providerDefaultVoice)} onClick={() => {
         clearQuote();

@@ -51,7 +51,7 @@ export class CoursewareChatWorkflow {
     private auth: Pick<DesktopAuthSession, "getCoursewarePrincipal" | "coursewareMedia">,
     private generation: SceneCourseGenerationServices, private dataDir?: string) {}
 
-  private async teachingStart(pageNumber:number, active:()=>boolean, suppliedScript = false) {
+  private async teachingStart(pageNumber:number, active:()=>boolean, suppliedScript = false, education?: import("@pi-desktop/shared").CoursewareEducationContext) {
     if (!this.pageTeaching || !this.auth?.coursewareMedia?.getTtsModels) return {};
     try {
       const first=await this.pageTeaching({pageNumber},active);
@@ -61,7 +61,7 @@ export class CoursewareChatWorkflow {
         const second=await this.pageTeaching({pageNumber:pageNumber+1},active);
         if (record(second) && second.sourceSha256===first.sourceSha256 && second.teachingRevision===first.teachingRevision) pages.push(second);
       }
-      const models=await this.auth.coursewareMedia.getTtsModels();
+      const models=await this.auth.coursewareMedia.getTtsModels(undefined, education);
       if (!active()) throw Error("Teaching turn ended");
       return {teachingStart:{pages,models,next:suppliedScript ? "Use the existing script speech IDs to generate requested audio and attach synchronized cues. Preserve the supplied words." : "Write the requested speech now using these objects and voices. For two consecutive blank pages use one voiced draft with followingPage."}};
     } catch (error) {
@@ -166,7 +166,7 @@ export class CoursewareChatWorkflow {
       if (view.task?.taskType !== "plain" || !session.projectPath) throw new Error("Presentation teaching requires an ordinary PPT Master task");
       if (name === "courseware_presentation_adopt") {
         const result=await adoptPresentation({ host, workspace: session.projectPath, sessionId, args: input, check });
-        return input.continueTeaching===true ? {...result,...await this.teachingStart(1,canDispatch,!!view.task?.scriptPages)} : result;
+        return input.continueTeaching===true ? {...result,...await this.teachingStart(1,canDispatch,!!view.task?.scriptPages,view.task?.educationContext)} : result;
       }
       if (view.task.generated || view.task.imported) throw new Error("Edit the saved presentation in Office");
       return preparePresentation({ workspace: session.projectPath, args: input, bodyPageLimit: view.task.educationContext?.bodyPageLimit, scriptBodyPageCount: view.task.scriptPages?.length,
@@ -367,7 +367,7 @@ export class CoursewareChatWorkflow {
         }
         const missing=resuming && pages.find(page=>page.independentAssessment!==true && Array.isArray(page.actions) &&
           !page.actions.some(action=>record(action) && action.type==="speech"));
-        const start=missing && Number.isSafeInteger(missing.pageNumber) ? await this.teachingStart(Number(missing.pageNumber),canDispatch,!!view.task?.scriptPages) : {};
+        const start=missing && Number.isSafeInteger(missing.pageNumber) ? await this.teachingStart(Number(missing.pageNumber),canDispatch,!!view.task?.scriptPages,view.task?.educationContext) : {};
         return { ...result, ...start, ...(questionAudio ? { questionAudio } : {}), pages, audioReady, contentReviewAvailable: !!this.contentReview, reviewPending,
           ...reusedReview,
           ...(contentReview ? { contentReview } : {}),
@@ -621,7 +621,7 @@ export class CoursewareChatWorkflow {
           if (!saved.task?.canonicalProjectId || !saved.task.generated) throw new Error("Compilation returned no saved editable courseware");
           return { generated: true, openClassroomRequired: true, canonicalProjectId: saved.task.canonicalProjectId };
         }
-        return { generated: true, path: result.path, sourceSha256: result.sha256, openEditorRequired: false, ...(input.continueTeaching!==false ? await this.teachingStart(1,canDispatch,!!view.task?.scriptPages) : {}) };
+        return { generated: true, path: result.path, sourceSha256: result.sha256, openEditorRequired: false, ...(input.continueTeaching!==false ? await this.teachingStart(1,canDispatch,!!view.task?.scriptPages,view.task?.educationContext) : {}) };
       } catch (error) {
         this.compilation = { sessionId, planSha256: view.plan.sha256,
           state: !canDispatch() || /CANCELLED|cancelled|turn ended/.test(String(error)) ? "stopped" : "failed", message: String(error) };

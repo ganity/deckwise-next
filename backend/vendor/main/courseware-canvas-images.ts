@@ -3,6 +3,7 @@ import { coursewareMediaSubmissionProject, isCoursewareMediaPermissionRefusal } 
 import { isCoursewareTaskRef, type CoursewareCanvasImageView, type CoursewareCanvasImageQuoteView,
   type CoursewareCanvasImagePreview, type CoursewareCanvasImageReferencePreview, type CoursewareSceneImageAsset, type CoursewareTaskRef } from "@pi-desktop/shared";
 import type { DesktopAuthSession } from "./auth-session";
+import { imageRequest } from "./courseware-media-contracts";
 import { requestHash, type CoursewareImageQuote, type CoursewareImageRequestMetadata, type CoursewareImageTask } from "./courseware-media";
 import { isSceneImageAsset, readSceneImageAsset, verifySceneImageAsset } from "./courseware-scene-image-assets";
 
@@ -14,7 +15,9 @@ type Journal = { current: boolean; intent: {
   submissionScope?: unknown;
   asset?: (CoursewareSceneImageAsset & { taskRef: CoursewareTaskRef }) | null;
 } };
-type CanvasImageTaskView = CoursewareCanvasImageView;
+type CanvasImageTaskView = Omit<CoursewareCanvasImageView, "task"> & {
+  task: (NonNullable<CoursewareCanvasImageView["task"]> & { failureReason?: string }) | null;
+};
 type CanvasImageQuoteView = CoursewareCanvasImageQuoteView;
 const id = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9._-]{1,128}$/u.test(value) && value !== "." && value !== "..";
 const hash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
@@ -52,12 +55,27 @@ function checked(value: Journal, expectedId?: string): Journal {
     throw new Error("COURSEWARE_CANVAS_IMAGE_INVALID_JOURNAL");
   return value;
 }
+function imageFailureReason(task: CoursewareImageTask): string | undefined {
+  const response = task.upstreamResponse;
+  if (task.state !== "failed" || response?.bodyEncoding !== "utf-8" || response.truncated) return;
+  let body: unknown;
+  try { body = JSON.parse(response.body); } catch { return; }
+  if (!object(body)) return;
+  const message = object(body.data) && typeof body.data.error_msg === "string" ? body.data.error_msg
+    : object(body.error) ? body.error.message : body.error_msg;
+  if (typeof message !== "string") return;
+  if (/output image may be related to copyright restrictions/iu.test(message))
+    return "供应商拒绝生成，结果可能涉及版权限制。";
+  return message.replace(/\p{Cc}/gu, " ").replace(/\s*request[ _-]?id\s*[:：].*$/iu, "")
+    .replace(/https?:\/\/\S+/giu, "[链接]").trim().slice(0, 240) || undefined;
+}
 function view(journal: Journal, task: CoursewareImageTask | null = null): CanvasImageTaskView {
   const i = journal.intent;
   return { intentId: i.intentId, draft: i.draft, model: i.request.model, phase: i.phase, current: journal.current,
     ...(i.asset === undefined ? {} : { asset: i.asset ? { sha256: i.asset.sha256, mimeType: i.asset.mimeType,
       byteLength: i.asset.byteLength, width: i.asset.width, height: i.asset.height } : null }),
-    task: task && { state: task.state, feeState: task.feeState, reservedPoints: task.reservedPoints, actualPoints: task.actualPoints, errorCode: task.errorCode } };
+    task: task && { state: task.state, feeState: task.feeState, reservedPoints: task.reservedPoints, actualPoints: task.actualPoints, errorCode: task.errorCode,
+      failureReason: imageFailureReason(task) } };
 }
 
 /** Canvas request lifecycle; only a valid explicit quote confirmation may POST. */
@@ -86,19 +104,30 @@ export class CoursewareCanvasImages {
 
   async models(value: unknown) {
     const c = await this.context(input(value));
-    const models = await this.auth.coursewareMedia.getImageModels(); c.assertCurrent();
-    return models.map(({ model, displayName, supportsReferenceImage }) => ({ model, displayName, supportsReferenceImage: supportsReferenceImage === true }));
+    const models = await this.auth.coursewareMedia.getImageModels(undefined, true); c.assertCurrent();
+    return models.map(({ model, displayName, supportsReferenceImage, imageOptions }) => ({
+      model, displayName, imageOptions, supportsReferenceImage: supportsReferenceImage === true,
+    }));
+  }
+
+  async estimate(value: unknown) {
+    const p = input(value, ["model"]), c = await this.context(p);
+    const quote = await this.auth.coursewareMedia.getImageQuote(p.model); c.assertCurrent();
+    return {maxPoints:quote.maxPoints};
   }
 
   async prepare(value: unknown): Promise<CanvasImageTaskView> {
-    if (!object(value) || Object.keys(value).sort().join(",") !== "draftId,expectedDraftRevision,expectedRevision,intentId,model,sessionId" ||
+    if (!object(value) || Object.keys(value).filter(key => key !== "parameters").sort().join(",") !== "draftId,expectedDraftRevision,expectedRevision,intentId,model,sessionId" ||
         typeof value.draftId !== "string" || !value.draftId.trim() || value.draftId.length > 160 ||
         typeof value.expectedRevision !== "string" || !value.expectedRevision || value.expectedRevision.length > 128 ||
         !Number.isSafeInteger(value.expectedDraftRevision) || Number(value.expectedDraftRevision) < 0)
       throw new Error("COURSEWARE_CANVAS_IMAGE_INVALID_REQUEST");
-    const frozen = structuredClone(value), { expectedDraftRevision, expectedRevision, draftId, ...ids } = frozen;
+    const frozen = structuredClone(value), { expectedDraftRevision, expectedRevision, draftId, parameters, ...ids } = frozen;
     const p = input(ids, ["intentId", "model"]), c = await this.context(p, true);
-    const result = checked(await c.host.call<Journal>("courseware.mediaCanvas.image.prepare", { ...c.scope, model: p.model, draftId, expectedRevision, expectedDraftRevision }), p.intentId);
+    const requested = parameters === undefined ? undefined : imageRequest({kind:"image", model:p.model, input:"canvas", parameters}).parameters;
+    const result = checked(await c.host.call<Journal>("courseware.mediaCanvas.image.prepare", {
+      ...c.scope, model: p.model, draftId, expectedRevision, expectedDraftRevision, ...(requested ? {parameters:requested} : {}),
+    }), p.intentId);
     c.assertCurrent();
     if (!result.current || result.intent.draft.id !== draftId || result.intent.draft.revision !== expectedDraftRevision || result.intent.request.model !== p.model)
       throw new Error("COURSEWARE_CANVAS_IMAGE_INVALID_JOURNAL");
@@ -165,7 +194,7 @@ export class CoursewareCanvasImages {
     return { quoteId, intentId: p.intentId, model: quote.model, maxPoints: quote.maxPoints, maxChars: quote.maxChars, expiresAt: quote.expiresAt };
   }
 
-  async submitConfirmed(value: unknown): Promise<CanvasImageTaskView> {
+  async submitConfirmed(value: unknown, creative = false): Promise<CanvasImageTaskView> {
     const p = input(value, ["intentId", "quoteId"]), c = await this.context(p, true), key = JSON.stringify(c.scope);
     if (this.submitting.has(key)) throw new Error("COURSEWARE_CANVAS_IMAGE_IN_FLIGHT");
     this.submitting.add(key);
@@ -199,12 +228,19 @@ export class CoursewareCanvasImages {
             ...(journal.intent.request.parameters ? { parameters: journal.intent.request.parameters } : {}),
             ...(refs.length > 1 ? { referenceImages: refs } : refs.length ? { referenceImage: refs[0] } : {}) }, offer.quote, undefined, undefined, async () => { c.assertCurrent(); await this.reference(c, journal); c.assertCurrent(); }, admit, true);
       } catch (failure) {
-        if (begun.intent.phase !== "submission-unknown" || !isCoursewareMediaPermissionRefusal(failure, teamProjectId)) throw failure;
+        if (begun.intent.phase !== "submission-unknown") throw failure;
+        const invalidRequest = creative && failure instanceof Error && failure.message === "COURSEWARE_MEDIA_PLATFORM_46001";
+        if (invalidRequest) {
+          // Platform billing can also return 46001 after the gateway saved a task.
+          const original = await this.read(c, begun).catch(() => { throw failure; });
+          if (original.phase === "submitted") return original;
+        } else if (!isCoursewareMediaPermissionRefusal(failure, teamProjectId)) throw failure;
         const rejected = checked(await c.host.call<Journal>("courseware.mediaCanvas.image.reject", { ...c.scope,
           rejectedRequest: { idempotencyKey: begun.intent.idempotencyKey, requestHash: begun.intent.requestHash } }), p.intentId);
         if (rejected.intent.phase !== "rejected" || rejected.intent.idempotencyKey !== begun.intent.idempotencyKey ||
             rejected.intent.requestHash !== begun.intent.requestHash) throw new Error("COURSEWARE_CANVAS_IMAGE_INVALID_JOURNAL");
         c.assertCurrent();
+        if (invalidRequest) throw failure;
         return view(rejected);
       }
       // Persist a valid late receipt in its original scope before rejecting stale UI.

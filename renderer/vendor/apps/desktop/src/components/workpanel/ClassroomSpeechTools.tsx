@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { CoursewareTtsModel } from "@pi-desktop/shared";
+import { coursewareTtsVoiceName, type CoursewareTtsModel } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { speechGenerationError } from "../../lib/courseware-speech-error";
 import type { ClassroomEditorView, ClassroomScene, ClassroomTtsResult, ClassroomTtsSelection } from "../../lib/courseware-classroom";
@@ -100,7 +100,7 @@ export function ClassroomSpeechTools({ sessionId, view, scene, transport = api, 
       }) })} /></label>}
       {!speechActionId && <button disabled={disabled || running} onClick={() => onChange({ ...scene, actions: scene.actions?.filter(action => action.id !== selected.id) })}>{t("panel.pptEditor.removeSpeech")}</button>}
       <label>{t("panel.pptEditor.ttsModel")}<select disabled={disabled || running || !models.length} value={model} onChange={event => { ++owner.current; setResult(undefined); setModel(event.target.value); setVoice(models.find(item => item.model === event.target.value)?.voices[0] ?? ""); }}>{models.map(item => <option key={item.model} value={item.model}>{item.model}</option>)}</select></label>
-      <label>{t("panel.pptEditor.ttsVoiceLabel")}<select disabled={disabled || dirty || running || !model} value={voice} onChange={event => { ++owner.current; setResult(undefined); setVoice(event.target.value); }}>{models.find(item => item.model === model)?.providerDefaultVoice && <option value="">{t("panel.pptEditor.ttsDefaultVoice")}</option>}{models.find(item => item.model === model)?.voices.map(item => <option key={item} value={item}>{item}</option>)}</select></label>
+      <label>{t("panel.pptEditor.ttsVoiceLabel")}<select disabled={disabled || dirty || running || !model} value={voice} onChange={event => { ++owner.current; setResult(undefined); setVoice(event.target.value); }}>{models.find(item => item.model === model)?.providerDefaultVoice && <option value="">{t("panel.pptEditor.ttsDefaultVoice")}</option>}{models.find(item => item.model === model)?.voices.map(item => <option key={item} value={item}>{coursewareTtsVoiceName(item)}</option>)}</select></label>
       {!running && result && !result.view && !["failed", "cancelled", "not_submitted"].includes(result.state) && <p role="status">{t("panel.pptEditor.ttsUnknown")}</p>}
     </>}
   </details></div>;

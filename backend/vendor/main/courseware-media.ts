@@ -1,4 +1,5 @@
-import { imageRequest, mediaQuote, mediaTask as task, taskRef, mediaModelDisplayHeaders, validMediaModelDisplayName, type MediaQuote, type MediaTasks } from "./courseware-media-contracts";
+import { imageRequest, mediaQuote, mediaTask as task, taskRef, mediaModelDisplayHeaders, validMediaModelDisplayName, validCanvasImageOptions, type MediaQuote, type MediaTasks } from "./courseware-media-contracts";
+import type { CanvasImageOptions } from "../../generation-references";
 import { CoursewareMediaTransport, mediaEnvelope as envelope, mediaSubmissionPath as submissionPath, type CoursewareMediaOptions } from "./courseware-media-transport";
 import { createHash } from "node:crypto";
 import { CoursewareLocalMedia } from "./courseware-local-media";
@@ -8,7 +9,7 @@ import { CoursewareMagicLayersMedia } from "./courseware-magic-layers-media";
 import { session } from "electron";
 import { createPublicHttpsClient } from "./public-https-fetch";
 import { directSceneImageMetadata, MAX_DIRECT_IMAGE_BYTES } from "./courseware-scene-image-assets";
-import { COURSEWARE_MAX_MEDIA_ASSET_BYTES, isCoursewareTeamAssetRef, isCoursewareTeamMember, isCoursewareTeamProject, type CoursewareTaskRef, type CoursewareTeamAssetRef, type CoursewareTeamMember, type CoursewareTeamProject } from "@pi-desktop/shared";
+import { COURSEWARE_DOUBAO_TTS_V2, COURSEWARE_MAX_MEDIA_ASSET_BYTES, coursewareDoubaoVoices, type CoursewareEducationContext, isCoursewareTeamAssetRef, isCoursewareTeamMember, isCoursewareTeamProject, type CoursewareTaskRef, type CoursewareTeamAssetRef, type CoursewareTeamMember, type CoursewareTeamProject } from "@pi-desktop/shared";
 
 export type CoursewareTtsRequest = { kind: "tts"; model: string; input: string; voice?: string | null };
 export type CoursewareTtsQuote = MediaQuote<"tts">;
@@ -129,49 +130,61 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
   constructor(options: CoursewareMediaOptions) { super(options); this.local = options.relayJournal ? new CoursewareLocalMedia(options) : null; this.music = new CoursewareMusicMediaClient(options); this.video = new CoursewareVideoMediaClient(options); this.magicLayers = new CoursewareMagicLayersMedia(options); }
 
   /** Read-only offer; callers still need server-verified price binding before enabling submission. */
-  async getTtsQuote(model: string, signal?: AbortSignal): Promise<CoursewareTtsQuote> {
+  async getTtsQuote(model: string, voice?: string | null, signal?: AbortSignal): Promise<CoursewareTtsQuote> {
     if (!id(model)) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
-    const path = `/courseware/media/models/${model}/quote?kind=tts`;
+    const query = new URLSearchParams({ kind: "tts" });
+    if (model === COURSEWARE_DOUBAO_TTS_V2) {
+      if (!voice || !/^[A-Za-z0-9_-]{1,64}$/u.test(voice)) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
+      query.set("voice", voice);
+    }
+    const path = `/courseware/media/models/${model}/quote?${query}`;
     const value = await (this.options.imageBaseUrl && model.startsWith("tts-doubao-")
       ? this.gatewayJson(path, this.principal(), signal) : this.json(path, this.principal(), signal));
     return mediaQuote(value, model, "tts");
   }
 
-  async getTtsModels(signal?: AbortSignal): Promise<{ model: string; voices: string[]; providerDefaultVoice: boolean }[]> {
+  async getTtsModels(signal?: AbortSignal, education?: CoursewareEducationContext): Promise<{ model: string; voices: string[]; providerDefaultVoice: boolean }[]> {
     if (!this.options.imageBaseUrl) return this.models("tts", signal);
     const principal = this.principal();
-    const [legacy, direct] = await Promise.allSettled([this.models("tts", signal), this.models("tts", signal, true)]);
+    const direct = await this.models("tts", signal, true);
     this.assertPrincipal(principal);
     signal?.throwIfAborted();
-    if (direct.status === "rejected" && legacy.status === "rejected") throw direct.reason;
-    const supported = direct.status === "fulfilled" ? direct.value : [];
-    const old = legacy.status === "fulfilled" ? legacy.value : [];
-    if (!supported.length && legacy.status === "rejected") throw legacy.reason;
-    return [...old.filter(entry => !entry.model.startsWith("tts-doubao-")), ...supported];
+    const v2 = direct.find(entry => entry.model === COURSEWARE_DOUBAO_TTS_V2);
+    if (v2) return [{ ...v2, voices: coursewareDoubaoVoices(education) }];
+    // Older gateways still publish the fixed-voice aliases and use the Platform catalog.
+    const legacy = await this.models("tts", signal).catch(error => { if (direct.length) return []; throw error; });
+    this.assertPrincipal(principal);
+    signal?.throwIfAborted();
+    return [...legacy.filter(entry => !entry.model.startsWith("tts-doubao-")), ...direct];
   }
 
   async getImageQuote(model: string, signal?: AbortSignal, kind: CoursewareImageRequest["kind"] = "image"): Promise<CoursewareImageQuote> {
     if (!id(model)) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
-    const value = await this.imageJson(`/courseware/media/models/${model}/quote?kind=${kind}`, this.principal(), signal);
+    const headers = this.options.imageBaseUrl ? { "X-Courseware-Client": "deckwise-canvas" } : undefined;
+    const value = await this.imageJson(`/courseware/media/models/${model}/quote?kind=${kind}`, this.principal(), signal, { headers });
     return mediaQuote(value, model, kind);
   }
 
-  async getImageModels(signal?: AbortSignal) {
-    return this.models("image", signal);
+  async getImageModels(signal?: AbortSignal, canvas = false) {
+    return this.models("image", signal, false, canvas);
   }
 
   async getLayerModels(signal?: AbortSignal) {
     return this.models("image-layers", signal);
   }
 
-  private async models(kind: "tts" | "image" | "image-layers", signal?: AbortSignal, directTts = false): Promise<{ model: string; voices: string[]; providerDefaultVoice: boolean; supportsReferenceImage?: boolean; displayName?: string }[]> {
+  private async models(kind: "tts" | "image" | "image-layers", signal?: AbortSignal, directTts = false, canvas = false): Promise<{ model: string; voices: string[]; providerDefaultVoice: boolean; supportsReferenceImage?: boolean; displayName?: string; imageOptions?: CanvasImageOptions }[]> {
     const path = `/courseware/media/models?kind=${kind}`;
     const principal = this.principal();
-    const value = await (directTts ? this.gatewayJson(path, principal, signal)
-      : kind === "tts" ? this.json(path, principal, signal) : this.imageJson(path, principal, signal, { headers: mediaModelDisplayHeaders }));
+    const value = await (directTts ? this.gatewayJson(path, principal, signal, { headers: { "X-Courseware-Tts-Voice": "client" } })
+      : kind === "tts" ? this.json(path, principal, signal) : this.imageJson(path, principal, signal, {
+          headers: canvas ? {...mediaModelDisplayHeaders, "X-Courseware-Canvas-Options": "1"} : mediaModelDisplayHeaders
+        }));
     if (!Array.isArray(value) || value.length > 100 || value.some((entry) =>
-      !exact(entry, ["model", "voices", "providerDefaultVoice"], kind !== "tts" ? ["supportsReferenceImage", "displayName"] : []) || !id(entry.model) ||
+      !exact(entry, ["model", "voices", "providerDefaultVoice"], canvas ? ["supportsReferenceImage", "displayName", "imageOptions"] :
+        kind !== "tts" ? ["supportsReferenceImage", "displayName"] : []) || !id(entry.model) ||
       !validMediaModelDisplayName(entry.displayName) ||
+      (entry.imageOptions !== undefined && !validCanvasImageOptions(entry.imageOptions)) ||
       (entry.supportsReferenceImage !== undefined && typeof entry.supportsReferenceImage !== "boolean") ||
       typeof entry.providerDefaultVoice !== "boolean" || !Array.isArray(entry.voices) || entry.voices.length > 100 ||
       (directTts && !entry.model.startsWith("tts-doubao-")) ||
@@ -249,7 +262,7 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
     await check?.();
     this.assertPrincipal(principal);
     if (previous) return previous;
-    const quote = await this.getTtsQuote(body.model);
+    const quote = await this.getTtsQuote(body.model, body.voice);
     await check?.();
     this.assertPrincipal(principal);
     return this.submitConfirmedTts(key, body, quote, undefined, projectId, check);

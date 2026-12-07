@@ -1,6 +1,6 @@
 import {cleanup, effect, mount, platform, View} from 'nsh';
 import {Application, Tray, Window} from 'nsh/desktop';
-import trayIcon from './assets/tray.svg';
+import trayIcon from './assets/tray-icon.png';
 import {AuthGate} from './native/AuthGate';
 import {BackgroundOffice} from './native/BackgroundOffice';
 
@@ -11,8 +11,7 @@ function DeckWiseApp() {
   cleanup(Application.on('reopen', showMain));
   effect(() => {
     Tray.set({
-      // macOS and Windows can read the branded icon directly from the app package.
-      icon: platform.os === 'linux' ? trayIcon : undefined,
+      icon: trayIcon,
       tooltip: 'DeckWise Next',
       onClick: platform.os === 'macos' ? undefined : showMain,
       menu: [

@@ -60,10 +60,10 @@ export function canvasVideo(directory, auth, core, requestHash) {
           .run(scope,reference.revision,JSON.stringify(metadata),bytes);
         return reference;
       }
-      if(action==='models')return client.models();
+      if(action==='models')return client.models(true);
       if(action==='list')return db.query('SELECT record,bytes IS NOT NULL AS cached FROM video_orders WHERE scope=? ORDER BY rowid DESC').all(scope)
         .map(row=>({...JSON.parse(row.record),cached:!!row.cached}));
-      if(action==='quote')return client.quote(args.model,args.durationSeconds,args.referenceVideoSeconds,args.measured,args.operation==='edit');
+      if(action==='quote')return client.quote(args.model,args.durationSeconds,args.referenceVideoSeconds,args.measured,args.operation==='edit',args.resolution);
       if(action==='submit'){
         const project=await bound();
         if(typeof args.key!=='string'||!uuid.test(args.key))throw Error('视频订单编号无效');
@@ -73,9 +73,14 @@ export function canvasVideo(directory, auth, core, requestHash) {
         const operation=args.operation==='edit'||args.operation==='extend'?args.operation:undefined;
         if(operation&&draft.references.length!==1)throw Error('请选择一段原视频');
         const mxapi=typeof args.model==='string'&&args.model.startsWith('mxapi-');
-        if(args.ratio!==undefined&&!['16:9','9:16','1:1','adaptive'].includes(args.ratio))throw Error('无效的视频比例');
+        if(args.ratio!==undefined&&!['16:9','9:16','1:1','4:3','3:4','21:9','adaptive'].includes(args.ratio))throw Error('无效的视频比例');
+        const frameRoles=args.frameRoles;
+        if(frameRoles!==undefined&&(!Array.isArray(frameRoles)||frameRoles[0]!=='first_frame'||frameRoles.length>2||
+          (frameRoles.length===2&&frameRoles[1]!=='last_frame')||frameRoles.length!==draft.references.length||operation))
+          throw Error('请选择首帧，尾帧可选');
         const input={kind:'video',model:args.model,input:draft.prompt,parameters:{duration:operation==='edit'?-1:args.durationSeconds,
-          ...(operation?{ratio:'adaptive',omni_reference_task_type:operation}:args.ratio?{ratio:args.ratio}:{})}};
+          ...(operation?{ratio:'adaptive',omni_reference_task_type:operation}:args.ratio?{ratio:args.ratio}:{}),
+          ...(args.resolution?{resolution:args.resolution}:{}),...(frameRoles?{frameRoles}:{})}};
         const uploads=[];
         const counts={image:0,video:0,audio:0};
         let inlineBytes=0, videoMs=0, audioMs=0;
@@ -134,13 +139,17 @@ export function canvasVideo(directory, auth, core, requestHash) {
         if(!mxapi&&counts.audio&&!counts.image&&!counts.video)throw Error('使用参考音频时，请同时添加一张图片或一段视频');
         if(operation&&(!mxapi||(!counts.video&&!input.parameters.canvasReferenceVideoTaskId)))
           throw Error('当前模型或素材不支持该视频操作');
-        if(mxapi&&(references.length>1||counts.audio)){
+        if(frameRoles){
+          const model=(await client.models(true)).find(model=>model.model===args.model);
+          if(!model?.supportsFirstLastFrames||counts.image!==frameRoles.length)throw Error('所选模型或素材不支持首尾帧');
+          if(model.framesRequireAdaptiveRatio)input.parameters.ratio='adaptive';
+        }else if(mxapi&&(references.length>1||counts.audio)){
           const model=(await client.models()).find(model=>model.model===args.model);
           if(!model?.supportsMultimodalReference)throw Error('该 MXAPI 视频模型仅支持一张参考图或一段参考视频');
           if(!counts.image&&!counts.video&&!model.supportsAudioOnlyReference)
             throw Error('该 MXAPI 视频模型需要同时添加参考图或参考视频');
         }
-        if(references.length===1&&references[0].kind==='image'&&(mxapi||draft.references[0].assetId.startsWith('canvas-image:')))
+        if(!frameRoles&&references.length===1&&references[0].kind==='image'&&(mxapi||draft.references[0].assetId.startsWith('canvas-image:')))
           input.referenceImage=references[0].asset;
         else if(references.length)input.references=references;
         current();

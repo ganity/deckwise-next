@@ -17,7 +17,7 @@ import {createHtmlPreview} from './html-preview.mjs';
 import { recordPastedImages } from './clipboard-images.mjs';
 import {loadComposerTemplates} from './vendor/agent-runtime/prompt-templates.ts';
 import {probeWebviewSandbox} from './webview-platform.mjs';
-import {PROMPT_ENHANCEMENT_SYSTEM_PROMPT,PROMPT_ENHANCEMENT_USER_PREFIX} from './composer-prompts.mjs';
+import {PROMPT_ENHANCEMENT_SYSTEM_PROMPT,PROMPT_ENHANCEMENT_USER_PREFIX,VIDEO_PROMPT_ENHANCEMENT_SYSTEM_PROMPT} from './composer-prompts.mjs';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, stat, writeFile, rename, rm } from 'node:fs/promises';
@@ -1159,17 +1159,24 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         case '/api/speech/transcribe': result=await transcribeAttachment(core,directory,await fileSession(input.sessionId),input.path);break;
         case '/api/speech/synthesize': result=await synthesizeSpeech(core,directory,await fileSession(input.sessionId),input.text);break;
         case '/api/composer/enhance': {
-          if(typeof input.draft!=='string'||!input.draft.trim()||input.draft.length>2000000||input.draft.trim().startsWith('/'))throw Error('请输入需要优化的草稿');
+          const video=input.purpose==='video';
+          if(typeof input.draft!=='string'||!input.draft.trim()||input.draft.length>(video?4000:2000000)||input.draft.trim().startsWith('/'))throw Error('请输入需要优化的草稿');
           const session=input.sessionId?await sessionOf(input.sessionId):{};
           const settings=await modelDefaults(await core.call('settings.get'));
           const binding={...session,providerId:input.providerId===undefined?session.providerId??settings.defaultProviderId:input.providerId,modelId:input.modelId===undefined?session.modelId??settings.defaultModelId:input.modelId};
           const selected=await resolveModels(core,auth,binding);
           if(!selected.model)throw Object.assign(Error('模拟模型不执行提示词优化'),{code:'PROMPT_ENHANCEMENT_UNAVAILABLE'});
           if(!await selected.isReady())throw Object.assign(Error('请先配置可用模型'),{code:'MODEL_NOT_CONFIGURED'});
-          const response=await selected.models.complete(selected.model,{systemPrompt:PROMPT_ENHANCEMENT_SYSTEM_PROMPT,messages:[{role:'user',content:PROMPT_ENHANCEMENT_USER_PREFIX+input.draft,timestamp:Date.now()}]},{maxTokens:4096});
+          const response=await selected.models.complete(selected.model,{systemPrompt:video?VIDEO_PROMPT_ENHANCEMENT_SYSTEM_PROMPT:PROMPT_ENHANCEMENT_SYSTEM_PROMPT,messages:[{role:'user',content:PROMPT_ENHANCEMENT_USER_PREFIX+input.draft,timestamp:Date.now()}]},{maxTokens:4096});
           if(['error','aborted'].includes(response.stopReason))throw Object.assign(Error(response.errorMessage??'提示词优化失败'),{code:'PROMPT_ENHANCEMENT_FAILED'});
           const enhancedDraft=response.content.filter(part=>part.type==='text').map(part=>part.text).join('').trim();
-          if(!enhancedDraft)throw Object.assign(Error('模型没有返回优化结果'),{code:'PROMPT_ENHANCEMENT_EMPTY'});result={enhancedDraft};break;
+          if(!enhancedDraft)throw Object.assign(Error('模型没有返回优化结果'),{code:'PROMPT_ENHANCEMENT_EMPTY'});
+          if(video){
+            const references=text=>(text.match(/@(?:图片|视频|音频)[0-9]+/gu)??[]).sort().join(' ');
+            if(enhancedDraft.length>4000)throw Error('优化结果超过 4000 字，请缩短提示词后重试');
+            if(references(enhancedDraft)!==references(input.draft))throw Error('优化结果改动了素材引用，请重试');
+          }
+          result={enhancedDraft};break;
         }
         case '/api/chat/input': await sessionOf(input.sessionId); result = await agents.submit(input.sessionId,input); break;
         case '/api/chat/answer': await sessionOf(input.sessionId); result=await agents.answer(input.sessionId,input);break;
@@ -1442,7 +1449,8 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
             break;
           }
           const id=input.sessionId;
-          const chatId=await creative.chat(id,true);
+          const scope=creative.authorize(id,true);
+          const chatId=await creative.chat(id,!['send','draft'].includes(input.action));
           if(input.action==='history'){
             result={rounds:creative.rounds(id,input.before),...(input.chatBefore?await agents.history(chatId,{before:input.chatBefore}):{})};
           }else if(input.action==='open'||input.action==='state'){
@@ -1453,13 +1461,45 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           }else if(input.action==='draft'){
             result=creative.draft(id,input.draft);
           }else if(input.action==='send'){
-            const {text,prompt,mode,model,source,natural,durationSeconds,ratio,instrumental,lyrics,extendVideo,editVideo}=input;
+            const {text,prompt,mode,model,source,natural,durationSeconds,ratio,instrumental,lyrics,extendVideo,editVideo,
+              imageParameters,resolution,frameRoles,videoOptionsSelected,count,agentSettings,agentModel}=input;
+            if(mode==='agent'&&(natural!==true||count!==undefined||agentModel!=null&&
+                (!agentModel||typeof agentModel.providerId!=='string'||typeof agentModel.modelId!=='string'||!agentModel.modelId.trim()||agentModel.modelId.length>256)))
+              throw Error('无效的 Agent 设置');
             if(extendVideo&&(mode!=='video'||!source||natural))throw Error('续长需要指定原视频');
             if(editVideo&&(mode!=='video'||!source||natural||extendVideo))throw Error('编辑需要指定原视频');
             const references=(input.references??[]).map(({assetId,revision,kind,label,durationMs,number,role})=>({assetId,revision,kind,label,durationMs,number,role}));
-            creative.remember(id,input.requestId,{text,prompt,mode,model,source,natural,durationSeconds,ratio,instrumental,lyrics,extendVideo,editVideo,references});
-            result=natural?await agents.submit(chatId,{text,requestId:input.requestId,creativeRequestId:input.requestId}):
-              await creative.generate(id,input.requestId,{kind:mode,source,action:extendVideo?'extend':source?'edit':'new'});
+            const snapshot={text,prompt,mode,model,source,natural,durationSeconds,ratio,instrumental,lyrics,extendVideo,editVideo,
+              imageParameters,resolution,frameRoles,videoOptionsSelected,references,
+              ...(mode==='agent'?{agentSettings,agentModel}:{})};
+            const proposal={kind:mode,source,action:extendVideo?'extend':source?'edit':'new'};
+            if(count!==undefined&&count!==1){
+              await creative.generateBatch(id,input.requestId,snapshot,count,proposal);
+              result={ok:true};
+            }else{
+              creative.remember(id,input.requestId,snapshot);
+              if(natural){
+                const binding=mode==='agent'?agentModel:null;
+                const state=await agents.get(chatId);
+                if(mode==='agent'||state.creativeAgentModel){
+                  let next=binding;
+                  if(!next){
+                    const defaults=await modelDefaults(await core.call('settings.get'));
+                    next={providerId:defaults.defaultProviderId,modelId:defaults.defaultModelId};
+                  }
+                  if(binding&&binding.providerId!==managedProviderId){
+                    const {provider}=await core.call('providers.get',{id:binding.providerId});
+                    if(!provider?.enabled)throw Error('所选对话模型的服务商不可用');
+                  }
+                  scope.principal.assertCurrent();
+                  if(state.session.providerId!==next.providerId||state.session.modelId!==next.modelId)
+                    await state.configure({...state.session,...next,thinkingLevel:'off'});
+                  state.creativeAgentModel=mode==='agent';
+                }
+                scope.principal.assertCurrent();
+                result=await agents.submit(chatId,{text,requestId:input.requestId,creativeRequestId:input.requestId});
+              }else result=await creative.generate(id,input.requestId,proposal);
+            }
           }else if(input.action==='image-jobs'){
             result=await creative.imageJobs(id,input.keys);
           }else if(input.action==='thumbnail'){
@@ -1506,8 +1546,12 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
             result=await creative.choose(id,input.key,input.number);
           }else if(input.action==='retry'){
             const round=creative.round(id,input.key);
-            if(!round?.error||!round.proposal||round.errorCode||round.order?.submitted)throw Error('该订单已有提交记录，请查询原单');
-            result=await creative.generate(id,input.key,JSON.parse(round.proposal));
+            if(!round?.proposal)throw Error('找不到本轮生成要求');
+            if(round.order?.submitted)result=round.order;
+            else{
+              if(!round.error||round.errorCode)throw Error(round.error??'订单正在处理，请稍后查询');
+              result=await creative.generate(id,input.key,JSON.parse(round.proposal));
+            }
           }else throw Error('无效创作操作');
           break;
         }
@@ -1575,7 +1619,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         case '/api/canvas/media': {
           if(creative.hasSession(input.sessionId)&&['submit','submitConfirmed','exportSubmitConfirmed'].includes(input.action))creative.allowNewOrders();
           const state=await agents.get(input.sessionId),service=input.kind==='image'?state.canvasImages:input.kind==='music'?state.canvasMusic:null;
-          if(!service||!['models','prepare','list','quote','submitConfirmed','status','archive','restore','preview','referencePreview','exportPrepare','exportQuote','exportSubmitConfirmed','exportStatus','exportArchive','adopt'].includes(input.action)||typeof service[input.action]!=='function')throw Error('无效画布媒体操作');
+          if(!service||!['models','estimate','prepare','list','quote','submitConfirmed','status','archive','restore','preview','referencePreview','exportPrepare','exportQuote','exportSubmitConfirmed','exportStatus','exportArchive','adopt'].includes(input.action)||typeof service[input.action]!=='function')throw Error('无效画布媒体操作');
           if(input.kind==='music'&&!['list','status','preview','exportStatus','exportArchive','adopt'].includes(input.action))
             throw Error('请通过画布的 MXAPI 音乐入口发起新订单');
           if(input.kind==='music'&&input.action==='adopt'){
