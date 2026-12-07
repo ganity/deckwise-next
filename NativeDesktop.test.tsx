@@ -1044,6 +1044,52 @@ test('workflow status does not hide a saved courseware repair after generation',
  expect(continued).toContain('第 2 页 · 补齐讲解');
 });
 
+test('creative image opens a single preview that stays open through refresh',async()=>{
+ const id='creative-session',key='b2a019d7-27c1-4235-8207-e5319917487b';
+ const prompt='一张雪景照片';
+ const dataUrl='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8UZnKwMDAxMDAwMDAAAAWxQHa17gv5wAAAABJRU5ErkJggg==';
+ let polls=0,loads=0;
+ const app=await open('./App.tsx',{width:1200,height:800,network:{
+  [base+'/api/bootstrap']:{body:bootstrap},
+  ['POST '+base+'/api/creative']:request=>{
+   const {action}=JSON.parse(request.body??'{}');
+   if(action==='list')return {body:{sessions:[{id,title:'图片预览',team:null}]}};
+   if(action==='state'){
+    polls++;
+    return {body:{busy:false,rounds:[{seq:1,request:key,input:{text:prompt,mode:'image'},order:{kind:'image',submitted:true}}],entries:[]}};
+   }
+   if(action==='image-jobs')return {body:[{intentId:key,phase:'submitted',asset:{mimeType:'image/png'}}]};
+   if(action==='thumbnail')return {body:{dataUrl}};
+   return {body:{}};
+  },
+  ['POST '+base+'/api/canvas/media']:request=>{
+   if(JSON.parse(request.body??'{}').action==='preview'){loads++;return {body:{dataUrl}};}
+   return {body:[{model:'seedream'}]};
+  },
+  ['POST '+base+'/api/canvas/video']:{body:[]},
+  ['POST '+base+'/api/canvas/mxapi']:{body:[]},
+ }});
+ await app.waitFor('label:创作');await app.press('label:创作');
+ await app.waitFor('label:放大图片');await app.press('label:放大图片');
+ await app.waitFor('id:canvas-media-preview');
+ const opened=polls;
+ await app.waitUntil(()=>polls>=opened+2,{timeout:10000});
+ expect(loads).toBe(1);
+ expect(app.count('id:canvas-media-preview')).toBe(1);
+ expect(app.shows('id:canvas-media-preview >> text:'+prompt)).toBe(false);
+ await app.screenshot('.tools/results/creative-image-preview.png');
+ await app.keyboard.press('escape');
+ await app.waitFor('id:canvas-media-preview',{state:'gone'});
+ const closed=polls;
+ await app.waitUntil(()=>polls>closed);
+ expect(app.shows('id:canvas-media-preview')).toBe(false);
+ await app.press('label:放大图片');await app.waitFor('id:canvas-media-preview');
+ await app.press('label:关闭预览');await app.waitFor('id:canvas-media-preview',{state:'gone'});
+ await app.press('label:放大图片');await app.waitFor('id:canvas-media-preview');
+ await app.press('id:canvas-preview-backdrop',{position:{x:8,y:100}});
+ await app.waitFor('id:canvas-media-preview',{state:'gone'});
+});
+
 test('creative workspace sends a follow-up without selecting or reuploading the previous image',async()=>{
  const id='creative-session', first='b2a019d7-27c1-4235-8207-e5319917487b';
  let created=0;

@@ -8,10 +8,12 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright-core';
 import {createCanvas} from '../backend/node_modules/@napi-rs/canvas/index.js';
 import {CoursewareImageReview} from '../backend/domain.mjs';
+import {prepareCanvasImageForSlide} from '../backend/editor-image-pixels.mjs';
 import {createOffice} from '../office.mjs';
 
 const root=resolve(import.meta.dirname,'..'),dir=await mkdtemp(join(root,'.tools/results/image-review-'));
 const testBackground=process.env.DECKWISE_TEST_REPLACE_BACKGROUND==='1';
+const inputImagePath = process.env.DECKWISE_TEST_INSERT_IMAGE;
 let source=process.env.DECKWISE_TEST_REAL_COURSEWARE==='1'?'fixtures/real-courseware/source.pptx':'fixtures/demo.pptx';
 const count=path=>JSON.parse(execFileSync('python3',['-c',`import json,sys,zipfile\nz=zipfile.ZipFile(sys.argv[1]);x=z.read('ppt/slides/slide1.xml').decode();print(json.dumps({'pictures':x.count('<p:pic>'),'media':len([n for n in z.namelist() if n.startswith('ppt/media/')])}))`,path],{encoding:'utf8'}));
 if(testBackground){
@@ -50,10 +52,11 @@ try{
  if(testBackground){
    const background=createCanvas(32,32),ctx=background.getContext('2d');
    ctx.fillStyle='red';ctx.fillRect(0,0,32,32);
-   const bytes=background.toBuffer('image/png'),hash=createHash('sha256').update(bytes).digest('hex');
+   const {bytes,width,height}=await prepareCanvasImageForSlide(inputImagePath ? await readFile(inputImagePath) : background.toBuffer('image/png'));
+   const hash=createHash('sha256').update(bytes).digest('hex');
    const target=await office.getContext();
    const previous=Buffer.from((await office.imageSource(target,false,true,true)).data.split(',')[1],'base64');
-   await office.replaceSceneBackground(target,bytes,{width:32,height:32},()=>{});
+   await office.replaceSceneBackground(target,bytes,{width,height},()=>{});
    await office.save();
    const saved=join(dir,'edited.pptx');
    const backgrounds=path=>JSON.parse(execFileSync('python3',['-c',`import hashlib, json, sys, zipfile, posixpath, xml.etree.ElementTree as E
@@ -84,7 +87,10 @@ print(json.dumps([bg(1),bg(2)]))`,path],{encoding:'utf8'}));
  const context=await office.getContext();assert.ok(context.capabilities.some(item=>item.name==='insert_slide_image_from_asset'));
  const input={...office.binding(),editGeneration:context.editGeneration,requestId:randomUUID(),tool:'insert_slide_image_from_asset',input:{assetId:prepared.asset.assetId,xMm:10,yMm:10,widthMm:20,heightMm:20}};
  if(process.env.DECKWISE_TEST_GENERATED_INSERT==='1'){
-   const inserted=await office.applyGeneratedImage(context,{assetId:'generated-'+randomUUID(),sha256,mime:'image/png',byteLength:bytes.length,width:32,height:32},bytes,'insert',async()=>{});
+   const {bytes:png,width,height} = await prepareCanvasImageForSlide(inputImagePath ? await readFile(inputImagePath) : bytes);
+   const asset = {assetId:'generated-'+randomUUID(),mime:'image/png',width,height,
+     sha256:createHash('sha256').update(png).digest('hex'),byteLength:png.length};
+   const inserted=await office.applyGeneratedImage(context,asset,png,'insert',async()=>{});
    assert.equal(inserted.page,1);
  }else{
    const result=await office.dispatch(input);assert.equal(result.status,'verified');

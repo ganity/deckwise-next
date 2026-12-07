@@ -1,9 +1,9 @@
-import { cleanup, colorScheme, effect, Image, keymap, List, Scroll, signal, Video, View, type InputRef, type ListRef } from 'nsh';
-import { AlertDialog, Button, Select, Switch } from 'nsh/base';
+import { Clipboard, cleanup, colorScheme, effect, Image, keymap, List, Scroll, signal, Video, View, windowSize, type InputRef, type ListRef } from 'nsh';
+import { AlertDialog, Button, Dialog, Select, Switch } from 'nsh/base';
 import { Input, Text } from './Typography';
 import type { Store } from './Desktop';
 import type { Attachment } from './Composer';
-import { For } from './ui';
+import { dialogStyle, For } from './ui';
 import { request } from './api';
 import { OriginalIcon, type OriginalGlyph } from '../DeckWiseIcon';
 import { createVisualSettingPicker } from './VisualSettingPicker';
@@ -135,7 +135,7 @@ export function MediaCanvas(props:{s:Store;id:string;creative?:boolean}) {
   const images = signal<any[]>([]), videos = signal<any[]>([]), songs = signal<any[]>([]), legacy = signal<any[]>([]);
   const thumbnails = signal<Record<string,string>>({});
   let loadingThumbnail=false;
-  const viewer = signal<{kind:Mode;url:string;title:string;round?:string}|null>(null);
+  const viewer = signal<{kind:Mode;url:string;title:string}|null>(null);
   const counters = { image:0, video:0, audio:0 };
   let imageNumber = 0;
   let inputRef: InputRef | undefined, unbindSend: (()=>void)|undefined;
@@ -469,9 +469,9 @@ export function MediaCanvas(props:{s:Store;id:string;creative?:boolean}) {
         ...(words?{lyrics:words,tags:prompt}:{}),quote});
     }
   });
-  const play = (kind:Mode,title:string,load:()=>Promise<{dataUrl:string}>,round?:string) => void s.run(async()=>{
+  const play = (kind:Mode,title:string,load:()=>Promise<{dataUrl:string}>) => void s.run(async()=>{
     const result=await load();
-    if(!stopped&&(creative||mode()===kind))viewer.set({kind,title,url:result.dataUrl,round});
+    if(!stopped&&(creative||mode()===kind))viewer.set({kind,title,url:result.dataUrl});
   });
   const download = async (job:any,candidateId:string) => {
     const {downloadFormats,supplierCostFen}=await music('models');
@@ -596,12 +596,30 @@ export function MediaCanvas(props:{s:Store;id:string;creative?:boolean}) {
       </View>
 
     </View>;
-  const preview=(round?:string)=> <If when={viewer()?.round===round?viewer():null}>{(item:any)=><View class="gap-2 rounded-xl border border-[#353e4b] bg-[#1d222b] p-3">
-    <View class="flex-row items-center justify-between gap-2"><Text class={'min-w-0 flex-1 text-sm '+ink}>{item().title}</Text><Control label="关闭预览" onPress={()=>viewer.set(null)}/></View>
-    <If when={item().kind==='image'} else={<Video src={item().url} controls class={item().kind==='music'?'w-full h-[80px]':'w-full h-[300px]'} onError={event=>s.error.set(event.message)}/>}>
-      <Image src={item().url} class="w-full h-[340px]" style={{objectFit:'contain'}}/>
-    </If>
-  </View>}</If>;
+  const closePreview=()=>viewer.set(null);
+  const preview=()=> <If when={viewer()}>{item=>{
+    const isImage=()=>item().kind==='image';
+    return <Dialog open testID="canvas-media-preview" backdropTestID="canvas-preview-backdrop"
+      accessibilityLabel={isImage()?'图片预览':item().title} animation={isImage()?'none':'fade'}
+      onOpenChange={event=>{if(!event.open)closePreview();}}
+      style={isImage()?dialogStyle(windowSize().width,windowSize().height):dialogStyle(1100,900)}
+      class={isImage()?'bg-transparent':'gap-3 rounded-xl border border-border bg-popover p-4'}
+      backdropClass={isImage()?'bg-black/90':'bg-black/70'}>
+      <If when={isImage()} else={<>
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class={'min-w-0 flex-1 text-sm '+ink}>{item().title}</Text>
+          <Control label="关闭预览" onPress={closePreview}/>
+        </View>
+        <Video src={item().url} controls class={item().kind==='music'?'w-full h-[100px]':'w-full flex-1 min-h-0'} onError={event=>s.error.set(event.message)}/>
+      </>}>
+        <Image src={item().url} class="w-full flex-1 min-h-0" style={{objectFit:'contain'}}/>
+        <Button accessibilityLabel="关闭预览" onPress={closePreview}
+          class="absolute right-0 top-0 h-9 w-9 items-center justify-center rounded-full bg-black/60 hover:bg-black/80 focus-visible:bg-black/80">
+          <OriginalIcon name="IconClose" size={18} inverse={colorScheme()==='light'}/>
+        </Button>
+      </If>
+    </Dialog>;
+  }}</If>;
   const answers=()=>{
     const result=new Map<string,CreativeEntry[]>();
     let current:string|undefined;
@@ -618,14 +636,18 @@ export function MediaCanvas(props:{s:Store;id:string;creative?:boolean}) {
     if(operation)update({model:'',references:[]},kind);
     inputRef?.focus();
   };
-  const save=(round:CreativeRound,candidateId?:string)=>void s.run(async()=>{
+  const save=async(round:CreativeRound,candidateId?:string)=>{
     const action='creative-save';
     const {requestId}=await request('/api/creative/'+action+'/start',{sessionId:id,key:round.request,candidateId});
     for(;;){
       const result=await request('/api/creative/'+action+'/status',{requestId});
-      if(!result.pending){if(result.path)s.notice.set('已保存到 '+result.path);return;}
+      if(!result.pending){if(result.path)s.notice.set('已保存到 '+result.path);return result.path as string|undefined;}
       await new Promise(resolve=>setTimeout(resolve,300));
     }
+  };
+  const copyFilePath=(round:CreativeRound,candidateId?:string)=>void s.run(async()=>{
+    const path=await save(round,candidateId);
+    if(path){await Clipboard.writeText(path);s.notice.set('文件路径已复制，到课件中粘贴路径并选择上传文件');}
   });
   const adopt=(round:CreativeRound,kind:Mode,key=round.request)=>void s.run(async()=>{
     const {targets}=await creativeRequest('targets',{kind});
@@ -657,35 +679,39 @@ export function MediaCanvas(props:{s:Store;id:string;creative?:boolean}) {
     const job=()=>order?.kind==='image'?image():order?.kind==='video'?clip():song();
     if(!order)return null;
     return <View class="gap-2">
-      <If when={!!thumbnails()[round.request]}><Image src={thumbnails()[round.request]} class="w-full max-w-[430px] h-[230px] rounded-lg" style={{objectFit:'contain'}}/></If>
+      <If when={!!thumbnails()[round.request]}><Button accessibilityLabel="放大图片" onPress={()=>play('image',round.input.text,()=>media('image',image()?.asset?'preview':'archive',{intentId:round.request}))} class="max-w-[430px] overflow-hidden rounded-lg">
+        <Image src={thumbnails()[round.request]} class="w-full h-[230px]" style={{objectFit:'contain'}}/>
+      </Button></If>
       <Result title={order.kind==='image'?'图片':order.kind==='video'?'视频':'音乐'} status={
         round.errorCode==='COURSEWARE_MEDIA_SUCCESS_BILLING_UNAVAILABLE'?'提交失败':job()?status(job()):round.error?'提交未完成':'等待订单'}>
         <If when={order.kind==='image'&&(image()?.asset||image()?.task?.state==='ready')}>
-          <Control label="查看图片" onPress={()=>play('image',round.input.text,()=>media('image',image()?.asset?'preview':'archive',{intentId:round.request}),round.request)}/>
           <Control label="继续修改" onPress={()=>useSource(round,'image')}/>
           <Control label="做成视频" onPress={()=>useSource(round,'video')}/>
-          <Control label="保存图片" onPress={()=>save(round)}/><Control label="采用到课件" onPress={()=>adopt(round,'image')}/>
+          <Control label="保存图片" onPress={()=>void s.run(()=>save(round))}/><Control label="复制图片路径" onPress={()=>copyFilePath(round)}/>
+          <Control label="采用到课件" onPress={()=>adopt(round,'image')}/>
         </If>
         <If when={order.kind==='video'&&clip()?.state==='ready'}>
-          <Control label="播放视频" onPress={()=>play('video',round.input.text,()=>video('archive',{key:round.request}),round.request)}/>
+          <Control label="播放视频" onPress={()=>play('video',round.input.text,()=>video('archive',{key:round.request}))}/>
           <Control label="以此视频为参考" onPress={()=>useSource(round,'video')}/>
           <If when={(models().video??[]).some(model=>model.supportsVideoEdit)}><Control label="编辑视频" onPress={()=>useSource(round,'video','edit')}/></If>
           <If when={(models().video??[]).some(model=>model.supportsVideoExtension)}><Control label="续长视频" onPress={()=>useSource(round,'video','extend')}/></If>
-          <Control label="保存视频" onPress={()=>save(round)}/><Control label="采用到课件" onPress={()=>adopt(round,'video')}/>
+          <Control label="保存视频" onPress={()=>void s.run(()=>save(round))}/><Control label="复制视频路径" onPress={()=>copyFilePath(round)}/>
+          <Control label="采用到课件" onPress={()=>adopt(round,'video')}/>
         </If>
       </Result>
       <For each={order.kind==='music'&&Array.isArray(song()?.result)?song().result:[]}>{(item:any,index)=>{
         const candidateId=String(item.result?.custom_id??item.result?.customId??'');
         const title=String(item.result?.title??'候选 '+(index+1));
         return <Result title={title} status={candidateId?'候选音乐':item.errorCode==='CANDIDATE_UNAVAILABLE'?'供应商未返回可用歌曲':'该候选生成失败'}>
-          <If when={!!candidateId}><Control label="试听" onPress={()=>play('music',title,()=>music('preview',{key:round.request,candidateId}),round.request)}/>
+          <If when={!!candidateId}><Control label="试听" onPress={()=>play('music',title,()=>music('preview',{key:round.request,candidateId}))}/>
             <Control label="导出格式" onPress={()=>void s.run(()=>download(song(),candidateId))}/></If>
         </Result>;
       }}</For>
       <For each={order.kind==='music'?songs().filter(item=>item.order?.sourceKey===round.request):[]}>{downloaded=>
         <Result title={'导出 '+downloaded.order.format.toUpperCase()} status={downloaded.errorCode==='MUSIC_ARCHIVE_ORIGIN_UNAVAILABLE'?'供应商文件地址未获准归档，导出失败':downloaded.errorCode==='MUSIC_ARCHIVE_URL_UNAVAILABLE'?'供应商文件链接已失效，导出失败':status(downloaded)}>
-          <If when={downloaded.state==='ready'}><View class="flex-row flex-wrap gap-2"><Control label="播放音乐" onPress={()=>play('music',round.input.text,()=>music('archive',{key:downloaded.key}),round.request)}/>
-          <Control label="保存音乐" onPress={()=>save(round,downloaded.key)}/>
+          <If when={downloaded.state==='ready'}><View class="flex-row flex-wrap gap-2"><Control label="播放音乐" onPress={()=>play('music',round.input.text,()=>music('archive',{key:downloaded.key}))}/>
+          <Control label="保存音乐" onPress={()=>void s.run(()=>save(round,downloaded.key))}/>
+          <Control label="复制音乐路径" onPress={()=>copyFilePath(round,downloaded.key)}/>
           <If when={downloaded.order.format==='mp3'}><Control label="采用到课件" onPress={()=>adopt(round,'music',downloaded.key)}/></If></View></If>
         </Result>}</For>
     </View>;
@@ -728,7 +754,6 @@ export function MediaCanvas(props:{s:Store;id:string;creative?:boolean}) {
             </View>
           </If>
           {creativeResult(row())}
-          {preview(row().request)}
           <For each={answers().get(row().request)??[]}>{entry=><Text class={'text-sm '+ink}>{entry.text}</Text>}</For>
           <If when={!!row().error}><Text class="text-xs text-[#ffb3ab]">{row().error}</Text>
             <If when={!!row().proposal&&!row().order?.submitted&&!row().errorCode}><View class="items-start"><Control label={row().order?'恢复原订单':'重试提交'} disabled={lock()} onPress={()=>runOrder(async()=>{
@@ -739,6 +764,7 @@ export function MediaCanvas(props:{s:Store;id:string;creative?:boolean}) {
       </List>
     </If>
     {composer()}
+    {preview()}
   </View>;
   return <View testID="generation-page" class="flex-1 min-h-0 bg-[#101319]">
     <Scroll class="flex-1"><View class="w-full max-w-[1040px] self-center px-5 pt-10 pb-12 gap-7">
@@ -752,7 +778,6 @@ export function MediaCanvas(props:{s:Store;id:string;creative?:boolean}) {
           <Control label="刷新生成记录" text="刷新" onPress={()=>void s.run(refresh)}/>
         </View>
         <If when={!jobCount()}><Text class={'text-sm '+muted}>生成结果会出现在这里。</Text></If>
-        {preview()}
         <If when={mode()==='image'}><For each={images()}>{job=><Result title={job.draft?.title??'图片'} status={status(job)}>
           <If when={job.asset||job.task?.state==='ready'}><Control label="查看图片" onPress={()=>play('image',job.draft.title,()=>media('image',job.asset?'preview':'archive',{intentId:job.intentId}))}/></If>
           <If when={job.current&&job.phase==='prepared'}><Control label="继续生成" disabled={lock()} onPress={()=>runOrder(()=>imageOrder(job.intentId))}/></If>
@@ -790,6 +815,7 @@ export function MediaCanvas(props:{s:Store;id:string;creative?:boolean}) {
         </If>
       </View>
     </View></Scroll>
+    {preview()}
   </View>;
 }
 

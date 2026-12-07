@@ -1,11 +1,28 @@
 import { createCanvas, loadImage } from '@napi-rs/canvas';
-import {decodeImageCanvas} from './electron-adapter.mjs';
+import {decodeImageCanvas, nativeImage} from './electron-adapter.mjs';
 export async function imageThumbnail(dataUrl) {
   const image = await decodeImageCanvas(Buffer.from(dataUrl.split(',')[1], 'base64'));
   const scale = Math.min(1, 144 / image.width, 96 / image.height);
   const canvas = createCanvas(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
   canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
   return canvas.toDataURL('image/png');
+}
+
+export async function prepareCanvasImageForSlide(source) {
+  const original = await nativeImage.createFromBuffer(source);
+  const { width, height } = original.getSize();
+  let scale = 1;
+  let image = original;
+  let png = image.toPNG();
+  while (png.length > 4 * 1024 * 1024) {
+    scale *= 0.9;
+    image = original.resize({
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale)),
+    });
+    png = image.toPNG();
+  }
+  return { bytes: png, ...image.getSize() };
 }
 
 function removeGeneratedBackground(data, width, height, artText) {

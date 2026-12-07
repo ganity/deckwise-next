@@ -8,7 +8,7 @@ import { pickLocalPaths, pickerJobs } from './file-picker.mjs';
 import { listInstalledFonts } from './vendor/main/system-fonts.ts';
 import { synthesizeSpeech, transcribeAttachment } from './speech.mjs';
 import { visualLibrary } from './visual-library.mjs';
-import { editorRefinementReference, imageThumbnail, prepareGeneratedEditorImage } from './editor-image-pixels.mjs';
+import { editorRefinementReference, imageThumbnail, prepareCanvasImageForSlide, prepareGeneratedEditorImage } from './editor-image-pixels.mjs';
 import {inspectPresentation,presentationProject,presentationSlide,PresentationRequests} from './presentation.mjs';
 import {mergeBuiltinSkills} from './courseware-skill.mjs';
 import {pruneDocumentPreviews} from './document-preview.mjs';
@@ -630,14 +630,13 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
       const owner=await agents.get(sourceId);
       await creative.archivedImage(sourceId,key);
       const image=await owner.canvasImages.preview({sessionId:sourceId,intentId:key});
-      const bytes=Buffer.from(image.dataUrl.split(',',2)[1],'base64');
-      const {sha256,width,height,mimeType,byteLength}=image.image.asset;
+      const {bytes,width,height}=await prepareCanvasImageForSlide(Buffer.from(image.dataUrl.split(',',2)[1],'base64'));
       await check();
       if(operation==='background'){
-        const decoded=await domain.nativeImage.createFromBuffer(bytes);
-        await editor.replaceSceneBackground(target,decoded.toPNG(),decoded.getSize(),check);
+        await editor.replaceSceneBackground(target,bytes,{width,height},check);
       }else{
-        await editor.applyGeneratedImage(target,{assetId:'creative-'+key,mime:mimeType,width,height,sha256,byteLength},bytes,'insert',check);
+        const sha256=createHash('sha256').update(bytes).digest('hex');
+        await editor.applyGeneratedImage(target,{assetId:'creative-'+key,mime:'image/png',width,height,sha256,byteLength:bytes.length},bytes,'insert',check);
       }
       await check();
       await editor.save();
