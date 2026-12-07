@@ -11,12 +11,12 @@ use std::sync::Arc;
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, MoveFileExW, BY_HANDLE_FILE_INFORMATION,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, MOVEFILE_REPLACE_EXISTING,
-    MOVEFILE_WRITE_THROUGH,
+    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
 
-// Win32 renames take paths. Keep each ancestor open without write/delete sharing,
-// so none can be renamed or turned into a junction while the transaction uses it.
+// Keep ancestors from being moved while paths are in use. Win32 rename opens
+// the destination directory for write access, so it needs write sharing.
 struct Pinned {
     file: File,
     path: PathBuf,
@@ -42,7 +42,7 @@ impl Directory {
     fn pin(path: PathBuf, parent: Option<Arc<Pinned>>) -> io::Result<Self> {
         let file = OpenOptions::new()
             .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
-            .share_mode(FILE_SHARE_READ)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&path)?;
         reject_reparse(&file)?;
@@ -101,9 +101,7 @@ impl Directory {
                 .read(true)
                 .write(true)
                 .create(true)
-                .share_mode(
-                    FILE_SHARE_READ | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE,
-                ),
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE),
         )
     }
     // Windows does not support fsync on these directory handles. File data is

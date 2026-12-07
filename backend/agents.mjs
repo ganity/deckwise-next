@@ -652,7 +652,7 @@ export class Agents {
           file.sha256=selected.sha256;
         }
         if(file) {
-          if(!this.importChatCourseware||process.platform!=='linux'||process.arch!=='x64')throw Error('导入 PPTX 需要 Linux x64');
+          if(!this.importChatCourseware)throw Error('当前环境无法从聊天导入 PPTX');
           if(!/\.pptx$/i.test(file.name)||(await stat(file.path)).size>50000000)throw Error('请选择 50 MB 内的 PPTX');
           const bytes=domain.validateOfficeBytes(await readFile(file.path),'pptx');
           const sha256=domain.sourceHash(bytes);
