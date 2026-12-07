@@ -419,15 +419,23 @@ test('new project can start from several folders or Git',async()=>{
 });
 
 test('account settings display the signed-in education profile',async()=>{
- let signedOut=false;
+ let signedOut=false,balanceUnavailable=false;
  const app=await open('./App.tsx',{width:1200,height:800,network:{
   [base+'/api/bootstrap']:{body:{...bootstrap,auth:{...authenticated,profile:{...authenticated.profile,userName:'林老师',tenantName:'示例学校'}}}},
   ['POST '+base+'/api/rpc']:{body:{}},
+  [base+'/api/billing/balance']:()=>balanceUnavailable
+    ?{status:503,body:{error:'余额暂时不可用'}}
+    :{body:{balancePoints:-1.25,asOf:'2026-12-07T00:00:00Z'}},
   ['POST '+base+'/api/auth/logout']:()=>{signedOut=true;return {body:{status:'signedOut'}};},
   ['POST '+base+'/api/auth/start']:{body:{status:'signedOut',message:'请刷新二维码'}},
  }});
  await app.waitFor('label:设置');await app.press('label:设置');await app.press('label:账户');
  await app.waitFor('text:林老师');await app.waitFor('text:示例学校');await app.waitFor('text:管理员');await app.waitFor('text:教育版');await app.waitFor('label:退出登录');
+ await app.waitFor('text:-1.25 积分');
+ balanceUnavailable=true;
+ await app.press('label:刷新余额');
+ await app.waitUntil(()=>app.texts().some(text=>text.startsWith('查询失败 · 上次更新')));
+ expect(app.shows('text:-1.25 积分')).toBe(true);
  await app.press('label:退出登录');await app.waitFor('id:auth-gate');expect(signedOut).toBe(true);
  expect(app.shows('id:settings-content')).toBe(false);
  await app.waitUntil(()=>app.requests().some(request=>request.url.endsWith('/api/auth/start')));

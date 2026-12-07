@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { access, copyFile, mkdir, rename, rm, rmdir, symlink } from 'node:fs/promises';
+import { access, copyFile, mkdir, readdir, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 const launcherSource = join(import.meta.dirname, 'desktop-launcher.rs');
 
 export async function packageInstaller({ dir, temp, unpacked, native, name, label, updateLabel, updater, run }) {
-  const buildLauncher = path => run('rustc', ['--edition', '2021', '-C', 'opt-level=s', '-C', 'strip=symbols',
-    launcherSource, '-o', path], temp);
+  const buildLauncher = (path, args = []) => run('rustc', ['--edition', '2021', '-C', 'opt-level=s', '-C', 'strip=symbols',
+    ...args, launcherSource, '-o', path], temp);
 
   if (process.platform === 'darwin') {
     const appName = name + '.app';
@@ -39,6 +39,10 @@ export async function packageInstaller({ dir, temp, unpacked, native, name, labe
       run('hdiutil', ['detach', mount], temp);
     }
     run('codesign', ['--verify', '--deep', '--strict', installed], temp);
+    const icon = execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIconFile',
+      join(installed, 'Contents', 'Info.plist')], { encoding: 'utf8' }).trim();
+    assert.equal(icon, 'AppIcon');
+    await access(join(installed, 'Contents', 'Resources', icon + '.icns'));
     run(join(installed, 'Contents', 'MacOS', launcher), ['--smoke'], unpacked);
     const updateArchive = updateLabel + '.tar.gz';
     run('tar', ['-czf', join(temp, updateArchive), '-C', imageRoot, appName], temp,
@@ -47,7 +51,16 @@ export async function packageInstaller({ dir, temp, unpacked, native, name, labe
   }
 
   const launcher = name + '.exe';
-  buildLauncher(join(dir, launcher));
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const sdkBin = join(programFilesX86, 'Windows Kits', '10', 'bin');
+  const sdkVersions = existsSync(sdkBin) ? await readdir(sdkBin) : [];
+  const rc = sdkVersions.sort().reverse().map(version => join(sdkBin, version, 'x64', 'rc.exe')).find(existsSync) || 'rc.exe';
+  // NSH creates this ICO from the same PNG used for the macOS bundle.
+  const icon = join(temp, 'app.ico');
+  await copyFile(join(dir, 'desktop', 'nsh', 'icon.ico'), icon);
+  await writeFile(join(temp, 'launcher.rc'), '1 ICON "app.ico"\n');
+  run(rc, ['/nologo', '/fo', 'launcher.res', 'launcher.rc'], temp);
+  buildLauncher(join(dir, launcher), ['-C', `link-arg=${join(temp, 'launcher.res')}`]);
   if (updater) {
     const updaterSource = join(import.meta.dirname, 'windows-updater');
     const target = join(temp, 'updater-build');
@@ -56,12 +69,13 @@ export async function packageInstaller({ dir, temp, unpacked, native, name, labe
     await copyFile(join(import.meta.dirname, 'windows-update.mjs'), join(dir, 'windows-update.mjs'));
   }
   const updateArchive = updateLabel + '.zip';
-  const sevenZip = join(process.env.ProgramFiles || 'C:\\Program Files', '7-Zip', '7z.exe');
-  run(existsSync(sevenZip) ? sevenZip : '7z', ['a', '-tzip', updateArchive, basename(dir)], temp);
+  const sevenZipPath = join(process.env.ProgramFiles || 'C:\\Program Files', '7-Zip', '7z.exe');
+  const sevenZip = existsSync(sevenZipPath) ? sevenZipPath : '7z';
+  run(sevenZip, ['a', '-tzip', updateArchive, basename(dir)], temp);
   const artifact = label + '-Setup.exe';
-  const nsis = join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'NSIS', 'makensis.exe');
+  const nsis = join(programFilesX86, 'NSIS', 'makensis.exe');
   run(existsSync(nsis) ? nsis : 'makensis.exe', ['-WX', `-DPAYLOAD=${dir}`, `-DOUTPUT=${join(temp, artifact)}`,
-    join(import.meta.dirname, 'desktop-installer.nsi')], temp);
+    `-DICON=${icon}`, join(import.meta.dirname, 'desktop-installer.nsi')], temp);
 
   if (process.env.GITHUB_ACTIONS === 'true') {
     // The hosted runner is disposable. A local package build leaves the user's installation alone.
@@ -70,14 +84,37 @@ export async function packageInstaller({ dir, temp, unpacked, native, name, labe
     assert(!existsSync(installed), `Installer smoke test needs an empty destination: ${installed}`);
     run(join(temp, artifact), ['/S'], unpacked);
     try {
-      await access(join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', name + '.lnk'));
-      run(join(installed, 'app', launcher), ['--smoke'], unpacked);
+      const app = join(installed, 'app');
+      for (const path of [join(temp, artifact), uninstaller, join(app, launcher), join(app, 'desktop', launcher)]) {
+        const resources = execFileSync(sevenZip, ['l', '-tPE', '-slt', path], { encoding: 'utf8' });
+        assert((resources.match(/^Path = \.rsrc\/ICON\//gm) ?? []).length > 1, `Missing multi-size application icon in ${path}`);
+      }
+      run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+        $ErrorActionPreference = 'Stop'
+        $shell = New-Object -ComObject WScript.Shell
+        $app = Join-Path $env:LOCALAPPDATA 'Programs\\DeckWise Next\\app'
+        foreach ($folder in @('Programs', 'DesktopDirectory')) {
+          $path = Join-Path ([Environment]::GetFolderPath($folder)) 'DeckWise Next.lnk'
+          if (!(Test-Path -LiteralPath $path)) { throw "Missing shortcut: $path" }
+          $shortcut = $shell.CreateShortcut($path)
+          if ($shortcut.TargetPath -ne (Join-Path $app 'DeckWise Next.exe') -or $shortcut.WorkingDirectory -ne $app) {
+            throw "Incorrect shortcut target or working directory: $path"
+          }
+        }
+      `], unpacked);
+      run(join(app, launcher), ['--smoke'], unpacked);
     } finally {
       // NSIS requires the last _?= argument to be unquoted and uses it to wait for uninstall in-place.
       execFileSync(uninstaller, ['/S', `_?=${installed}`], {
         argv0: `"${uninstaller}"`, windowsVerbatimArguments: true, stdio: 'inherit',
       });
       assert(!existsSync(join(installed, 'app')), 'Uninstaller left the application installed');
+      run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+        foreach ($folder in @('Programs', 'DesktopDirectory')) {
+          $path = Join-Path ([Environment]::GetFolderPath($folder)) 'DeckWise Next.lnk'
+          if (Test-Path -LiteralPath $path) { throw "Uninstaller left shortcut: $path" }
+        }
+      `], unpacked);
       await rm(uninstaller, { force: true });
       if (existsSync(installed)) await rmdir(installed);
     }

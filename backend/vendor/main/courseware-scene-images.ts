@@ -560,7 +560,7 @@ export class CoursewareSceneImages {
         const { task, bytes } = await this.auth.coursewareMedia.downloadImage(j.intent.taskRef, undefined, j.intent.request.kind);
         if (task.kind !== j.intent.request.kind || task.taskId !== j.intent.taskRef.taskId ||
             task.idempotencyKey !== j.intent.idempotencyKey || task.requestHash !== j.intent.requestHash ||
-            task.model !== j.intent.request.model || task.state !== "ready" || task.feeState !== "settled" || !task.assetRef)
+            task.model !== j.intent.request.model || task.state !== "ready" || !task.assetRef)
           throw new Error("COURSEWARE_SCENE_IMAGE_INVALID_TASK");
         if (task.kind === "image-layers") {
           if (j.intent.target?.kind !== "cleanPlate") throw new Error("COURSEWARE_SCENE_IMAGE_INVALID_TASK");

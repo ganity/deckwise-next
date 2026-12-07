@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import type { CoursewareTaskRef } from "@pi-desktop/shared";
 import type { CoursewareImageReference } from "./courseware-media";
-import { mediaQuote, taskRef, type MediaQuote } from "./courseware-media-contracts";
+import { mediaQuote, validReadyMediaFee, taskRef, validMediaFee, type MediaQuote } from "./courseware-media-contracts";
 import { CoursewareMediaTransport } from "./courseware-media-transport";
 
 export type VideoRequest = { kind: "video"; model: string; input: string; referenceImage?: CoursewareImageReference; parameters?: Record<string, unknown> };
 type VideoAsset = { assetId: string; sha256: string; mime: "video/mp4"; byteLength: number };
 type VideoTask = CoursewareTaskRef & { version: "courseware-media-v1"; kind: "video"; model: string;
   state: "queued" | "submitting" | "submission_unknown" | "submitted" | "archiving" | "archive_failed" | "ready" | "failed" | "cancelled";
-  feeState: "reserved" | "settled" | "released"; reservedPoints: number; actualPoints: number | null;
+  feeState: "reserved" | "pending" | "settled" | "released"; reservedPoints: number; maxPoints?: number; actualPoints: number | null;
   receiptId: string | null; errorCode: string | null; assetRef: VideoAsset | null; videoUrl?: string; assetOrigin?: string };
 const invalid = () => new Error("COURSEWARE_MEDIA_INVALID_RESPONSE");
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -37,17 +37,16 @@ export function videoRequestHash(input: VideoRequest): string {
   return createHash("sha256").update(preimage).digest("hex");
 }
 function videoTask(value: unknown, expected: Pick<CoursewareTaskRef, "idempotencyKey" | "requestHash"> & { taskId?: string; model?: string }): VideoTask {
-  if (!record(value) || Object.keys(value).some(key => !["version","taskId","idempotencyKey","requestHash","kind","model","state","feeState","reservedPoints","actualPoints","receiptId","errorCode","assetRef","videoUrl","assetOrigin"].includes(key)) ||
+  if (!record(value) || Object.keys(value).some(key => !["version","taskId","idempotencyKey","requestHash","kind","model","state","feeState","reservedPoints","maxPoints","actualPoints","receiptId","errorCode","assetRef","videoUrl","assetOrigin"].includes(key)) ||
       value.version !== "courseware-media-v1" || value.kind !== "video" || typeof value.taskId !== "string" || !/^[\w.-]{1,128}$/u.test(value.taskId) ||
       value.idempotencyKey !== expected.idempotencyKey || value.requestHash !== expected.requestHash ||
       (expected.taskId !== undefined && value.taskId !== expected.taskId) || (expected.model !== undefined && value.model !== expected.model) ||
       typeof value.model !== "string" || !/^[\w.-]{1,128}$/u.test(value.model) ||
       !["queued","submitting","submission_unknown","submitted","archiving","archive_failed","ready","failed","cancelled"].includes(String(value.state)) ||
-      !["reserved","settled","released"].includes(String(value.feeState)) || !Number.isSafeInteger(value.reservedPoints) || Number(value.reservedPoints) < 1 ||
-      (value.actualPoints !== null && (!Number.isSafeInteger(value.actualPoints) || Number(value.actualPoints) < 0 || Number(value.actualPoints) > Number(value.reservedPoints))) ||
+      !validMediaFee(value, true, false) ||
       (value.receiptId !== null && value.receiptId !== `courseware-media:${value.taskId}`) ||
       (value.errorCode !== null && (typeof value.errorCode !== "string" || !/^[A-Z0-9_]{1,128}$/u.test(value.errorCode))) || value.assetRef !== null ||
-      (value.state === "ready" && (value.feeState !== "settled" || typeof value.videoUrl !== "string" || typeof value.assetOrigin !== "string")) ||
+      (value.state === "ready" && (!validReadyMediaFee(value) || typeof value.videoUrl !== "string" || typeof value.assetOrigin !== "string")) ||
       (value.state !== "ready" && (value.videoUrl !== undefined || value.assetOrigin !== undefined))) throw invalid();
   if (typeof value.videoUrl === "string") {
     let url: URL;
@@ -63,9 +62,14 @@ export class CoursewareVideoMediaClient extends CoursewareMediaTransport {
     const value = await this.gatewayJson("/courseware/media/models?kind=video", this.principal());
     if (!Array.isArray(value) || value.length > 100 || value.some(row => !record(row) ||
       !/^[\w.-]{1,128}$/u.test(String(row.model)) || !Array.isArray(row.voices) || row.voices.length || row.providerDefaultVoice !== false ||
-      typeof row.supportsReferenceImage !== "boolean" || Object.keys(row).sort().join(",") !== "model,providerDefaultVoice,supportsReferenceImage,voices") ||
+      typeof row.supportsReferenceImage !== "boolean" ||
+      Object.keys(row).some(key => !["model","providerDefaultVoice","supportsReferenceImage","supportsVideoReference","supportsVideoExtension","supportsMultimodalReference","maxDurationSeconds","voices"].includes(key)) ||
+      (row.supportsVideoReference !== undefined && typeof row.supportsVideoReference !== "boolean") ||
+      (row.supportsVideoExtension !== undefined && typeof row.supportsVideoExtension !== "boolean") ||
+      (row.supportsMultimodalReference !== undefined && typeof row.supportsMultimodalReference !== "boolean") ||
+      (row.maxDurationSeconds !== undefined && row.maxDurationSeconds !== 15 && row.maxDurationSeconds !== 30)) ||
       new Set(value.map(row => row.model)).size !== value.length) throw invalid();
-    return value as Array<{ model: string; voices: string[]; providerDefaultVoice: false; supportsReferenceImage: boolean }>;
+    return value as Array<{ model: string; voices: string[]; providerDefaultVoice: false; supportsReferenceImage: boolean; maxDurationSeconds?: number }>;
   }
   async quote(model: string, durationSeconds = 5) {
     if (!/^[\w.-]{1,128}$/u.test(model)) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
@@ -86,10 +90,12 @@ export class CoursewareVideoMediaClient extends CoursewareMediaTransport {
       this.assertPrincipal(principal);
       const base = projectId === undefined ? "/courseware/media/video/tasks/confirmed" :
         `/courseware/team/projects/${projectId}/video/tasks/confirmed`;
-      const task = videoTask(await this.gatewayJson(base, principal, undefined, { method: "POST", headers: { "Idempotency-Key": key },
-        body: JSON.stringify({ request: body, confirmation: { priceVersion: confirmed.priceVersion, maxPoints: confirmed.maxPoints, quoteToken: confirmed.quoteToken, durationSeconds } }) }),
+      const task = videoTask(await this.gatewayJson(base, principal, undefined, { method: "POST", headers: { "Idempotency-Key": key, "X-Courseware-Client": "deckwise-canvas" },
+        body: JSON.stringify({ request: body, confirmation: { priceVersion: confirmed.priceVersion, maxPoints: confirmed.maxPoints,
+          quoteToken: confirmed.quoteToken, durationSeconds, chargeOnSuccess: true } }) }),
         { ...ref, model: body.model });
-      if (task.reservedPoints > confirmed.maxPoints) throw new Error("COURSEWARE_MEDIA_INVALID_RESPONSE");
+      if (task.reservedPoints > confirmed.maxPoints ||
+          (task.maxPoints !== undefined && task.maxPoints !== confirmed.maxPoints)) throw invalid();
       return task;
     }, () => this.find(ref), undefined, async () => { await check?.(); mediaQuote(confirmed, body.model, "video"); });
   }

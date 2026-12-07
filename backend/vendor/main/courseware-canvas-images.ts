@@ -236,7 +236,7 @@ export class CoursewareCanvasImages {
         const { task, bytes } = await this.auth.coursewareMedia.downloadImage(taskRef); c.assertCurrent();
         if (task.kind !== "image" || task.taskId !== taskRef.taskId || task.idempotencyKey !== journal.intent.idempotencyKey ||
             task.requestHash !== journal.intent.requestHash || task.model !== journal.intent.request.model ||
-            task.state !== "ready" || task.feeState !== "settled" || !task.assetRef)
+            task.state !== "ready" || !task.assetRef)
           throw new Error("COURSEWARE_CANVAS_IMAGE_INVALID_TASK");
         const a = task.assetRef, asset = { taskRef, sha256: a.sha256, mimeType: a.mime,
           byteLength: a.byteLength, width: a.width, height: a.height };

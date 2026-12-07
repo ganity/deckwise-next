@@ -222,6 +222,20 @@ export class DesktopAuthSession {
     return quizSettingReference(this.options.dataDir, principal.key, host, sessionId, target, ids, () => { principal.assertCurrent(); check(); });
   }
 
+  async billingBalance() {
+    const principal = this.getCoursewarePrincipal();
+    const token = await this.resolveAccessToken();
+    principal.assertCurrent();
+    const balance = await this.request<{ balancePoints: number; asOf: string }>("/billing/balance",
+      { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(8000) });
+    principal.assertCurrent();
+    if (typeof balance?.balancePoints !== "number" || !Number.isFinite(balance.balancePoints) ||
+        typeof balance.asOf !== "string" || !Number.isFinite(Date.parse(balance.asOf))) {
+      throw new Error("平台返回无效余额");
+    }
+    return balance;
+  }
+
   async visualSettings(libraryId?: number) {
     if (libraryId !== undefined && (!Number.isSafeInteger(libraryId) || libraryId <= 0)) throw new Error("Invalid visual setting library");
     const principal = this.getCoursewarePrincipal();

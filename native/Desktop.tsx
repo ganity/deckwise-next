@@ -65,6 +65,41 @@ function createStore(onBootstrap:(value:any)=>boolean) {
     const auth=boot().auth;
     return auth?.status==='authenticated'?`${auth.profile?.tenantId}:${auth.profile?.userId}`:'';
   });
+  const billingBalance=signal<{balancePoints:number;asOf:string;stale:boolean}|null>(null);
+  const billingBalanceUnavailable=signal(false);
+  let refreshBillingBalance=()=>{};
+  effect(()=>{
+    const identity=teamIdentity();
+    billingBalance.set(null);
+    billingBalanceUnavailable.set(false);
+    if(!identity)return;
+    let active=true,pending=false;
+    const refresh=async()=>{
+      if(!active||pending)return;
+      pending=true;
+      try{
+        const balance=await request('/api/billing/balance');
+        if(active){
+          billingBalance.set({...balance,stale:false});
+          billingBalanceUnavailable.set(false);
+        }
+      }catch{
+        if(active){
+          const last=billingBalance();
+          if(last)billingBalance.set({...last,stale:true});
+          billingBalanceUnavailable.set(true);
+        }
+      }finally{pending=false;}
+    };
+    refreshBillingBalance=refresh;
+    void refresh();
+    const timer=setInterval(refresh,45000);
+    return ()=>{
+      active=false;
+      refreshBillingBalance=()=>{};
+      clearInterval(timer);
+    };
+  });
   const teams=createTeamDirectory(teamIdentity);
   const teamProject=signal<CoursewareTeamProject|null>(null);
   effect(()=>{teamIdentity();teamProject.set(null);});
@@ -432,7 +467,7 @@ function createStore(onBootstrap:(value:any)=>boolean) {
       showPage(value);
     }));
   };
-  return {logout,setLanguage,teams,teamProject,teamIdentity,openTeamProject,pluginWindow,pluginTabs,openedPresentationRequests,openedBrowserRequests,openedWorkflowReviews,jumpTarget,go,boot,page,sessionId,placeholderIndex,error,notice,toasts,showToast,dismissToast,pauseToast,resumeToast,connected,modal,reload,run,stopSession,edit,select,remove,newProject,projectDialog,createProject,newSession,reusableSession,newTask,prepareQuit,setBeforeLeave,searchOpen,sidebarOpen,panel,panelVisible,compactPanel,panelExpanded,panelLayout,updatePanel,openPanel,closePanel,openAttachment,openChatFileRef,filePreviews,openBrowser,browserUrls,back,navigateHistory,drafts,transcriptPositions,draftClearers,clearCompletedDraft,compactions,setCompaction,editor,openEditor,hasOpenEditor,editorStatus,runningSessions,permissionSessions,sessionOutcomes,teachingRefresh,importingCourseware,importCourseware,candidateTarget,resolvedCandidates,setComposer,focusComposer,renameTask,deleteTask,setSessionSidebar,taskDialog,createTask,sessionSort,workPanelWidth,saveWorkPanelWidth,toggleSidebar,homeDraft,homeConfiguration,directoryDrops,setDirectoryDrop,openProject,selectedProject,archiveProject,shortcutRecording};
+  return {logout,setLanguage,billingBalance,billingBalanceUnavailable,refreshBillingBalance:()=>refreshBillingBalance(),teams,teamProject,teamIdentity,openTeamProject,pluginWindow,pluginTabs,openedPresentationRequests,openedBrowserRequests,openedWorkflowReviews,jumpTarget,go,boot,page,sessionId,placeholderIndex,error,notice,toasts,showToast,dismissToast,pauseToast,resumeToast,connected,modal,reload,run,stopSession,edit,select,remove,newProject,projectDialog,createProject,newSession,reusableSession,newTask,prepareQuit,setBeforeLeave,searchOpen,sidebarOpen,panel,panelVisible,compactPanel,panelExpanded,panelLayout,updatePanel,openPanel,closePanel,openAttachment,openChatFileRef,filePreviews,openBrowser,browserUrls,back,navigateHistory,drafts,transcriptPositions,draftClearers,clearCompletedDraft,compactions,setCompaction,editor,openEditor,hasOpenEditor,editorStatus,runningSessions,permissionSessions,sessionOutcomes,teachingRefresh,importingCourseware,importCourseware,candidateTarget,resolvedCandidates,setComposer,focusComposer,renameTask,deleteTask,setSessionSidebar,taskDialog,createTask,sessionSort,workPanelWidth,saveWorkPanelWidth,toggleSidebar,homeDraft,homeConfiguration,directoryDrops,setDirectoryDrop,openProject,selectedProject,archiveProject,shortcutRecording};
 }
 export type Store=ReturnType<typeof createStore>;
 

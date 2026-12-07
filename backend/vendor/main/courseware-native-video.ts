@@ -146,7 +146,7 @@ export class CoursewareNativeVideo {
       }
       if (task.state !== "ready") return { job, saved: false, state: task.state, errorCode: task.errorCode, waitingFor: terminal(task.state) ? null : "service" };
       const { task: ready, bytes } = await client.download(intent.ref); await check();
-      if (!ready.assetRef || ready.feeState !== "settled" || ready.assetRef.byteLength !== bytes.length ||
+      if (!ready.assetRef || ready.assetRef.byteLength !== bytes.length ||
           createHash("sha256").update(bytes).digest("hex") !== ready.assetRef.sha256) throw new Error("Native video integrity check failed");
       const metadata = await this.decode(bytes); await check();
       const assetId = "video-" + ready.assetRef.sha256;

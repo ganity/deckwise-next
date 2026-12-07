@@ -80,7 +80,7 @@ export async function nativeChatAudio(name: string, input: Record<string, unknow
     const speech = speeches(view).find(a => a.id === actionId);
     if (speech?.audioAssetId) return { ...scope, saved: true, audioReady: true, state: "retained" };
     const pending = () => coursewareMediaRecovery({ media }) === "pending";
-    const adoptable = () => media.task?.state === "ready" && media.task.feeState === "settled";
+    const adoptable = () => media.task?.state === "ready";
     for (let attempt = 0; input.waitForUpdate === true && attempt < 10 && pending() && !adoptable(); attempt++) {
       await delay(3000); deps.check();
       media = await run<Receipt>("tts:status", { intentId }, view);

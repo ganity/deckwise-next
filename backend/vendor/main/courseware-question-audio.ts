@@ -43,7 +43,7 @@ export async function classroomQuestionAudio(saved: ClassroomView, input: {
       const request: CoursewareTtsRequest = { kind: "tts", model: model.model, voice: model.voices[0] ?? null, input: speech.text };
       const hash = requestHash(request);
       const key = "maic-" + createHash("sha256").update(JSON.stringify([principal.key, saved.projectId, sceneId, speech.id, hash])).digest("hex");
-      const original = await media.findTts({ idempotencyKey: key, requestHash: hash });
+      const original = await media.findTts({ idempotencyKey: key, requestHash: hash }, undefined, model.model);
       check();
       let task = original ?? await media.submitConfirmedTts(key, request, await media.getTtsQuote(model.model), undefined, undefined, check, async () => {
         check(); return coursewareMediaSubmissionProject(await input.host.call("courseware.classroom.mediaScope", scope), input.sessionId);

@@ -1,4 +1,4 @@
-import {mount, View} from 'nsh';
+import {cleanup, effect, mount, platform, View} from 'nsh';
 import {Application, Tray, Window} from 'nsh/desktop';
 import trayIcon from './assets/tray.svg';
 import {AuthGate} from './native/AuthGate';
@@ -6,18 +6,23 @@ import {BackgroundOffice} from './native/BackgroundOffice';
 
 function DeckWiseApp() {
   let close:(()=>void)|undefined;
+  const showMain = () => Window.get('main')?.focus();
   Application.setQuitMode('explicit');
-  Application.on('reopen', () => Window.get('main')?.focus());
-  Tray.set({
-    icon: trayIcon,
-    tooltip: 'DeckWise Next',
-    onClick: () => Window.get('main')?.focus(),
-    menu: [
-      {label: '打开 DeckWise Next', onSelect: () => Window.get('main')?.focus()},
-      {type: 'separator'},
-      {role: 'quit'},
-    ],
+  cleanup(Application.on('reopen', showMain));
+  effect(() => {
+    Tray.set({
+      // macOS and Windows can read the branded icon directly from the app package.
+      icon: platform.os === 'linux' ? trayIcon : undefined,
+      tooltip: 'DeckWise Next',
+      onClick: platform.os === 'macos' ? undefined : showMain,
+      menu: [
+        {label: '打开 DeckWise Next', onSelect: showMain},
+        {type: 'separator'},
+        {label: '退出 DeckWise Next', role: 'quit'},
+      ],
+    });
   });
+  cleanup(() => Tray.set(null));
 
   return (
     <Window

@@ -646,6 +646,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         const settings = await modelDefaults(results[0]);
         return send(response,200,{settings,hostVersion,hostInstance,desktopUpdates,systemLanguage:Intl.DateTimeFormat().resolvedOptions().locale,...data,managedModelReady,managedSearchSupported:process.env.DECKWISE_NEXT_MODEL_MODE!=='faux',onboarding:results.at(-1),auth:auth.getState(),sessionSort,workPanelWidth,sessionSidebar});
       }
+      if (request.method === 'GET' && url.pathname === '/api/billing/balance') {
+        return send(response,200,await auth.billingBalance());
+      }
       if (request.method === 'GET' && url.pathname === '/api/auth/qr.png') {
         const state = auth.getState(); if (state.status !== 'waitingForScan') throw new Error('请先获取二维码');
         const bytes = await QRCode.toBuffer(state.qrCodeText,{width:256,margin:2}); response.writeHead(200,{'content-type':'image/png','cache-control':'no-store'}); response.end(bytes); return;

@@ -72,7 +72,7 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
   const focused=()=>pageRows().find(row=>row.intentId===focusedIntent())??master(page()?.pageId)??pageRows()[0];
   const status=(row:any)=>imageStates[row.selected?'selected':row.asset?'ready':row.task?.state??row.phase]??row.task?.state??row.phase;
   const target=(row:any)=>row.target?.kind==='layer'?`${t.layer} · ${row.target.name}`:t[row.target?.kind as 'visualMaster'|'cleanPlate']??'图片';
-  const previewReady=()=>!!focused()?.asset||focused()?.task?.state==='ready'&&focused()?.task?.feeState==='settled';
+  const previewReady=()=>!!focused()?.asset||focused()?.task?.state==='ready';
   const movePage=(step:number)=>{
     const page=props.plan.pages[pageIndex()+step];
     if(page)focus(page.pageId);
@@ -83,7 +83,7 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
   const interactiveUrl=()=>`${host}/scene-preview?session=${encodeURIComponent(props.id)}&plan=${encodeURIComponent(props.plan.sha256)}&page=${encodeURIComponent(focusedPage()??'')}`;
   const previewFocused=async()=>{
     const row=focused();
-    if(!row||(!row.asset&&!(row.task?.state==='ready'&&row.task?.feeState==='settled'))){if(autoPreviewKey){autoPreviewKey='';previewRequest++;preview.set(null);previewLoaded.set(false);}return;}
+    if(!row||(!row.asset&&!(row.task?.state==='ready'))){if(autoPreviewKey){autoPreviewKey='';previewRequest++;preview.set(null);previewLoaded.set(false);}return;}
     const key=`${row.intentId}:${row.asset?.sha256??'ready'}`;
     if(autoPreviewKey===key)return;
     if(autoBusy()){previewRequest++;autoPreviewKey='';preview.set(null);previewLoaded.set(false);return;}

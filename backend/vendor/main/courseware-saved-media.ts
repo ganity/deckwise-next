@@ -348,7 +348,7 @@ export class CoursewareSavedMedia {
         await delay(3000); await bound.check(); row = await music.status({ sessionId, intentId: row.intentId });
       }
       const candidate = row.candidates.find(c => c.exportable && c.state === "completed");
-      if (row.task?.state === "ready" && row.task.feeState === "settled" && candidate) {
+      if (row.task?.state === "ready" && candidate) {
         const exports = rows.filter(r => r.operation === "music-export" && r.sourceIntentId === row.intentId && r.phase !== "rejected");
         let exported = exports.find(r => r.phase !== "prepared");
         if (!exported) {
@@ -595,7 +595,7 @@ export class CoursewareSavedMedia {
       await delay(3000); await bound.check();
       row = await tts.status({ ...params(), intentId: row.intentId });
     }
-    if (row.task?.state === "ready" && row.task.feeState === "settled") {
+    if (row.task?.state === "ready") {
       await tts.archive({ ...params(), intentId: row.intentId });
       return { job, media: row, archived: true };
     }

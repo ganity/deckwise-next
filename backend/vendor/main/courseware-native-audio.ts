@@ -104,7 +104,7 @@ export class CoursewareNativeAudio {
     }
     const refresh = async () => {
       const task = intent.taskRef ? await this.auth.coursewareMedia.get(intent.taskRef) : intent.phase === "submission-unknown"
-        ? await this.auth.coursewareMedia.findTts({ idempotencyKey: intent.key, requestHash: intent.hash }) : null;
+        ? await this.auth.coursewareMedia.findTts({ idempotencyKey: intent.key, requestHash: intent.hash }, undefined, intent.request.model) : null;
       if (task) {
         if (task.requestHash !== intent.hash || task.idempotencyKey !== intent.key || task.model !== intent.request.model) throw new Error("Invalid native speech receipt");
         if (intent.taskRef && intent.taskRef.taskId !== task.taskId) throw new Error("Native speech receipt changed");

@@ -11,12 +11,12 @@ type ImageAsset = { assetId: string; sha256: string; mime: "image/png" | "image/
   downloadPath: string; width: number; height: number };
 type TaskBase = CoursewareTaskRef & { version: "courseware-media-v1"; model: string;
   state: "queued" | "submitting" | "submission_unknown" | "submitted" | "archiving" | "archive_failed" | "ready" | "failed" | "cancelled";
-  feeState: "reserved" | "settled" | "released"; reservedPoints: number; actualPoints: number | null;
+  feeState: "pending" | "reserved" | "settled" | "released"; reservedPoints: number; maxPoints?: number; actualPoints: number | null;
   receiptId: string | null; errorCode: string | null; upstreamResponse?: CoursewareUpstreamResponse };
 export type MediaTasks = {
   video: TaskBase & { kind: "video"; assetRef: { assetId: string; sha256: string; mime: "video/mp4"; byteLength: number; downloadPath: string; durationMs?: number } | null };
   tts: TaskBase & { kind: "tts"; assetRef: AudioAsset | null };
-  image: TaskBase & { kind: "image"; assetRef: ImageAsset | null };
+  image: TaskBase & { kind: "image"; assetRef: ImageAsset | null; imageUrl?: string };
   "image-layers": TaskBase & { kind: "image-layers"; assetRef: {
     assetId: string; sha256: string; mime: "application/vnd.trainwise.image-layers+json"; byteLength: number; downloadPath: string;
   } | null };
@@ -50,15 +50,21 @@ export function taskRef(value: unknown): CoursewareTaskRef {
   return { taskId: value.taskId, idempotencyKey: value.idempotencyKey, requestHash: value.requestHash };
 }
 
+/** The ready asset may precede the ledger receipt for a deferred gateway order. */
+export function validReadyMediaFee(value: Record<string, unknown>): boolean {
+  if (value.feeState === "settled") return value.actualPoints !== null && value.receiptId !== null;
+  return value.feeState === "pending" && typeof value.taskId === "string" && value.taskId.startsWith("gw-") &&
+    value.maxPoints !== undefined && value.actualPoints === null && value.receiptId === null;
+}
+
 export function mediaTask<K extends MediaKind>(value: unknown, expected: MediaTaskExpectation, kind: K): MediaTasks[K] {
-  if (!exact(value, ["version", "taskId", "idempotencyKey", "requestHash", "kind", "model", "state", "feeState", "reservedPoints", "actualPoints", "receiptId", "errorCode", "assetRef"], ["upstreamResponse"]) ||
+  if (!exact(value, ["version", "taskId", "idempotencyKey", "requestHash", "kind", "model", "state", "feeState", "reservedPoints", "actualPoints", "receiptId", "errorCode", "assetRef"], ["upstreamResponse", "maxPoints", "imageUrl"]) ||
       value.version !== "courseware-media-v1" || value.kind !== kind || !id(value.model) ||
       !id(value.taskId) || !isCoursewareTaskRef({ taskId: value.taskId, idempotencyKey: value.idempotencyKey, requestHash: value.requestHash }) ||
       value.idempotencyKey !== expected.idempotencyKey || value.requestHash !== expected.requestHash ||
       (expected.taskId !== undefined && value.taskId !== expected.taskId) || (expected.model !== undefined && value.model !== expected.model) ||
       !["queued", "submitting", "submission_unknown", "submitted", "archiving", "archive_failed", "ready", "failed", "cancelled"].includes(String(value.state)) ||
-      !["reserved", "settled", "released"].includes(String(value.feeState)) || !integer(value.reservedPoints, 1_000_000) || (value.reservedPoints < 1 && kind !== "music-export") ||
-      (value.actualPoints !== null && !integer(value.actualPoints, value.reservedPoints)) ||
+      !validMediaFee(value, kind === "image" || kind === "image-layers" || (kind === "tts" && value.taskId.startsWith("gw-")), kind === "music-export") ||
       (value.receiptId !== null && value.receiptId !== `courseware-media:${value.taskId}`) ||
       (value.errorCode !== null && (typeof value.errorCode !== "string" || !/^[A-Z0-9_]{1,128}$/u.test(value.errorCode)))) throw invalid();
   if (value.upstreamResponse !== undefined) {
@@ -71,9 +77,17 @@ export function mediaTask<K extends MediaKind>(value: unknown, expected: MediaTa
         !["utf-8", "base64"].includes(String(original.bodyEncoding)) || typeof original.truncated !== "boolean") throw invalid();
   }
   if (value.feeState === "settled" && (value.actualPoints === null || value.receiptId === null)) throw invalid();
+  if (value.imageUrl !== undefined) {
+    if (kind !== "image" || value.state !== "ready" || !validReadyMediaFee(value) || value.assetRef !== null ||
+        value.errorCode !== null || value.upstreamResponse !== undefined || !value.taskId.startsWith("gw-") ||
+        typeof value.imageUrl !== "string" || value.imageUrl.length > 8192) throw invalid();
+    const url = URL.parse(value.imageUrl);
+    if (!url || url.protocol !== "https:" || url.username || url.password || url.hash) throw invalid();
+    return value as MediaTasks[K];
+  }
   if (value.state === "ready") {
     const asset = value.assetRef;
-    if (value.feeState !== "settled" || value.errorCode !== null || value.upstreamResponse !== undefined) throw invalid();
+    if (!validReadyMediaFee(value) || value.errorCode !== null || value.upstreamResponse !== undefined) throw invalid();
     if (kind === "music") {
       if (asset !== null) throw invalid();
     } else {
@@ -91,6 +105,18 @@ export function mediaTask<K extends MediaKind>(value: unknown, expected: MediaTa
     }
   } else if (value.assetRef !== null) throw invalid();
   return value as MediaTasks[K];
+}
+
+export function validMediaFee(value: Record<string, unknown>, allowDeferred: boolean, allowFree: boolean): boolean {
+  const { feeState, reservedPoints, maxPoints, actualPoints } = value;
+  if (!integer(reservedPoints, 1_000_000)) return false;
+  if (maxPoints !== undefined) {
+    if (!allowDeferred || !integer(maxPoints, 1_000_000) || !maxPoints || reservedPoints !== 0) return false;
+    return feeState === "pending" ? actualPoints === null :
+      (feeState === "settled" || feeState === "released") && integer(actualPoints, maxPoints);
+  }
+  return (allowFree || reservedPoints > 0) && ["reserved", "settled", "released"].includes(String(feeState)) &&
+    (actualPoints === null || integer(actualPoints, reservedPoints));
 }
 
 export function imageRequest(input: unknown): CoursewareImageRequest {
@@ -114,6 +140,7 @@ export function imageRequest(input: unknown): CoursewareImageRequest {
   const parameters = input.parameters;
   if (parameters !== undefined && (!record(parameters) || Object.keys(parameters).length < 1 ||
       Object.entries(parameters).some(([key, value]) => key === "watermark" ? typeof value !== "boolean" :
+        key === "complexity" ? value !== "low" && value !== "medium" && value !== "high" :
         !["quality", "image_size", "aspect_ratio", "resolution", "size", "output_format", "response_format"].includes(key) ||
         typeof value !== "string" || !value.length || value.length > 128 || /\p{Cc}/u.test(value))))
     throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
