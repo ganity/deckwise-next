@@ -28,7 +28,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { BusinessCore, root, localPath as resolveLocalPath, within } from './core.mjs';
+import { BusinessCore, root, localPath as resolveLocalPath, projectPathKey, within } from './core.mjs';
 import * as domain from './domain.mjs';
 import { Agents } from './agents.mjs';
 import { createOffice } from '../office.mjs';
@@ -100,10 +100,6 @@ export async function openSystemFile(path,platform=process.platform,run=execute)
  const command=platform==='darwin'?'open':platform==='linux'?'xdg-open':platform==='win32'?'rundll32.exe':null;
  if(!command)throw Error('当前系统不支持打开文件');
  await run(command,platform==='win32'?['url.dll,FileProtocolHandler',path]:[path],{timeout:10000});
-}
-
-function projectPathKey(path) {
-  return typeof path==='string'&&isAbsolute(path)?resolve(path):path;
 }
 
 function defaultDataDirectory() {
@@ -1134,12 +1130,12 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         case '/api/composer/classify': result={items:await classifyComposerDrop(input.uris)};break;
         case '/api/composer/files': {
           const path=await localPath(input.projectPath);if(!(await stat(path)).isDirectory())throw Error('请选择项目文件夹');
-          if(input.sessionId&&(await sessionOf(input.sessionId)).projectPath!==path)throw Error('工作区与会话不匹配');
+          if(input.sessionId&&projectPathKey((await sessionOf(input.sessionId)).projectPath)!==projectPathKey(path))throw Error('工作区与会话不匹配');
           result=await domain.getWorkspaceFileIndex(path);break;
         }
         case '/api/composer/skills': {
           const projectPath=input.projectPath?await localPath(input.projectPath):undefined;if(projectPath&&!(await stat(projectPath)).isDirectory())throw Error('请选择项目文件夹');
-          if(input.sessionId&&((await sessionOf(input.sessionId)).projectPath||undefined)!==projectPath)throw Error('工作区与会话不匹配');
+          if(input.sessionId&&projectPathKey((await sessionOf(input.sessionId)).projectPath||undefined)!==projectPathKey(projectPath))throw Error('工作区与会话不匹配');
           const [active,loaded]=await Promise.all([core.call('skills.active',{projectPath}),loadComposerTemplates(projectPath)]);result={skills:mergeBuiltinSkills(active.skills??[],projectPath).map(({id,name,description})=>({id,name,description})),templates:loaded.templates.map(({name,description,argumentHint})=>({id:name,name,description,argumentHint,kind:'template'})),commands:plugins.runtime.getCommands().filter(command=>plugins.active(command.pluginId,projectPath)).map(({id,title,category})=>({id,name:title,description:category,kind:'plugin'}))};break;
         }
         case '/api/composer/drop': await sessionOf(input.sessionId);result=await picker.drop(input.sessionId,input.uris);break;

@@ -16,7 +16,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { fauxText } from '@earendil-works/pi-ai/providers/faux';
 import { retryAssistantCall, isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry';
 import { delegatedModelBinding, registerDelegatedModel, resolveModels } from './models.mjs';
-import { localPath, within, root } from './core.mjs';
+import { localPath, projectPathKey, within, root } from './core.mjs';
 import { probeMedia } from './media-codec.mjs';
 import * as domain from './domain.mjs';
 import {projectChat} from './chat-projection.mjs';
@@ -83,6 +83,7 @@ export class Agents {
     if (!session) throw new Error('会话不存在');
     const {parentId: canvasParentId} = await core.call('courseware.mediaCanvas.chat.owner', {sessionId: id});
     const workspace = session.projectPath ? await this.resolvePath(session.projectPath) : undefined;
+    const workspaceKey = projectPathKey(workspace);
     let model = await resolveModels(core, auth, session, undefined, {vendorOAuth});
     const delegationProviders=async()=>(await core.call('providers.list',{includeDisabled:false})).providers;
     const settings = await core.call('settings.get');
@@ -140,7 +141,7 @@ export class Agents {
     const assertWritable = async () => {
       const saved = (await core.call('session.get', { id, messageLimit: 1 })).session;
       if (saved?.mode !== 'agent') throw new Error('当前为只读会话，请先切换 Agent 模式');
-      if (saved.projectPath !== workspace) throw new Error('工作区已改变，请重开会话');
+      if (projectPathKey(saved.projectPath) !== workspaceKey) throw new Error('工作区已改变，请重开会话');
       return saved;
     };
     const teacherMessages = (trustedUsers=true) => coursewareMessages(state,{limit:80,usersOnly:true,trustedUsers});
@@ -1378,7 +1379,7 @@ export class Agents {
       ['Grep','在工作区文件中搜索内容。',arg({pattern:string,path:string,include:string,outputMode:{enum:['content','filesWithMatches','count']},headLimit:{type:'integer',minimum:1},caseInsensitive:{type:'boolean'}},['pattern'])],
     ].map(([name,description,parameters])=>defineTool({name,description,parameters,replay:'safe',execute:async args=>{
       const {session:saved}=await core.call('session.get',{id,messageLimit:1});
-      if(!workspace||saved?.projectPath!==workspace)throw Error('请选择当前会话工作区');
+      if(!workspace||projectPathKey(saved?.projectPath)!==workspaceKey)throw Error('请选择当前会话工作区');
       const path=await domain.resolveRealPathWithinRoot(workspace,args.path??'.');
       if(!path)throw Error('搜索路径必须位于当前工作区');
       const result=await core.call('tools.execute',{sessionId:id,toolCallId:randomUUID(),toolName:name,mode:saved.mode,args:{...args,path}});
@@ -1437,7 +1438,7 @@ export class Agents {
       await this.plugins?.refresh(false);
       const pluginTools=(this.plugins?.tools(workspace)??[]).map(tool=>defineTool({name:tool.fullName,description:tool.description,parameters:tool.schema??object,planSafeActions:tool.planSafeActions,replay:'unsafe',execute:async(args,api,ctx)=>{
         const epoch=current(),{session:saved}=await core.call('session.get',{id,messageLimit:1});
-        if(!saved||saved.projectPath!==workspace)throw Error('工作区已改变，请重开会话');
+        if(!saved||projectPathKey(saved.projectPath)!==workspaceKey)throw Error('工作区已改变，请重开会话');
         const planning=['plan','goal'].includes(saved.mode);
         if(planning&&(!tool.planSafeActions?.length||!tool.planSafeActions.includes(args?.action)))throw Error('当前模式禁止执行此插件操作');
         if(!planning&&saved.mode!=='agent')throw Error('请先切换 Agent 模式');
@@ -1543,7 +1544,7 @@ export class Agents {
       state.pptExtension=defineExtension({name:'deckwise-ppt',tools:pptTools});registry.install(state.pptExtension);
       if(state.conversation){
         const [active,memory,groups,coursewareGuide]=await Promise.all([core.call('skills.active',{projectPath:workspace}),workspace?core.call('project.memory.get',{path:workspace}):null,core.call('project.groups.list'),skillInstructions()]);
-        const group=groups.groups.find(group=>group.primaryPath===workspace||group.roots.some(root=>root.path===workspace));
+        const group=workspace&&groups.groups.find(group=>projectPathKey(group.primaryPath)===workspaceKey||group.roots.some(root=>projectPathKey(root.path)===workspaceKey));
         const instructions=group?(await core.call('project.group.instructions.get',{groupId:group.id})).content:'';
         let file='';if(workspace)try{file=(await domain.readWorkspaceFile(workspace,'AGENTS.md')).content??'';}catch{}
         const modeGuide=state.session.mode==='plan'?PLAN_MODE_SYSTEM_PROMPT:state.session.mode==='goal'?GOAL_MODE_SYSTEM_PROMPT:'';

@@ -9,6 +9,9 @@ import { ParserQueue } from './parser-queue.mjs';
 export const root = resolve(import.meta.dirname, '..');
 export const coreExecutableName = process.platform === 'win32' ? 'pi-desktop-host-core.exe' : 'pi-desktop-host-core';
 export const coreExecutable = join(root, '.tools/business', coreExecutableName);
+export function projectPathKey(path) {
+  return typeof path === 'string' && isAbsolute(path) ? resolve(path) : path;
+}
 export function within(parent, candidate) {
   const path = relative(parent, candidate);
   return !isAbsolute(path) && path !== '..' && !path.startsWith('..'+sep);

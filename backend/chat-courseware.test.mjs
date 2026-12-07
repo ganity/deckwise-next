@@ -212,7 +212,23 @@ test('a Skill PPTX uses the original chat, a project copy and one import task',a
   await (await state.conversation.submit({type:'write',entry:{kind:'test.free-import',model:[{role:'user',content:text}]}},context)).wait(context);
   const tool=state.registry.snapshot().tools().find(row=>row.tool.name==='courseware_chat_start').tool;
   const args={requestEvidence:text,taskType:'import',pptxRef:ref};
+  const call=app.core.call.bind(app.core);
+  t.after(()=>{app.core.call=call;});
+  let savedPath=join(directory,'another-workspace');
+  app.core.call=async (method,params)=>{
+    const result=await call(method,params);
+    if(method==='session.get'&&params.id===session.id&&result.session)result.session.projectPath=savedPath;
+    return result;
+  };
+  await assert.rejects(()=>tool.execute(args),/工作区已改变/);
+  savedPath=session.projectPath+'/';
+  for(const route of ['files','skills']){
+    const response=await fetch(app.url+'/api/composer/'+route,{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({projectPath:directory,sessionId:session.id})});
+    assert.equal(response.status,200,await response.text());
+  }
   assert.equal(JSON.parse((await tool.execute(args)).output[0].text).imported,true);
+  app.core.call=call;
   const {task}=await app.core.call('courseware.task.get',{sessionId:session.id});
   assert.notEqual(task.importPath,file);
   assert.deepEqual(await readFile(task.importPath),bytes);
