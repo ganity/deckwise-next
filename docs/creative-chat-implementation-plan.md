@@ -27,8 +27,8 @@
 | 仓库与分支 | 已有能力 | 影响实施的缺口 |
 | --- | --- | --- |
 | `deckwise-next-worktrees/bun-runtime` · `feat/bun-desktop-runtime` | 主 Chat 滚动与历史、角色库、三类生成表单、图片原件与引用哈希、视频和音乐本地订单。画布已有单独的子 Chat。 | 入口绑定当前任务。表单维护三份状态，结果按模式过滤。Chat 只能读取画布和准备草稿。图片服务要求有工作目录、可写 owner 会话并检查 busy 状态。现有团队归属来自课件任务。[桌面入口](../native/Desktop.tsx#L50) · [生成页](../native/Canvas.tsx#L191) · [Chat 工具](../backend/agents.mjs#L1293) · [媒体归属](../backend/host-core/crates/host-core/src/db/courseware_projects/media_scope.rs) |
-| `llm-ha-worktrees/courseware-par-A` · `feat/courseware-par-A` | 个人和团队媒体路由、去重、后台轮询、SQLite 任务与资产、可与任务一起提交的账务 outbox。 | 图片已有服务端归档。画布视频成功时仍不保存文件，首次取回依赖供应商；音乐生成仅收数组回执、结果以候选元数据为主。视频事件沿用订单申请时长。[任务存储](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_gateway/store.rs) · [网关推进](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_gateway.rs#L1122) · [音乐回执](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_gateway/mxapi_music.rs#L514) |
-| `evo-trainwise-platform` · `education-main` | 教师报价、零预留登记、积分流水、事件结算、按秒视频价目、按单音乐价目及临时参考视频上传。 | 视频报价把申请秒数乘入冻结费率，结算使用事件的 `imageCount`，当前不会用实际秒数重算。音乐下载有独立价目。这部分改动位于 `education-main` 工作树，另一个同名 `courseware-par-A` Platform 工作树不是本方案的账务基线。[报价与结算](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/GatewayImageBillingService.java#L147) · [上传入口](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/course/controller/CoursewareReferenceController.java) |
+| `llm-ha-worktrees/courseware-par-A` · `feat/courseware-par-A` | 个人和团队媒体路由、去重、后台轮询、SQLite 任务与资产、可与任务一起提交的账务 outbox。 | 图片已有服务端归档。画布视频成功时仍不保存文件，首次取回依赖供应商；音乐生成仅收数组回执、结果以候选元数据为主。视频事件沿用订单申请时长。任务存储（`llm-ha/src/api/courseware_gateway/store.rs`） · 网关推进（`llm-ha/src/api/courseware_gateway.rs:1122`） · 音乐回执（`llm-ha/src/api/courseware_gateway/mxapi_music.rs:514`） |
+| `evo-trainwise-platform` · `education-main` | 教师报价、零预留登记、积分流水、事件结算、按秒视频价目、按单音乐价目及临时参考视频上传。 | 视频报价把申请秒数乘入冻结费率，结算使用事件的 `imageCount`，当前不会用实际秒数重算。音乐下载有独立价目。这部分改动位于 `education-main` 工作树，另一个同名 `courseware-par-A` Platform 工作树不是本方案的账务基线。报价与结算（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/GatewayImageBillingService.java:147`） · 上传入口（`evo-trainwise-platform/src/main/java/com/evo/trainwise/course/controller/CoursewareReferenceController.java`） |
 
 ## 3. 开发前统一的三个约定
 
@@ -102,27 +102,27 @@
 
 ### D. 视频和音乐进入相同历史
 
-**视频。** 修改 `canvas-video.mjs` 当前按第一份参考分支的逻辑，改为按每一份的来源独立解析。上传图、设定库图、生成图、上传视频、已生成视频及音频按实际模型能力接入；组合统一生成有序的 `references`。当已生成视频和其他来源混用时，从有权访问的归档取得文件及真实时长，转为模型可读的参考视频，或扩展网关有序引用以按原任务解析。选择已有契约可完整表达的路径；不能让旧单视频字段吞掉其他附件。单来源旧请求仍可恢复。[视频提交](../backend/canvas-video.mjs#L67) · [网关视频输入](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_gateway.rs#L216)
+**视频。** 修改 `canvas-video.mjs` 当前按第一份参考分支的逻辑，改为按每一份的来源独立解析。上传图、设定库图、生成图、上传视频、已生成视频及音频按实际模型能力接入；组合统一生成有序的 `references`。当已生成视频和其他来源混用时，从有权访问的归档取得文件及真实时长，转为模型可读的参考视频，或扩展网关有序引用以按原任务解析。选择已有契约可完整表达的路径；不能让旧单视频字段吞掉其他附件。单来源旧请求仍可恢复。[视频提交](../backend/canvas-video.mjs#L67) · 网关视频输入（`llm-ha/src/api/courseware_gateway.rs:216`）
 
 优先复用当前有序视频引用已经接受的私有签名 URL，验证生成视频转参考是否满足服务端现有格式、大小和时长限制。只有已允许的单来源生成视频无法通过该路径无损表达、同时需要与其他附件混用时，才给有序引用增加“同范围原任务 ID”的形式。两种情况下，超出模型限制都在提交前指出具体文件。
 
-输入框保留 `@` 插入和重复引用，删除某项时只移除它的标记，发送前把稳定编号编译为供应商编号并核对文件。复用本地检查的限额和格式：当前视频表单最多 4 张图、2 段视频、2 段音频，视频和音频分别合计最多 15 秒；纯音频参考须搭配画面。视频时长与比例采用现有模型支持项。参考视频沿用 Platform 私有临时上传和签名 URL；摘要以内容哈希、角色、顺序和时长计算，续签不产生另一笔订单。清理临时输入与持久保存最终成品走各自的生命周期。[引用编译](../native/generation-references.ts#L16) · [参考文件检查](../backend/canvas-references.mjs)
+输入框保留 `@` 插入和重复引用，删除某项时只移除它的标记，发送前把稳定编号编译为供应商编号并核对文件。复用本地检查的限额和格式：当前视频表单最多 4 张图、2 段视频、2 段音频，视频和音频分别合计最多 15 秒；纯音频参考须搭配画面。视频时长与比例采用现有模型支持项。参考视频沿用 Platform 私有临时上传和签名 URL；摘要以内容哈希、角色、顺序和时长计算，续签不产生另一笔订单。清理临时输入与持久保存最终成品走各自的生命周期。[引用编译](../backend/generation-references.ts#L16) · [参考文件检查](../backend/canvas-references.mjs)
 
-**音乐。** 沿用现有描述、歌词、纯音乐与模型控件。llm-ha 接受合法 `task_id` 或 `task_ids`，去重并保持供应商候选顺序，保留单个候选的成功或失败。查单使用任务 ID，续写或下载使用该候选的歌曲 ID；前端的“第二首”映射到持久候选序号。“按同样歌词换风格”复制输入另做一版；真正续写只在模型、候选权限及已接 API 支持时提供。测试同单一首、两首、部分失败、全部失败、关闭后恢复和同一候选重复下载。[Bun 音乐订单](../backend/canvas-mxapi.mjs) · [网关音乐实现](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_gateway/mxapi_music.rs)
+**音乐。** 沿用现有描述、歌词、纯音乐与模型控件。llm-ha 接受合法 `task_id` 或 `task_ids`，去重并保持供应商候选顺序，保留单个候选的成功或失败。查单使用任务 ID，续写或下载使用该候选的歌曲 ID；前端的“第二首”映射到持久候选序号。“按同样歌词换风格”复制输入另做一版；真正续写只在模型、候选权限及已接 API 支持时提供。测试同单一首、两首、部分失败、全部失败、关闭后恢复和同一候选重复下载。[Bun 音乐订单](../backend/canvas-mxapi.mjs) · 网关音乐实现（`llm-ha/src/api/courseware_gateway/mxapi_music.rs`）
 
 ### E. 完成作品交付、保存与采用
 
-1. 在 llm-ha 后台轮询中处理成品取回，复用 Store 和现有 outbox。图片沿用原路径；视频在上游成功后拉取经校验的成品，记录大小、格式、哈希及计量依据。音乐按已获授权的标准格式逐候选归档，沿用任务存储，为一单多候选增加按订单和候选键查找的持久文件位置。下载采用限流/限长流式写临时文件、校验后原子发布；当后台持有可靠原件后才标为可保存。清扫无引用临时文件时排除已发布资产。发布前用真实大小的媒体验证存储空间和异常恢复。[后台轮询](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_gateway.rs#L1242) · [持久任务存储](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_gateway/store.rs#L130)
+1. 在 llm-ha 后台轮询中处理成品取回，复用 Store 和现有 outbox。图片沿用原路径；视频在上游成功后拉取经校验的成品，记录大小、格式、哈希及计量依据。音乐按已获授权的标准格式逐候选归档，沿用任务存储，为一单多候选增加按订单和候选键查找的持久文件位置。下载采用限流/限长流式写临时文件、校验后原子发布；当后台持有可靠原件后才标为可保存。清扫无引用临时文件时排除已发布资产。发布前用真实大小的媒体验证存储空间和异常恢复。后台轮询（`llm-ha/src/api/courseware_gateway.rs:1242`） · 持久任务存储（`llm-ha/src/api/courseware_gateway/store.rs:130`）
 2. 资产读取走已授权业务端点，按任务原租户、用户与团队成员资格校验。桌面在原 scope 缓存文件，提供预览和「保存到本机」。用现有系统目录选择能力或原生保存对话框接收老师选择，只复制归档原件；同名文件不静默覆盖，取消操作不新建订单。实际磁盘上的文件须与所选作品哈希、格式一致。
 3. 采用时明确三个目标：创作来源版本、目标课件、目标页。现有音乐/视频采用接口把来源与编辑器绑定在同一 session；扩展为分别校验可读来源和可写目标，随后沿用编辑器页 ID、修订号与原子保存检查。图片走已有的原图插入/背景替换，视频与 MP3 走已有教学媒体写入。只在兼容页面展示相应操作；独立文件保存始终可用。同一采用操作重试不能重复插入。创作页后来出了新版也不会改动已采用的课件。[现有跨入编辑器位置](../backend/server.mjs#L1162) · [课件图片替换](../backend/agents.mjs#L888)
 4. **音乐标准文件的权益在联调时落定。** 若商户允许在生成单内取得和保存原 MP3，就作为标准交付；若需单独向供应商购买下载，由产品与计费负责人决定生成价是否包含该成本，或在旁边明确标注单独的已定价导出。不能把试听地址当作已交付原文件，也不能在后台悄悄建立一笔教师付费下载单。已有单独导出的回执继续可取。
 
 ### F. 实现成功后按实际用量扣积分
 
-1. 保留自动签名报价、余额检查、`chargeOnSuccess` 与 `/register`。普通图片、视频、音乐生成登记时 `reservedPoints=0`。余额不足保留输入并显示本轮失败，不触发上游。生成中不因价目变更改用新费率。旧预留订单、旧报价以及另行选择的收费导出沿用创建时的处理规则。[账务接口说明](../../../evo-trainwise-platform/docs/gateway-image-billing.md)
-2. 新视频订单冻结**每秒费率、费率精度、报价上限和计量规则版本**，另存实际输出秒数及按原价目应计的参考秒数。llm-ha 优先取供应商回执，缺失时从持久成品探测并应用同一单位和舍入规则；不能核实时保留待核对。Platform 消费事件时校验订单、操作类型、单位、用量和上限，按实际秒数乘下单时确定的每秒费率结算。报价 8 秒、实际 5 秒且无参考视频时，验收应按 5 秒计；实际超界时进入核对。为新计量增加可区分版本和必要的可空列，旧视频费率串已包含总时长，继续按旧口径结旧单。[视频报价与事件](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_gateway.rs#L466) · [Platform 冻结价格](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/GatewayImageBillingService.java#L199)
-3. 图片按成功交付的真实数量。现有音乐生成价目按单，一个生成订单返回两首仍是一笔生成费；部分成功按原价目计成功的一单，全失败为零。付费格式下载按候选和格式的既有订单键去重。沿用微积分精度、账户锁、原订单事件 ID 及事务 outbox，确保重复消费不会多扣。将作品、签名报价、实际单位、积分流水和账本小数余量逐一核对。[定价](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/PricingService.java#L177) · [事件消费](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/UsageEventIngestionService.java)
-4. 单独测两个生成同时通过余额检查、之后余额变化的情况。零预留允许并发单在完成时碰到余额变化；当前微积分扣款路径直接减余额。上线前按现有账户透支/停用规则核对真实表现并记录，不能为避免并发而恢复冻结。若业务账户明令禁止负余额，则由账务负责人提供完成后的欠费处理口径，已交付订单只结一次。[账户扣款](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/PointsAccountService.java#L227)
+1. 保留自动签名报价、余额检查、`chargeOnSuccess` 与 `/register`。普通图片、视频、音乐生成登记时 `reservedPoints=0`。余额不足保留输入并显示本轮失败，不触发上游。生成中不因价目变更改用新费率。旧预留订单、旧报价以及另行选择的收费导出沿用创建时的处理规则。账务接口说明（`evo-trainwise-platform/docs/gateway-image-billing.md`）
+2. 新视频订单冻结**每秒费率、费率精度、报价上限和计量规则版本**，另存实际输出秒数及按原价目应计的参考秒数。llm-ha 优先取供应商回执，缺失时从持久成品探测并应用同一单位和舍入规则；不能核实时保留待核对。Platform 消费事件时校验订单、操作类型、单位、用量和上限，按实际秒数乘下单时确定的每秒费率结算。报价 8 秒、实际 5 秒且无参考视频时，验收应按 5 秒计；实际超界时进入核对。为新计量增加可区分版本和必要的可空列，旧视频费率串已包含总时长，继续按旧口径结旧单。视频报价与事件（`llm-ha/src/api/courseware_gateway.rs:466`） · Platform 冻结价格（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/GatewayImageBillingService.java:199`）
+3. 图片按成功交付的真实数量。现有音乐生成价目按单，一个生成订单返回两首仍是一笔生成费；部分成功按原价目计成功的一单，全失败为零。付费格式下载按候选和格式的既有订单键去重。沿用微积分精度、账户锁、原订单事件 ID 及事务 outbox，确保重复消费不会多扣。将作品、签名报价、实际单位、积分流水和账本小数余量逐一核对。定价（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/PricingService.java:177`） · 事件消费（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/UsageEventIngestionService.java`）
+4. 单独测两个生成同时通过余额检查、之后余额变化的情况。零预留允许并发单在完成时碰到余额变化；当前微积分扣款路径直接减余额。上线前按现有账户透支/停用规则核对真实表现并记录，不能为避免并发而恢复冻结。若业务账户明令禁止负余额，则由账务负责人提供完成后的欠费处理口径，已交付订单只结一次。账户扣款（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/PointsAccountService.java:227`）
 
 ## 5. 发布验收清单
 

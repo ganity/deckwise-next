@@ -46,9 +46,9 @@ llm-ha → SQLite billing_outbox → Redis Stream billing:usage:events
        → Platform 按 eventId 去重入库并 ACK → 按原订单及价目结算 → 用户费用明细与积分流水
 ~~~
 
-上图为新画布的目标。源码中已有通用事件发布和消费。当前课件图、视频的专用订单还通过 Platform 内部报价、预留和原 chargeId 结算，接入与迁移见 6.3。新音乐订单由 llm-ha 持有 MXAPI 回执，经 Redis 通知 Platform 结算。Platform 的账单记录供应商、模型、用户及费用来源，媒体文件和供应商任务交给 llm-ha 与 DeckWise 处理。[网关事件](../../../llm-ha-worktrees/courseware-par-A/src/usage/billing.rs) · [课件专用计费](../../../evo-trainwise-platform/docs/gateway-image-billing.md)
+上图为新画布的目标。源码中已有通用事件发布和消费。当前课件图、视频的专用订单还通过 Platform 内部报价、预留和原 chargeId 结算，接入与迁移见 6.3。新音乐订单由 llm-ha 持有 MXAPI 回执，经 Redis 通知 Platform 结算。Platform 的账单记录供应商、模型、用户及费用来源，媒体文件和供应商任务交给 llm-ha 与 DeckWise 处理。网关事件（`llm-ha/src/usage/billing.rs`） · 课件专用计费（`evo-trainwise-platform/docs/gateway-image-billing.md`）
 
-本地工作树的课件目录分派目前列有 image、image-layers、video，桌面音乐 transport 还使用旧地址。接入时先核对部署中的 llm-ha 路由，复用已配置的 MXAPI 转发能力，在桌面目录中映射可用模型、操作与报价。缺少的操作补在 llm-ha → MXAPI 这一跳。音乐、旧任务恢复和教学面板统一注入 llm-ha 地址，移除媒体客户端回落到普通 Platform base URL 的行为。[网关目录](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_gateway.rs) · [客户端装配](../backend/vendor/main/auth-session.ts) · [共享 transport](../backend/vendor/main/courseware-media-transport.ts)
+本地工作树的课件目录分派目前列有 image、image-layers、video，桌面音乐 transport 还使用旧地址。接入时先核对部署中的 llm-ha 路由，复用已配置的 MXAPI 转发能力，在桌面目录中映射可用模型、操作与报价。缺少的操作补在 llm-ha → MXAPI 这一跳。音乐、旧任务恢复和教学面板统一注入 llm-ha 地址，移除媒体客户端回落到普通 Platform base URL 的行为。网关目录（`llm-ha/src/api/courseware_gateway.rs`） · [客户端装配](../backend/vendor/main/auth-session.ts) · [共享 transport](../backend/vendor/main/courseware-media-transport.ts)
 
 ## 4. DeckWise 客户端与本地服务
 
@@ -95,9 +95,9 @@ llm-ha → SQLite billing_outbox → Redis Stream billing:usage:events
 
 收到回执保存 taskRef。查询走既有任务 ID 或幂等键及请求哈希。视频下载改用 llm-ha 资产端点，由网关在服务端处理供应商签名地址，Host 验证返回内容并归档，交给编辑器可长久引用的本地文件。对同一版本再次插入或预览时读取本地归档。
 
-**基于原片编辑、延长**是已有需求中需要单独对接的一项。当前视频请求接受文字、可选参考图和 parameters，网关负责构造供应商 content。待 llm-ha 提供可授权的原视频引用、操作类型及相应报价后，桌面再开放对应操作，发送已选原片引用并检验旧片、新片和订单归属。老师明确要求保留原镜头时，先说明当前可做「按新描述另生成一版」，由老师选择后才提交。供应商文档中的能力不直接作为桌面开关。[网关请求实现](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_gateway.rs)
+**基于原片编辑、延长**是已有需求中需要单独对接的一项。当前视频请求接受文字、可选参考图和 parameters，网关负责构造供应商 content。待 llm-ha 提供可授权的原视频引用、操作类型及相应报价后，桌面再开放对应操作，发送已选原片引用并检验旧片、新片和订单归属。老师明确要求保留原镜头时，先说明当前可做「按新描述另生成一版」，由老师选择后才提交。供应商文档中的能力不直接作为桌面开关。网关请求实现（`llm-ha/src/api/courseware_gateway.rs`）
 
-llm-ha 的 Seedance 底层转发测试已有传入原视频、原音频和编辑参数的样例。可复用该适配器，由已鉴权的课件订单解析老师选中的视频版本、校验归属，将该引用纳入报价与幂等摘要。以「保留这段影子实验的开头，再延长两秒」验收，检查上游请求确实引用原片，再检查成片与账单。音乐续写使用 5.2 中的 MXAPI 原曲引用与对应报价。这两项都列为完整需求，只有按原素材完成的分支才能验收为原片或原曲编辑。[Seedance 转发测试](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_media.rs) · [桌面音乐请求](../backend/vendor/main/courseware-music-request.ts)
+llm-ha 的 Seedance 底层转发测试已有传入原视频、原音频和编辑参数的样例。可复用该适配器，由已鉴权的课件订单解析老师选中的视频版本、校验归属，将该引用纳入报价与幂等摘要。以「保留这段影子实验的开头，再延长两秒」验收，检查上游请求确实引用原片，再检查成片与账单。音乐续写使用 5.2 中的 MXAPI 原曲引用与对应报价。这两项都列为完整需求，只有按原素材完成的分支才能验收为原片或原曲编辑。Seedance 转发测试（`llm-ha/src/api/courseware_media.rs`） · [桌面音乐请求](../backend/vendor/main/courseware-music-request.ts)
 
 ### 5.2 通过 llm-ha 调用 MXAPI 音乐接口
 
@@ -132,7 +132,7 @@ DeckWise 向 llm-ha 查询音乐模型、生成或修改所选版本、查候选
 | 音乐下载（MP3、WAV、M4A） | 每次 MXAPI 实际计费的下载调用独立计量。三种格式当前均为 5 个 MXAPI 积分，即人民币 5 分。llm-ha 上报下载操作及格式，Platform 依订单报价结算 | 同一有效下载任务的轮询、取回已有链接及本地复用无新增下载单。再次发起上游付费下载时显示新报价，另记一笔 |
 | 纯画布问答、移动卡片、比较、插入、撤销 | 纯问答按所选文本模型现有权益或 BYOK 政策记录 Token。其余本地操作无模型用量。当前托管聊天计量和媒体扣费分开 | 切换到自带文本 Key 后，托管媒体仍采用 Platform 媒体报价。界面按实际使用方标明来源 |
 
-**下载计费的落点。** 以 `ai.music.download_mp3`、`ai.music.download_wav`、`ai.music.download_m4a` 标识真实上游操作，每个计费调用数量为 1。llm-ha 将租户、用户、`usageSource`、原生成订单、候选、格式、下载订单、供应商任务及冻结价关联，沿用 outbox → Redis → Platform。Platform 为该动作增加按次计价分支，核对供应商成本（整数人民币分）和客户侧费率（Platform 积分，可为小数）。供应商的 5 个积分折合人民币 0.05 元。Platform 按有效租户费率核算老师的钱包，涉及小数积分时沿用现有微积分扣费及账户余量，避免每次下载向上取整。自动操作沿用已有授权和报价，下载订单已接单但结果未知时显示待核对。上游确认退款后，按原下载单处理相应的预留释放或冲正，退款重投幂等。[MXAPI 当前通道价目](https://open.mxapi.org/api/v2/gemini3pro/v2/channel-points) · [MXAPI 计价单位](https://open.mxapi.org/api-guide) · [Platform 计价实现](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/PricingService.java)
+**下载计费的落点。** 以 `ai.music.download_mp3`、`ai.music.download_wav`、`ai.music.download_m4a` 标识真实上游操作，每个计费调用数量为 1。llm-ha 将租户、用户、`usageSource`、原生成订单、候选、格式、下载订单、供应商任务及冻结价关联，沿用 outbox → Redis → Platform。Platform 为该动作增加按次计价分支，核对供应商成本（整数人民币分）和客户侧费率（Platform 积分，可为小数）。供应商的 5 个积分折合人民币 0.05 元。Platform 按有效租户费率核算老师的钱包，涉及小数积分时沿用现有微积分扣费及账户余量，避免每次下载向上取整。自动操作沿用已有授权和报价，下载订单已接单但结果未知时显示待核对。上游确认退款后，按原下载单处理相应的预留释放或冲正，退款重投幂等。[MXAPI 当前通道价目](https://open.mxapi.org/api/v2/gemini3pro/v2/channel-points) · [MXAPI 计价单位](https://open.mxapi.org/api-guide) · Platform 计价实现（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/PricingService.java`）
 
 | 同一首歌的下载动作 | 新增上游下载任务 | 按当前价目的新增供应商成本 |
 | --- | ---: | ---: |
@@ -141,9 +141,9 @@ DeckWise 向 llm-ha 查询音乐模型、生成或修改所选版本、查候选
 | 同一首另取 WAV，或原单无法恢复后用户明确重新发起付费下载 | 1 | 0.05 元 |
 | 请求超时且接单结果未知 | 先查原单及供应商流水，避免盲目重发 | 待对账，保留原订单 |
 
-表中图片和视频的预留、冻结价和释放专指已有课件订单。余额不足或缺价时在供应商提交前返回。整数预留和精确结算的差额通过积分流水及账户小数余量核对。价格取租户有效报价，供应商花费与向老师收取的积分分别记录。在通用事件链上，托管文本当前记录 Token，结算器对 `LLM_CHAT`、`LLM_STREAM` 计零费；按量租户进入托管模型还有余额准入。聊天切换自带 Key 后，其文本费用归对应端点，随后另发的托管媒体单仍按该单报价。[图片价格迁移](../../../evo-trainwise-platform/src/main/resources/db/migration-20261026-gateway-image-prices.sql) · [视频价格迁移](../../../evo-trainwise-platform/src/main/resources/db/migration-20261113-seedance-video-720p-price.sql) · [课件图片/视频结算](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/GatewayImageBillingService.java)
+表中图片和视频的预留、冻结价和释放专指已有课件订单。余额不足或缺价时在供应商提交前返回。整数预留和精确结算的差额通过积分流水及账户小数余量核对。价格取租户有效报价，供应商花费与向老师收取的积分分别记录。在通用事件链上，托管文本当前记录 Token，结算器对 `LLM_CHAT`、`LLM_STREAM` 计零费；按量租户进入托管模型还有余额准入。聊天切换自带 Key 后，其文本费用归对应端点，随后另发的托管媒体单仍按该单报价。图片价格迁移（`evo-trainwise-platform/src/main/resources/db/migration-20261026-gateway-image-prices.sql`） · 视频价格迁移（`evo-trainwise-platform/src/main/resources/db/migration-20261113-seedance-video-720p-price.sql`） · 课件图片/视频结算（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/GatewayImageBillingService.java`）
 
-场景里的 MagicLayers 拆层还存在独立的直转入口。所查处理器校验权限并转发任务，未见上述报价或最终结算。画布若复用这个入口，要单独核对它的收费口径；17 张预留只适用于已报价的拆层订单。[桌面拆层客户端](../backend/vendor/main/courseware-magic-layers-media.ts) · [网关直转实现](../../../llm-ha-worktrees/courseware-par-A/src/api/courseware_media/magiclayers.rs)
+场景里的 MagicLayers 拆层还存在独立的直转入口。所查处理器校验权限并转发任务，未见上述报价或最终结算。画布若复用这个入口，要单独核对它的收费口径；17 张预留只适用于已报价的拆层订单。[桌面拆层客户端](../backend/vendor/main/courseware-magic-layers-media.ts) · 网关直转实现（`llm-ha/src/api/courseware_media/magiclayers.rs`）
 
 ### 6.2 从画布消息到可核对的账单
 
@@ -151,11 +151,11 @@ DeckWise 向 llm-ha 查询音乐模型、生成或修改所选版本、查候选
 2. **生成中。** 每个付费意图只允许一个提交，网关按身份、团队和原 key/hash 关联上游与 Platform 回执。无论用户从按钮还是画布 Chat 发起、双击、刷新或重启，都先读原单；同键换内容报冲突。生成任务和账务状态独立保存，切走页面后回原任务更新。
 3. **展示。** 素材生成记录中显示操作、所用模型、张数/秒数、报价上限、预留、实际扣款或释放和可核对的订单号。按已确认流水汇总任务消费；待结算单单列。缺少最终结果时显示待核对。团队、个人按实际付款账户读取已有余额和明细。桌面缓存和本地 Token 估算不会更新钱包。
 4. **恢复。** 图片/视频按原 taskId 或 key/hash 查单。音乐由 llm-ha 在首次提交前记录幂等键，确认 MXAPI 回执后持久化供应商任务及候选。掉线时依据原单查询。缺少可证实的回执时保留结果未知，按原键与账务记录核对。供应商已成功但归档失败，凭原下载任务重取文件，采用失败只重试课件保存。
-5. **上线对账。** 用 intentId 贯穿画布消息、素材版本、网关任务和 billingReceipt/chargeId，按权限查看账务；日志不写密钥、签名 URL 或歌词。针对同一报价重复提交、过期、余额不足、确定失败、接单后丢回执、跨团队访问分别建 fixture。同时断言供应商提交次数和 Platform 实际流水笔数，避免“前端只显示一条、后端扣了两次”。[网关图片计费说明](../../../llm-ha-worktrees/courseware-par-A/docs/courseware-images.md)
+5. **上线对账。** 用 intentId 贯穿画布消息、素材版本、网关任务和 billingReceipt/chargeId，按权限查看账务；日志不写密钥、签名 URL 或歌词。针对同一报价重复提交、过期、余额不足、确定失败、接单后丢回执、跨团队访问分别建 fixture。同时断言供应商提交次数和 Platform 实际流水笔数，避免“前端只显示一条、后端扣了两次”。网关图片计费说明（`llm-ha/docs/courseware-images.md`）
 
 ### 6.3 Redis 用量如何落账，以及专用订单如何接入
 
-**已经存在的通用路径。** 开启 `usage.billing_enabled` 后，llm-ha 为通用聊天或生图请求构造 `llm-ha:{request_id}` 事件，包含调用身份、资源类型、模型及用量。先写本地 SQLite 的 `billing_outbox`，后台向默认 Redis Stream `billing:usage:events` 执行 `XADD`，发布成功才删除待发记录。Platform 消费组默认是 `trainwise-settler`，有效事件按 `eventId` 唯一键写入 `billing_usage_event`，然后 ACK。独立的 `UsageEventSettler` 默认每 30 秒扫描，匹配价格并记录结果。按量租户有实际扣点时核对积分流水；套餐租户按现行通用规则记用量。Redis ACK 供服务端排查投递。桌面凭订单和账本公开的结果显示「待结算」、实扣、零费或异常，无须订阅 Redis。[发布与 outbox](../../../llm-ha-worktrees/courseware-par-A/src/usage/billing.rs) · [消费与 ACK](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/listener/UsageEventStreamListener.java) · [幂等入库](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/UsageEventIngestionService.java) · [结算器](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/UsageEventSettler.java)
+**已经存在的通用路径。** 开启 `usage.billing_enabled` 后，llm-ha 为通用聊天或生图请求构造 `llm-ha:{request_id}` 事件，包含调用身份、资源类型、模型及用量。先写本地 SQLite 的 `billing_outbox`，后台向默认 Redis Stream `billing:usage:events` 执行 `XADD`，发布成功才删除待发记录。Platform 消费组默认是 `trainwise-settler`，有效事件按 `eventId` 唯一键写入 `billing_usage_event`，然后 ACK。独立的 `UsageEventSettler` 默认每 30 秒扫描，匹配价格并记录结果。按量租户有实际扣点时核对积分流水；套餐租户按现行通用规则记用量。Redis ACK 供服务端排查投递。桌面凭订单和账本公开的结果显示「待结算」、实扣、零费或异常，无须订阅 Redis。发布与 outbox（`llm-ha/src/usage/billing.rs`） · 消费与 ACK（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/listener/UsageEventStreamListener.java`） · 幂等入库（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/UsageEventIngestionService.java`） · 结算器（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/UsageEventSettler.java`）
 
 | 接入新画布订单时要处理什么 | 当前约束与落地动作 |
 | --- | --- |
@@ -165,7 +165,7 @@ DeckWise 向 llm-ha 查询音乐模型、生成或修改所选版本、查候选
 | 现有图、视频订单切换 | 可继续复用报价与预留。切换后的新单由 llm-ha 把终态和待发事件可靠关联，携带原订单、原预留、报价版本和实际产量。Platform 按唯一订单和动作确认或释放原预留，网关查回最终回执。现有客户端要求已结算才接受 ready，需联调等待状态与重开。 |
 | 发布与回滚 | Platform 先兼容接收新来源字段并支持对应计价，再启用 llm-ha 新订单和桌面入口。按订单创建时绑定的路径完成结算，防止同一订单在两套机制扣费。关闭新提交后仍支持查原订单、取原文件和核对费用。 |
 
-Redis 重投可由同一事件 ID 去重。还要验证「不同事件 ID 意外指向同一笔原单」、业务终态已保存但 outbox 写入失败、Redis 宕机恢复、消费者入库后 ACK 前重启、ACK 成功但账本延迟。结算器默认只扫描近 24 小时的事件，超窗积压需显式补结算和对账。验收同时检查真实扣款笔数、微积分、释放金额和未处理订单。原单结果未知时保留预留和待核对状态。[Platform 通用计价](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/PricingService.java) · [事件查询与计费结果](../../../evo-trainwise-platform/src/main/resources/mapper/BillingUsageEventMapper.xml) · [待确认消息恢复](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/job/UsageEventReclaimJob.java)
+Redis 重投可由同一事件 ID 去重。还要验证「不同事件 ID 意外指向同一笔原单」、业务终态已保存但 outbox 写入失败、Redis 宕机恢复、消费者入库后 ACK 前重启、ACK 成功但账本延迟。结算器默认只扫描近 24 小时的事件，超窗积压需显式补结算和对账。验收同时检查真实扣款笔数、微积分、释放金额和未处理订单。原单结果未知时保留预留和待核对状态。Platform 通用计价（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/service/PricingService.java`） · 事件查询与计费结果（`evo-trainwise-platform/src/main/resources/mapper/BillingUsageEventMapper.xml`） · 待确认消息恢复（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/job/UsageEventReclaimJob.java`）
 
 ### 6.4 Platform 按用户和费用来源记账
 
@@ -177,8 +177,8 @@ Redis 重投可由同一事件 ID 去重。还要验证「不同事件 ID 意外
 | 后端 Agent 执行王老师委托的备课任务，自行调用同一个 MXAPI 模型 | `BACKEND_AGENT`（后端 Agent） | 从已持久化的受托任务取得王老师的 userId。即使老师从桌面启动了该工作流，Agent 自行发起的模型调用仍归此类 |
 
 1. **在付费操作创建时记下归属。** llm-ha 从已验证的 DeckWise 客户端身份或受信后端服务身份取来源；用户信息取登录上下文或服务端保存的任务委托。登录用户、模型名、producer 和裸请求头都不足以单独区分两个来源。后台服务执行桌面原订单的重试时继承其来源。真正无人发起的后端任务显示「系统任务」，保留空 userId。
-2. **从订单传到用量再到流水。** llm-ha 在订单、outbox 和 Redis 事件中带上同一组 `tenantId / userId / usageSource` 与稳定订单号。Platform 自身发起的后端 Agent 用量在其可信任务入口也标记来源。Platform 将字段接入 `UsageEventStreamPayload`、入库映射和 `BillingUsageEvent`。仍走原专用结算的课件订单在预留时保存归属，让确认或释放流水也能追溯。使用现有 `txnId` 或流水的 `refType/refId` 关联用量或原订单，流水的操作员字段保留其原有含义。[llm-ha 事件](../../../llm-ha-worktrees/courseware-par-A/src/usage/billing.rs) · [Platform 入库映射](../../../evo-trainwise-platform/src/main/resources/mapper/BillingUsageEventMapper.xml) · [积分流水](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/domain/BillingPointsTxn.java)
-3. **在账单看得到。** 用量及关联消费流水明细展示用户、来源、模型、动作、订单号和实扣积分。允许在原有租户权限内按用户和来源同时筛选，汇总沿用相同条件和时间范围。报表区分实扣、套餐计量、预留及释放。同一笔订单重投或补结算后，新增扣款笔数应为零。[Platform 用量查询](../../../evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/controller/BillingUsageController.java)
+2. **从订单传到用量再到流水。** llm-ha 在订单、outbox 和 Redis 事件中带上同一组 `tenantId / userId / usageSource` 与稳定订单号。Platform 自身发起的后端 Agent 用量在其可信任务入口也标记来源。Platform 将字段接入 `UsageEventStreamPayload`、入库映射和 `BillingUsageEvent`。仍走原专用结算的课件订单在预留时保存归属，让确认或释放流水也能追溯。使用现有 `txnId` 或流水的 `refType/refId` 关联用量或原订单，流水的操作员字段保留其原有含义。llm-ha 事件（`llm-ha/src/usage/billing.rs`） · Platform 入库映射（`evo-trainwise-platform/src/main/resources/mapper/BillingUsageEventMapper.xml`） · 积分流水（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/domain/BillingPointsTxn.java`）
+3. **在账单看得到。** 用量及关联消费流水明细展示用户、来源、模型、动作、订单号和实扣积分。允许在原有租户权限内按用户和来源同时筛选，汇总沿用相同条件和时间范围。报表区分实扣、套餐计量、预留及释放。同一笔订单重投或补结算后，新增扣款笔数应为零。Platform 用量查询（`evo-trainwise-platform/src/main/java/com/evo/trainwise/billing/controller/BillingUsageController.java`）
 4. **兼容与验收。** 来源列允许为空，旧数据和旧生产者缺少可信证据时显示「来源未知」，计入历史总账。新接入的两类付费调用要求有可信来源。用同租户两名老师、同一模型、两种来源验证筛选和合计，再以另一租户验证隔离。用同一订单重投、换来源重放及尝试伪造用户的请求验证归属固定且不产生第二笔扣款。发布先落数据库及兼容消费者，再启用带来源的生产者。
 
 ## 7. 桌面开发批次与验收
