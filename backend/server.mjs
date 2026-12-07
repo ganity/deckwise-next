@@ -102,6 +102,10 @@ export async function openSystemFile(path,platform=process.platform,run=execute)
  await run(command,platform==='win32'?['url.dll,FileProtocolHandler',path]:[path],{timeout:10000});
 }
 
+function projectPathKey(path) {
+  return typeof path==='string'&&isAbsolute(path)?resolve(path):path;
+}
+
 function defaultDataDirectory() {
   if (process.env.DECKWISE_NEXT_DATA_DIR) return resolve(root, process.env.DECKWISE_NEXT_DATA_DIR);
   const legacy=join(root,'data','native');
@@ -138,8 +142,8 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
       const {projects}=await core.call('projects.list');
       const {groups}=await core.call('project.groups.list');
       const registered=new Set([...projects.map(project=>project.path),...groups.flatMap(group=>group.roots.map(root=>root.path))]
-        .filter(isAbsolute).map(path=>resolve(path)));
-      for(const path of next)if(!registered.has(resolve(path)))next.delete(path);
+        .map(projectPathKey));
+      for(const path of next)if(!registered.has(projectPathKey(path)))next.delete(path);
       if(next.size===projectRoots.size&&[...next].every(path=>projectRoots.has(path)))return;
       const temporary=grantsFile+'.'+randomUUID()+'.tmp';
       try{await writeFile(temporary,JSON.stringify([...next]),{flag:'wx',mode:0o600});await rename(temporary,grantsFile);projectRoots=next;}
@@ -838,9 +842,13 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
       const folders=await Promise.all(params.folders.map(path=>selectedPath(path,pickedFolders)));
       await checkPaths({...params,folders:undefined},localPath);
       params={...params,folders};
-    }else if(method==='projects.remove'&&(await core.call('projects.list')).projects.some(project=>project.path===params.path)){
+    }else if(method==='projects.remove'){
       // The project row can outlive a disconnected drive. Removing it only changes app data.
-      params={path:params.path};
+      const {projects}=await core.call('projects.list');
+      const key=projectPathKey(params.path);
+      const project=projects.find(project=>projectPathKey(project.path)===key);
+      if(project)params={path:project.path};
+      else await checkPaths(params,localPath);
     }else await checkPaths(params,localPath);
     const session=params.sessionId?await sessionOf(params.sessionId):undefined;
     if(method==='courseware.task.updateEducation'&&params.importedSourcePath){
@@ -1089,7 +1097,8 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         }
         case '/api/project/open': {
           const path=await selectedPath(input.path,pickedFolders);if(!(await stat(path)).isDirectory())throw Error('请选择文件夹');
-          const projects=await core.call('projects.list');if(!(projects.projects??[]).some(project=>isAbsolute(project.path)&&resolve(project.path)===path))await core.call('projects.create',{path});
+          const {projects}=await core.call('projects.list');
+          if(!projects.some(project=>projectPathKey(project.path)===projectPathKey(path)))await core.call('projects.create',{path});
           await syncProjectRoots([path]);pickedFolders.delete(path);
           result=await core.call('workspace.set',{path});break;
         }
@@ -1647,7 +1656,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           const projectPath=await localPath(input.projectPath);
           const candidate=scannedSessions.get(input.candidateId);
           if(input.candidateId!==undefined&&!candidate)throw Error('请从本次扫描结果中选择会话');
-          if(candidate&&!(await core.call('projects.list')).projects.some(project=>project.path===projectPath))throw Error('请选择现有项目');
+          if(candidate&&!(await core.call('projects.list')).projects.some(project=>projectPathKey(project.path)===projectPathKey(projectPath)))throw Error('请选择现有项目');
           const path=candidate?await realpath(candidate.filePath):await localPath(input.path);
           const source=candidate?.source??input.source, info=await stat(path);
           if(!['codex','pi','claude-code','opencode'].includes(source)||!info.isFile()||info.size>8*1024*1024)throw Error('请选择支持的 8 MiB 内会话文件');
@@ -2059,7 +2068,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           let projectPath;
           if(input.level==='project'){
             projectPath=await localPath(input.projectPath);
-            if(!(await core.call('projects.list')).projects.some(project=>project.path===projectPath))throw Error('请选择已打开的项目');
+            if(!(await core.call('projects.list')).projects.some(project=>projectPathKey(project.path)===projectPathKey(projectPath)))throw Error('请选择已打开的项目');
           }
           const scope={level:input.level,...(projectPath?{projectPath}:{})};
           if(input.action==='import'||input.action==='import-folder'){

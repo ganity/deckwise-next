@@ -117,7 +117,7 @@ test('only folders selected by the native picker remain accessible after restart
  assert.equal((await post('open',{path:unselected})).status,400);
  // Removing the sidebar entry must also work while the selected drive is offline.
  const moved=join(temporary,'已移动');await rename(path,moved);
- const removed=await fetch(app.url+'/api/rpc',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({method:'projects.remove',params:{path}})});
+ const removed=await fetch(app.url+'/api/rpc',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({method:'projects.remove',params:{path:path+'/'}})});
  assert.equal(removed.status,200,await removed.text());
  await rename(moved,path);
  assert.equal((await post('open',{path})).status,400);
