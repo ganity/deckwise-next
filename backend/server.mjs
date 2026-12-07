@@ -137,8 +137,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
       if(!next.size)return;
       const {projects}=await core.call('projects.list');
       const {groups}=await core.call('project.groups.list');
-      const registered=new Set([...projects.map(project=>project.path),...groups.flatMap(group=>group.roots.map(root=>root.path))]);
-      for(const path of next)if(!registered.has(path))next.delete(path);
+      const registered=new Set([...projects.map(project=>project.path),...groups.flatMap(group=>group.roots.map(root=>root.path))]
+        .filter(isAbsolute).map(path=>resolve(path)));
+      for(const path of next)if(!registered.has(resolve(path)))next.delete(path);
       if(next.size===projectRoots.size&&[...next].every(path=>projectRoots.has(path)))return;
       const temporary=grantsFile+'.'+randomUUID()+'.tmp';
       try{await writeFile(temporary,JSON.stringify([...next]),{flag:'wx',mode:0o600});await rename(temporary,grantsFile);projectRoots=next;}
@@ -1088,7 +1089,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         }
         case '/api/project/open': {
           const path=await selectedPath(input.path,pickedFolders);if(!(await stat(path)).isDirectory())throw Error('请选择文件夹');
-          const projects=await core.call('projects.list');if(!(projects.projects??[]).some(project=>project.path===path))await core.call('projects.create',{path});
+          const projects=await core.call('projects.list');if(!(projects.projects??[]).some(project=>isAbsolute(project.path)&&resolve(project.path)===path))await core.call('projects.create',{path});
           await syncProjectRoots([path]);pickedFolders.delete(path);
           result=await core.call('workspace.set',{path});break;
         }
@@ -1501,8 +1502,12 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
             result=await creative.choose(id,input.key,input.number);
           }else if(input.action==='retry'){
             const round=creative.round(id,input.key);
-            if(!round?.error||!round.proposal||round.errorCode||round.order?.submitted)throw Error('该订单已有提交记录，请查询原单');
-            result=await creative.generate(id,input.key,JSON.parse(round.proposal));
+            if(!round?.proposal)throw Error('找不到本轮生成要求');
+            if(round.order?.submitted)result=round.order;
+            else{
+              if(!round.error||round.errorCode)throw Error(round.error??'订单正在处理，请稍后查询');
+              result=await creative.generate(id,input.key,JSON.parse(round.proposal));
+            }
           }else throw Error('无效创作操作');
           break;
         }
