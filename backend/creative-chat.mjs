@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { compileReferencePrompt } from '../native/generation-references.ts';
+import { compileReferencePrompt } from './generation-references.ts';
 import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';

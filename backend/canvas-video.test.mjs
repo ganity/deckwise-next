@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canvasVideo } from './canvas-video.mjs';
 import { videoRequestHash } from './domain.mjs';
-import { compileReferencePrompt, removeReferenceToken } from '../native/generation-references.ts';
+import { compileReferencePrompt, removeReferenceToken } from './generation-references.ts';
 
 test('mentions stay attached when a previous reference is removed',()=>{
   const image={kind:'image',number:1}, next={kind:'image',number:12};

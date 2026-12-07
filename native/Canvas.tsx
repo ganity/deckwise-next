@@ -7,7 +7,7 @@ import { For } from './ui';
 import { request } from './api';
 import { OriginalIcon, type OriginalGlyph } from '../DeckWiseIcon';
 import { createVisualSettingPicker } from './VisualSettingPicker';
-import { compileReferencePrompt, referenceNames, referenceToken, removeReferenceToken, type GenerationReference } from './generation-references';
+import { compileReferencePrompt, referenceNames, referenceToken, removeReferenceToken, type GenerationReference } from '../backend/generation-references';
 
 const modes = [
   ['image', '图片生成', '▧', '描述你想生成的图片，也可以添加多张参考图。', '给小学科学做一张水循环插画，留出标注位置。'],

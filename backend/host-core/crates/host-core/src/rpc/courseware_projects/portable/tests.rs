@@ -517,6 +517,9 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
             .unwrap()["media"],
         Value::Null
     );
+    let storage_workspace =
+        crate::db::canonical_project_path(fresh.path().to_str().unwrap()).unwrap();
+    let project_key = serde_json::to_string(&(storage_workspace, project_id)).unwrap();
     let ready = {
         let app = state.lock().await;
         let mut project = app
@@ -533,7 +536,7 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
         app.db
             .kv_set(
                 "coursewareProjects.v1",
-                &serde_json::to_string(&(fresh.path().to_str().unwrap(), project_id)).unwrap(),
+                &project_key,
                 &serde_json::to_value(&project).unwrap(),
             )
             .unwrap();
@@ -581,7 +584,7 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
         app.db
             .kv_set(
                 "coursewareProjects.v1",
-                &serde_json::to_string(&(fresh.path().to_str().unwrap(), project_id)).unwrap(),
+                &project_key,
                 &serde_json::to_value(&duplicate).unwrap(),
             )
             .unwrap();
@@ -595,7 +598,7 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
         app.db
             .kv_set(
                 "coursewareProjects.v1",
-                &serde_json::to_string(&(fresh.path().to_str().unwrap(), project_id)).unwrap(),
+                &project_key,
                 &serde_json::to_value(&ready).unwrap(),
             )
             .unwrap();
@@ -616,7 +619,7 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
         app.db
             .kv_set(
                 "coursewareProjects.v1",
-                &serde_json::to_string(&(fresh.path().to_str().unwrap(), project_id)).unwrap(),
+                &project_key,
                 &serde_json::to_value(&project).unwrap(),
             )
             .unwrap();
@@ -663,10 +666,7 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
         project.teaching_revision = "local-edit".into();
         // Use the canonical writer so the fixture retains the same CAS serialization as real edits.
         app.db
-            .kv_delete(
-                "coursewareProjects.v1",
-                &serde_json::to_string(&(fresh.path().to_str().unwrap(), project_id)).unwrap(),
-            )
+            .kv_delete("coursewareProjects.v1", &project_key)
             .unwrap();
         app.db
             .create_courseware_project(fresh.path().to_str().unwrap(), &project)
