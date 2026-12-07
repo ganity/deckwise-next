@@ -89,7 +89,7 @@ export function Extensions({s,kind}:{s:Store;kind:string}) {
     if(kind==='skill-market')void loadInstalled().catch(()=>{});
   }
   const localSkill=async(action:'import'|'import-folder'|'reveal',item?:any)=>{
-    const result=await request('/api/skills/local',{action,...scope(item),id:item?.id});
+    const result=await request(action==='reveal'?'/api/skills/local':'/api/skills/local/import',{action,...scope(item),id:item?.id});
     if(action!=='reveal'&&!result.canceled){await load();s.notice.set('Skill 已导入');}
   };
   const skillRuntime=async(row:any)=>{

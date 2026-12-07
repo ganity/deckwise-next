@@ -29,6 +29,21 @@ mod workflow;
 mod params;
 use params::*;
 
+fn read_task(db: &crate::db::Database, session_id: &str) -> anyhow::Result<Option<Value>> {
+    let task = db.kv_get(TASK_NAMESPACE, session_id)?;
+    #[cfg(windows)]
+    let task = task.map(|mut task| {
+        // Older hosts stored canonical drive paths with the Windows extended-length prefix.
+        for key in ["importPath", "generatedPath"] {
+            if let Some(path) = task[key].as_str().and_then(crate::workspace::simple_drive_path) {
+                task[key] = json!(path);
+            }
+        }
+        task
+    });
+    Ok(task)
+}
+
 pub(super) fn list_task_types(
     db: &crate::db::Database,
 ) -> anyhow::Result<std::collections::HashMap<String, String>> {
@@ -138,6 +153,10 @@ pub(super) async fn handle(
         "courseware.mediaCanvas.get"
         | "courseware.mediaCanvas.set"
         | "courseware.mediaCanvas.editDraft"
+        | "courseware.mediaCanvas.creative.bind"
+        | "courseware.mediaCanvas.chat.open"
+        | "courseware.mediaCanvas.chat.draft"
+        | "courseware.mediaCanvas.chat.owner"
         | "courseware.mediaCanvas.music.prepare"
         | "courseware.mediaCanvas.music.export.prepare"
         | "courseware.mediaCanvas.music.list"
@@ -157,6 +176,7 @@ pub(super) async fn handle(
         | "courseware.mediaCanvas.image.begin"
         | "courseware.mediaCanvas.image.bind"
         | "courseware.mediaCanvas.image.reject"
+        | "courseware.mediaCanvas.image.reference.import"
         | "courseware.mediaCanvas.image.reference"
         | "courseware.mediaCanvas.image.asset.stage"
         | "courseware.mediaCanvas.image.asset.restore"
@@ -297,9 +317,7 @@ pub(super) async fn handle(
                     "modelId": session.summary.model_id,
                 });
             }
-            let current = state
-                .db
-                .kv_get(TASK_NAMESPACE, &p.session_id)
+            let current = read_task(&state.db, &p.session_id)
                 .map_err(error)?;
             if p.from_chat {
                 if current.as_ref() == Some(&task) {
@@ -356,9 +374,7 @@ pub(super) async fn handle(
             let p: TaskEducationParams = serde_json::from_value(params).map_err(invalid)?;
             let state = state.lock().await;
             let root = project_workspace(&state, &p.session_id)?;
-            let mut task = state
-                .db
-                .kv_get(TASK_NAMESPACE, &p.session_id)
+            let mut task = read_task(&state.db, &p.session_id)
                 .map_err(error)?
                 .ok_or_else(|| {
                     rpc_err(1002, "Select a courseware task first", "COURSEWARE_INVALID")
@@ -493,9 +509,7 @@ pub(super) async fn handle(
             let p: TaskGetParams = serde_json::from_value(params).map_err(invalid)?;
             let state = state.lock().await;
             project_workspace(&state, &p.session_id)?;
-            let task = state
-                .db
-                .kv_get(TASK_NAMESPACE, &p.session_id)
+            let task = read_task(&state.db, &p.session_id)
                 .map_err(error)?;
             Ok(json!({ "task": task }))
         }
@@ -510,9 +524,7 @@ pub(super) async fn handle(
             }
             let state = state.lock().await;
             project_workspace(&state, &p.session_id)?;
-            let mut task = state
-                .db
-                .kv_get(TASK_NAMESPACE, &p.session_id)
+            let mut task = read_task(&state.db, &p.session_id)
                 .map_err(error)?
                 .ok_or_else(|| {
                     rpc_err(1002, "Select a courseware task first", "COURSEWARE_INVALID")
@@ -538,9 +550,7 @@ pub(super) async fn handle(
             let p: TaskAttachImportParams = serde_json::from_value(params).map_err(invalid)?;
             let state = state.lock().await;
             let root = project_workspace(&state, &p.session_id)?;
-            let mut task = state
-                .db
-                .kv_get(TASK_NAMESPACE, &p.session_id)
+            let mut task = read_task(&state.db, &p.session_id)
                 .map_err(error)?
                 .ok_or_else(|| rpc_err(1002, "Select import task first", "COURSEWARE_INVALID"))?;
             if task["taskType"] != "import" || task.get("importPath").is_some() {
@@ -551,9 +561,9 @@ pub(super) async fn handle(
                 ));
             }
             let allowed =
-                std::fs::canonicalize(std::path::Path::new(&root).join(".deckwise-ppt/imports"))
+                crate::workspace::simple_canonicalize(std::path::Path::new(&root).join(".deckwise-ppt/imports"))
                     .map_err(|e| error(e.into()))?;
-            let path = std::fs::canonicalize(&p.path).map_err(|e| error(e.into()))?;
+            let path = crate::workspace::simple_canonicalize(&p.path).map_err(|e| error(e.into()))?;
             if !path.starts_with(&allowed)
                 || !path
                     .extension()
@@ -578,9 +588,7 @@ pub(super) async fn handle(
             let p: TaskAttachGeneratedParams = serde_json::from_value(params).map_err(invalid)?;
             let state = state.lock().await;
             let root = project_workspace(&state, &p.session_id)?;
-            let mut task = state
-                .db
-                .kv_get(TASK_NAMESPACE, &p.session_id)
+            let mut task = read_task(&state.db, &p.session_id)
                 .map_err(error)?
                 .ok_or_else(|| rpc_err(1002, "Select a scene task first", "COURSEWARE_INVALID"))?;
             if task["taskType"] != "scene"
@@ -610,9 +618,9 @@ pub(super) async fn handle(
                 ));
             }
             let allowed =
-                std::fs::canonicalize(std::path::Path::new(&root).join(".deckwise-ppt/generated"))
+                crate::workspace::simple_canonicalize(std::path::Path::new(&root).join(".deckwise-ppt/generated"))
                     .map_err(|e| error(e.into()))?;
-            let path = std::fs::canonicalize(&p.path).map_err(|e| error(e.into()))?;
+            let path = crate::workspace::simple_canonicalize(&p.path).map_err(|e| error(e.into()))?;
             let expected_name = format!("{}.pptx", p.source_sha256);
             if !path.starts_with(&allowed)
                 || !path.is_file()
@@ -733,6 +741,8 @@ pub(super) async fn handle(
         "courseware.nativeSave.prepare"
         | "courseware.nativeSave.resolve"
         | "courseware.nativeSave.forPath" => native_save::handle(state, method, params).await,
+        "courseware.project.discardImport" => portable::discard_import(state, params).await,
+        "courseware.project.prepareOpen" => portable::prepare_open(state, params).await,
         "courseware.project.copy" => portable::handle(state, params).await,
         "courseware.project.restore" => portable::restore(state, params).await,
         "courseware.project.attach" => portable::attach(state, params).await,
@@ -829,9 +839,7 @@ pub(super) async fn handle(
             let p: OpenSavedParams = serde_json::from_value(params).map_err(invalid)?;
             let state = state.lock().await;
             let root = workspace(&state, &p.session_id)?;
-            let task = state
-                .db
-                .kv_get(TASK_NAMESPACE, &p.session_id)
+            let task = read_task(&state.db, &p.session_id)
                 .map_err(error)?;
             let task_type = task
                 .as_ref()
@@ -892,9 +900,7 @@ pub(super) async fn handle(
             }
             let state = state.lock().await;
             let root = workspace(&state, &p.session_id)?;
-            let task = state
-                .db
-                .kv_get(TASK_NAMESPACE, &p.session_id)
+            let task = read_task(&state.db, &p.session_id)
                 .map_err(error)?;
             let task_type = task
                 .as_ref()

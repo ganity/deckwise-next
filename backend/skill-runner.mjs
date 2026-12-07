@@ -5,8 +5,7 @@ import {chmod,copyFile,lstat,mkdir,readFile,readdir,realpath,rename,rm,writeFile
 import {basename,dirname,join,relative} from 'node:path';
 import sharp from 'sharp';
 import JSZip from 'jszip';
-import {nativeImage,validateOfficeBytes} from './domain.mjs';
-import {assertPptxZipWithinLimits} from '../renderer/vendor/packages/courseware-runtime/src/conversion/lib/import/pptx/pptx-zip-package.ts';
+import {assertPptxZipWithinLimits,nativeImage,validateOfficeBytes} from './domain.mjs';
 
 const exec = promisify(execFile);
 const images = {python:'python:3.12-slim',javascript:'oven/bun:1.3'};

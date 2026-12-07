@@ -50,13 +50,13 @@ pub(super) fn verify_export(
     sha256: &str,
     pages: usize,
 ) -> anyhow::Result<std::path::PathBuf> {
-    let workspace = std::fs::canonicalize(root)?;
-    let projects = std::fs::canonicalize(workspace.join(".deckwise-ppt/projects"))?;
+    let workspace = crate::workspace::simple_canonicalize(root)?;
+    let projects = crate::workspace::simple_canonicalize(workspace.join(".deckwise-ppt/projects"))?;
     anyhow::ensure!(
         projects.starts_with(&workspace),
         "COURSEWARE_INVALID: project directory escapes workspace"
     );
-    let path = std::fs::canonicalize(source)?;
+    let path = crate::workspace::simple_canonicalize(source)?;
     let exports = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("COURSEWARE_INVALID: export directory missing"))?;
@@ -82,7 +82,7 @@ pub(super) fn verify_export(
     let saved_plan = project.join("presentation-plan.json");
     let mut quick = false;
     if saved_plan.exists() {
-        let real = std::fs::canonicalize(&saved_plan)?;
+        let real = crate::workspace::simple_canonicalize(&saved_plan)?;
         anyhow::ensure!(real.starts_with(project) && std::fs::metadata(&real)?.len() <= 2 * 1024 * 1024,
             "COURSEWARE_INVALID: invalid presentation plan");
         let plan: Value = serde_json::from_slice(&std::fs::read(&real)?)?;
@@ -110,7 +110,7 @@ pub(super) fn verify_export(
         svg_count == pages,
         "COURSEWARE_INVALID: SVG and exported teaching page counts differ"
     );
-    let report_path = std::fs::canonicalize(project.join("validation/svg_quality_report.json"))?;
+    let report_path = crate::workspace::simple_canonicalize(project.join("validation/svg_quality_report.json"))?;
     anyhow::ensure!(
         report_path.starts_with(project)
             && std::fs::metadata(&report_path)?.len() <= 10 * 1024 * 1024,
@@ -124,7 +124,7 @@ pub(super) fn verify_export(
     let report_time = std::fs::metadata(&report_path)?.modified()?;
     let export_time = std::fs::metadata(&path)?.modified()?;
     for file in files {
-        let real = std::fs::canonicalize(&file)?;
+        let real = crate::workspace::simple_canonicalize(&file)?;
         let metadata = std::fs::metadata(&real)?;
         anyhow::ensure!(
             real.starts_with(project) && metadata.is_file() && metadata.len() > 0,
@@ -150,9 +150,7 @@ pub(super) async fn handle(
         .map_err(|e| rpc_err(1002, e.to_string(), "INVALID_PARAMS"))?;
     let state = state.lock().await;
     let root = workspace(&state, &p.session_id)?;
-    let mut task = state
-        .db
-        .kv_get(TASK_NAMESPACE, &p.session_id)
+    let mut task = read_task(&state.db, &p.session_id)
         .map_err(error)?
         .ok_or_else(|| rpc_err(1002, "Select an ordinary task first", "COURSEWARE_INVALID"))?;
     if task["taskType"] != "plain"

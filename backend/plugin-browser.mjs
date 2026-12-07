@@ -1,17 +1,25 @@
 import {EventEmitter} from 'node:events';
 import {access,mkdir,writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {join,posix,win32} from 'node:path';
+import {homedir} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {chromium} from 'playwright-core';
 import {BrowserCdp} from './vendor/main/browser-cdp.ts';
 import {normalizeBrowserUrl} from '../native/browser-url.mjs';
 import {screenshotSvg} from './plugin-browser-svg.mjs';
 
-const executables = process.platform==='linux'
-  ? ['/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser']
-  : process.platform==='darwin'
-    ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/Applications/Chromium.app/Contents/MacOS/Chromium']
-    : [process.env.PROGRAMFILES,process.env['PROGRAMFILES(X86)'],process.env.LOCALAPPDATA].filter(Boolean).map(path=>join(path,'Google','Chrome','Application','chrome.exe'));
+export function browserExecutables(platform=process.platform,env=process.env,home=homedir()) {
+  if(platform==='darwin'){
+    return ['/Applications',posix.join(home,'Applications')].flatMap(directory=>
+      ['Google Chrome','Chromium','Microsoft Edge'].map(name=>posix.join(directory,name+'.app','Contents','MacOS',name)));
+  }
+  if(platform==='win32'){
+    const roots=[env.ProgramFiles??env.PROGRAMFILES,env['ProgramFiles(x86)']??env['PROGRAMFILES(X86)'],env.LOCALAPPDATA].filter(Boolean);
+    return ['Google/Chrome/Application/chrome.exe','Microsoft/Edge/Application/msedge.exe']
+      .flatMap(relative=>roots.map(root=>win32.join(root,relative)));
+  }
+  return ['/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser'];
+}
 
 export class PluginBrowser {
   guests=new Map();
@@ -23,11 +31,11 @@ export class PluginBrowser {
   }
   async browser() {
     this.launch??=(async()=>{
-      for(const executablePath of executables){
+      for(const executablePath of browserExecutables()){
         if(!await access(executablePath).then(()=>true,()=>false))continue;
         return chromium.launch({executablePath,headless:true,chromiumSandbox:true,timeout:10000});
       }
-      throw Error('需要安装 Chrome 或 Chromium 才能使用浏览器插件');
+      throw Error(process.platform==='linux'?'需要安装 Chrome 或 Chromium 才能使用浏览器插件':'需要安装 Chrome、Chromium 或 Microsoft Edge 才能使用浏览器插件');
     })();
     try{return await this.launch;}
     catch(error){this.launch=undefined;throw error;}

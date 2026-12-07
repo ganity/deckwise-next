@@ -31,6 +31,45 @@ impl Database {
         seed: &SavedProjectSeed,
         content: &Teaching,
     ) -> Result<CoursewareProject> {
+        self.restore_content(
+            workspace,
+            seed,
+            content,
+            format!("portable-{}", content.project_uuid),
+            || Ok(()),
+        )
+    }
+
+    // An editable import uses the editor document ID and keeps the original package intact.
+    pub fn restore_working_copy(
+        &self,
+        workspace: &str,
+        seed: &SavedProjectSeed,
+        mut content: Teaching,
+        bind_task: impl FnOnce() -> Result<()>,
+    ) -> Result<CoursewareProject> {
+        anyhow::ensure!(
+            seed.project_id.starts_with("office-"),
+            "COURSEWARE_INVALID: expected a working copy"
+        );
+        content.project.project_id.clone_from(&seed.project_id);
+        self.restore_content(
+            workspace,
+            seed,
+            &content,
+            seed.project_id.clone(),
+            bind_task,
+        )
+    }
+
+    fn restore_content(
+        &self,
+        workspace: &str,
+        seed: &SavedProjectSeed,
+        content: &Teaching,
+        project_id: String,
+        bind_task: impl FnOnce() -> Result<()>,
+    ) -> Result<CoursewareProject> {
         content.validate(content.commit_id, &seed.sha256)?;
         let identity = SavedSourceIdentity::parse(&serde_json::to_vec(&content.identity)?)?;
         // Portable content omits private parser diagnostics; all mapping evidence still must match.
@@ -50,7 +89,6 @@ impl Database {
                     .is_some_and(|fresh| identity.same_export(fresh)),
             "COURSEWARE_CONFLICT: portable teaching differs from parsed PPTX"
         );
-        let project_id = format!("portable-{}", content.project_uuid);
         let key = storage_key(workspace, &project_id)?;
         let tx = self.conn.unchecked_transaction()?;
         self.ensure_no_source_adoption(workspace)?;
@@ -69,6 +107,7 @@ impl Database {
                 "COURSEWARE_CONFLICT: local source changed; explicit source review is required"
             );
             // An unchanged copy never overwrites edits acknowledged by this profile.
+            bind_task()?;
             tx.commit()?;
             return Ok(project);
         }
@@ -80,10 +119,15 @@ impl Database {
         let mut project = content.project.clone();
         project.project_id = project_id;
         self.create_courseware_project(workspace, &project)?;
+        let mut bound_identity = content.identity.clone();
+        if project.project_id.starts_with("office-") {
+            bound_identity["diagnostics"] =
+                seed.identity.as_ref().unwrap().value()["diagnostics"].clone();
+        }
         self.kv_set(
             identities::IDENTITY_NAMESPACE,
             &identities::identity_key(workspace, &project.project_id, &seed.sha256)?,
-            &content.identity,
+            &bound_identity,
         )?;
         if let Some(scene) = &content.scene_objects {
             self.restore_portable_scene_objects(workspace, &project, scene)?;
@@ -95,6 +139,7 @@ impl Database {
         // Read through the normal context validator before committing any imported records.
         self.courseware_mapping(workspace, &project)?;
         self.courseware_scene_objects(workspace, &project)?;
+        bind_task()?;
         tx.commit()?;
         Ok(project)
     }
@@ -127,7 +172,9 @@ impl Database {
         let origin: Teaching = serde_json::from_value(origin)?;
         origin.validate(origin.commit_id, &origin.project.source.sha256)?;
         anyhow::ensure!(
-            project.project_id == format!("portable-{}", origin.project_uuid),
+            project.project_id == format!("portable-{}", origin.project_uuid)
+                || (project.project_id.starts_with("office-")
+                    && project.project_id == origin.project.project_id),
             "COURSEWARE_CONFLICT: portable media source changed"
         );
         if project.source.sha256 != origin.project.source.sha256 {

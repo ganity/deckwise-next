@@ -55,7 +55,7 @@ function stripLineRef(path: string): string {
   return path.replace(/:\d+(?::\d+)?$/, "");
 }
 
-function leafName(path: string): string {
+export function leafName(path: string): string {
   const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
   return normalized.slice(normalized.lastIndexOf("/") + 1) || path;
 }
@@ -98,12 +98,12 @@ export function unwrapAtFileRef(text: string): string | null {
   if (!raw || raw.length > 512) return null;
   const quoted = raw.match(AT_QUOTED_RE);
   if (quoted) {
-    const path = stripLineRef(quoted[1]);
+    const path = stripLineRef(quoted[1]).replaceAll("\\", "/");
     return path && isLikelyFilePath(path) ? path : null;
   }
   const unquoted = raw.match(AT_UNQUOTED_RE);
   if (unquoted) {
-    const path = stripLineRef(unquoted[1]);
+    const path = stripLineRef(unquoted[1]).replaceAll("\\", "/");
     return path && isLikelyFilePath(path) ? path : null;
   }
   return null;
@@ -164,12 +164,17 @@ export function toWorkspaceRel(
   if (!path) return null;
   if (path.startsWith("~")) return null;
 
+  path = path.replaceAll("\\", "/");
+  const drive = /^[a-z]:\//i.test(path);
+  if (!drive && /^[a-z]:/i.test(path)) return null;
   let rel: string;
-  if (path.startsWith("/")) {
+  if (drive || path.startsWith("/")) {
     if (!root) return null;
-    const cleanRoot = root.replace(/\/+$/, "");
-    if (path === cleanRoot) return null;
-    if (!path.startsWith(cleanRoot + "/")) return null;
+    const cleanRoot = root.replaceAll("\\", "/").replace(/\/+$/, "");
+    const prefix = path.slice(0, cleanRoot.length + 1);
+    if (drive || path.startsWith("//")) {
+      if (prefix.toLowerCase() !== (cleanRoot + "/").toLowerCase()) return null;
+    } else if (prefix !== cleanRoot + "/") return null;
     rel = path.slice(cleanRoot.length + 1);
   } else if (isDotRelative(path)) {
     const base = (baseDir ?? "").replaceAll("\\", "/").replace(/\/+$/, "");
@@ -196,7 +201,7 @@ export function resolvePreviewTarget(
   const at = unwrapAtFileRef(trimmed);
   if (at) {
     // Scratch/attachment @refs stay absolute so fs/open can contain them.
-    if (at.startsWith("/")) return { kind: "file", path: at };
+    if (at.startsWith("/") || /^[a-z]:\//i.test(at)) return { kind: "file", path: at };
     const rel = toWorkspaceRel(at, root, baseDir);
     return rel ? { kind: "file", path: rel } : null;
   }

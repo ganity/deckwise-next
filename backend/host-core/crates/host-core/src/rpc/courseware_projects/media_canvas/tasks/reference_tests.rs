@@ -49,6 +49,7 @@ impl Fixture {
             kind: "image".into(),
             model: "image-model".into(),
             input: "A bright geometric shape".into(),
+            reference_images: Vec::new(),
             reference_image: None,
         };
         let key = uuid::Uuid::new_v4().to_string();
@@ -516,11 +517,13 @@ async fn canvas_reference_missing_or_corrupt_bytes_block_prepare_begin_and_resol
 }
 
 #[tokio::test]
-async fn canvas_reference_multiple_saved_references_are_rejected_without_dropping_them() {
+async fn canvas_reference_over_four_saved_references_are_rejected_without_dropping_them() {
     let mut f = Fixture::new().await;
-    let mut second = f.reference.clone();
-    second["assetId"] = json!("another-reference");
-    let references = json!([f.reference, second]);
+    let references = json!((0..5).map(|index| {
+        let mut reference = f.reference.clone();
+        reference["assetId"] = json!(format!("reference-{index}"));
+        reference
+    }).collect::<Vec<_>>());
     f.edit_references(references.clone()).await;
     let error = call(
         &f.state,
@@ -529,7 +532,7 @@ async fn canvas_reference_multiple_saved_references_are_rejected_without_droppin
     )
     .await
     .unwrap_err();
-    assert!(error.message.contains("at most one reference"));
+    assert!(error.message.contains("up to four reference images"));
     assert_eq!(f.list(&f.operation()).await["intents"], json!([]));
     let saved = call(&f.state, "courseware.mediaCanvas.get", f.scope.clone())
         .await
@@ -647,4 +650,26 @@ async fn canvas_reference_begin_rechecks_task_eligibility_but_retains_prepared_s
         .await
         .is_ok());
     }
+}
+
+#[tokio::test]
+async fn generated_canvas_reference_for_creative_session_is_stored_per_intent() {
+    let mut f = Fixture::new().await;
+    f.state.lock().await.db.kv_delete(super::super::TASK_NAMESPACE, f.scope["sessionId"].as_str().unwrap()).unwrap();
+    call(&f.state, "courseware.mediaCanvas.creative.bind",
+        json!({"sessionId":f.scope["sessionId"],"teamProjectId":null})).await.unwrap();
+    let archived = f.archive_generated_reference().await;
+    assert_eq!(f.list(&f.operation()).await["intents"], json!([]));
+
+    let mut reopened = AppState::open(f.dir.path()).unwrap();
+    reopened.handshook = true;
+    f.state = Arc::new(Mutex::new(reopened));
+    let prepared = call(&f.state, "courseware.mediaCanvas.image.prepare", f.prepare()).await.unwrap();
+    assert_eq!(
+        prepared["intent"]["request"]["referenceImage"]["sha256"],
+        archived["intent"]["asset"]["sha256"]
+    );
+    let mut other = f.operation();
+    other["principalKey"] = json!("b".repeat(64));
+    assert!(call(&f.state, "courseware.mediaCanvas.image.get", other).await.is_err());
 }

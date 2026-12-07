@@ -1,4 +1,5 @@
 //! Host-owned temporary PPTX parsing jobs. Adoption into a project is separate.
+use crate::workspace::simple_canonicalize;
 use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -15,7 +16,8 @@ mod classroom_source;
 pub mod identity;
 mod narration;
 mod online_source_review;
-#[cfg(target_os = "linux")]
+mod commit_directory;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod project_commit;
 pub use online_source_review::{
     ResolveRequest as OnlineSourceResolveRequest, Target as OnlineSourceReviewTarget,
@@ -89,9 +91,13 @@ impl Parser {
         if self.job.is_some() {
             bail!("Release the existing courseware job before starting another");
         }
-        let project_workspace = workspace.canonicalize()?;
-        if !cfg!(target_os = "linux") || !cfg!(target_arch = "x86_64") {
-            bail!("PPTX worker is currently verified only on Linux x64");
+        let project_workspace = simple_canonicalize(workspace)?;
+        if !cfg!(any(
+            target_os = "windows",
+            target_os = "macos",
+            all(target_os = "linux", target_arch = "x86_64")
+        )) {
+            bail!("PPTX worker is unavailable on this platform");
         }
         let node = configured_file("DECKWISE_PPTX_NODE")?;
         let worker = configured_file("DECKWISE_PPTX_WORKER")?;
@@ -192,7 +198,7 @@ impl Parser {
 
     pub fn saved_project_seed(&self, id: &str, workspace: &Path) -> Result<SavedProjectSeed> {
         let job = self.get(id)?;
-        if job.workspace != workspace.canonicalize()? {
+        if job.workspace != simple_canonicalize(workspace)? {
             bail!("COURSEWARE_INVALID: parser belongs to another workspace");
         }
         let status = self.status(id)?;
@@ -245,7 +251,7 @@ impl Parser {
         anyhow::ensure!(
             !project_uuid.is_nil()
                 && source_path.is_absolute()
-                && source_path.starts_with(workspace.canonicalize()?),
+                && source_path.starts_with(simple_canonicalize(workspace)?),
             "COURSEWARE_INVALID: missing portable project UUID"
         );
         let job = self.job.as_mut().unwrap();
@@ -263,7 +269,7 @@ impl Parser {
     pub fn restored_source_path(&self, id: &str, workspace: &Path) -> Result<Option<&Path>> {
         let job = self.get(id)?;
         anyhow::ensure!(
-            job.workspace == workspace.canonicalize()?,
+            job.workspace == simple_canonicalize(workspace)?,
             "COURSEWARE_INVALID: parser belongs to another workspace"
         );
         Ok(job
@@ -279,7 +285,7 @@ impl Parser {
     ) -> Result<(source_candidates::ParsedOutput, Vec<u8>)> {
         use sha2::{Digest, Sha256};
         let job = self.get(id)?;
-        if job.workspace != workspace.canonicalize()? {
+        if job.workspace != simple_canonicalize(workspace)? {
             bail!("COURSEWARE_INVALID: parser belongs to another workspace");
         }
         let status = self.status(id)?;
@@ -387,10 +393,15 @@ fn configured_file(key: &str) -> Result<PathBuf> {
 fn open_source(workspace: &Path, input: &Path) -> Result<Source> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = options.open(input)?;
     let metadata = file.metadata()?;
@@ -403,6 +414,23 @@ fn open_source(workspace: &Path, input: &Path) -> Result<Source> {
         let actual = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
         crate::workspace::resolve_in_workspace(workspace, &actual.to_string_lossy())
             .map_err(|error| anyhow!(error))?;
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes()
+                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                != 0
+            {
+                bail!("Invalid PPTX source");
+            }
+        }
+        // Validate the opened handle so a parent directory swap cannot redirect the read.
+        if !process::opened_path(&file)?.starts_with(workspace.canonicalize()?) {
+            bail!("PPTX source is outside the workspace");
+        }
     }
     Ok(Source {
         file,
@@ -449,12 +477,21 @@ async fn run_worker(
     if *cancel.borrow() {
         bail!("PPTX parsing canceled");
     }
-    let mut child = Command::new(node)
+    let mut command = Command::new(node);
+    command
         .arg(worker)
         .arg(&input)
         .arg(&output)
         .current_dir(directory)
-        .env_clear()
+        .env_clear();
+    #[cfg(windows)]
+    {
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
+    }
+    let mut child = command
         .env("ELECTRON_RUN_AS_NODE", "1")
         .env("LANG", "C.UTF-8")
         .stdin(Stdio::null())
@@ -594,6 +631,7 @@ fn check_output_budget(directory: &Path, limit: u64) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn resident_bytes(status: &str) -> Result<u64> {
     ["VmRSS:", "VmHWM:"]
         .into_iter()
@@ -618,9 +656,10 @@ fn resident_bytes(status: &str) -> Result<u64> {
 
 async fn monitor_worker(pid: u32, output: &Path, limits: WorkerLimits) -> Result<()> {
     loop {
-        // shortcut: sampled Linux RSS/output can overshoot between checks; use a delegated
+        // shortcut: sampled RSS/output can overshoot between checks; use a delegated
         // cgroup/filesystem quota when an installer can provide a true kernel-enforced ceiling.
         tokio::time::sleep(Duration::from_millis(100)).await;
+        #[cfg(target_os = "linux")]
         match tokio::fs::read_to_string(format!("/proc/{pid}/status")).await {
             Ok(status) => {
                 // A zombie has no VmRSS; child.wait() owns its reaping.
@@ -634,6 +673,10 @@ async fn monitor_worker(pid: u32, output: &Path, limits: WorkerLimits) -> Result
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if process::worker_rss(pid)? > limits.rss_bytes {
+            bail!("PPTX_MEMORY_LIMIT: Worker resident memory exceeds the local limit");
         }
         check_output_budget(output, limits.output_bytes)?;
     }

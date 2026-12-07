@@ -61,7 +61,7 @@ try {
       process.env.PATH = originalPath;
     }
   }
-  app = await startServer({ port: smoke ? 0 : 8795, directory, installRoot, windowsUpdate });
+  app = await startServer({ port: 0, directory, installRoot, windowsUpdate });
   if (smoke) {
     const { devDependencies } = createRequire(import.meta.url)('./package.json');
     assert.equal(process.versions.bun, devDependencies.bun, 'Packaged Bun version mismatch');
@@ -87,7 +87,7 @@ try {
       assert(response.ok, route + ' ' + JSON.stringify(data));
       return data;
     };
-    const { project } = await post('/api/project/create', { name: 'Package check' });
+    const { project } = await post('/api/project/create', { name: '安装包验证 Package check' });
     const { session: { id: sessionId } } = await post('/api/session/create', { projectPath: project.path, taskType: 'import' });
     const checkPython = async args => {
       const { stdout } = await promisify(execFile)(pythonCommand, args);
@@ -105,33 +105,32 @@ try {
     await cp(join(root, 'fixtures/ordinary-courseware'), project.path, { recursive: true });
     const pptScripts = join(root, '.tools/ppt-master/scripts');
     await checkPython([join(pptScripts, 'svg_quality_checker.py'), project.path, '--canonical-authoring', '--stage', 'final', '--json']);
-    const exported = join(project.path, 'smoke.pptx');
+    const exported = join(project.path, '测试课件 smoke.pptx');
     await checkPython([join(pptScripts, 'svg_to_pptx.py'), project.path, '-o', exported]);
-    if (process.platform === 'linux' && process.arch === 'x64') {
-      const { jobId } = await post('/api/import', { sessionId, path: exported });
-      const deadline = Date.now() + 90_000;
-      let job;
-      do {
-        assert(Date.now() < deadline, 'Packaged PPTX worker timed out');
-        await new Promise(resolve => setTimeout(resolve, 100));
-        job = await post('/api/import/status', { jobId });
-      } while (job.status === 'RUNNING');
-      assert.equal(job.status, 'SUCCEEDED', JSON.stringify(job));
-      await post('/api/import/open', { sessionId, jobId });
-      const editor = await post('/api/editor/open', { sessionId });
-      assert((await fetch(editor.url)).ok, 'Packaged editor could not open the imported file');
-    } else {
-      // The Host's resource-limited import endpoint currently supports Linux x64.
-      const output = join(directory, 'worker-output');
-      await promisify(execFile)(process.execPath, [worker, exported, output], { timeout: 90_000 });
-      const report = JSON.parse(await readFile(join(output, 'result.json'), 'utf8'));
-      const ir = JSON.parse(await readFile(join(output, 'slide-ir.json'), 'utf8'));
-      assert(report.status === 'PARSED' && ir.pages.length > 0, 'Packaged PPTX worker returned no slides');
-      assert.equal(report.sourceSha256, createHash('sha256').update(await readFile(exported)).digest('hex'));
-      console.log(`Bundled PPTX worker parsed ${ir.pages.length} slides`);
-    }
+    const { jobId } = await post('/api/import', { sessionId, path: exported });
+    const deadline = Date.now() + 90_000;
+    let job;
+    do {
+      assert(Date.now() < deadline, 'Packaged PPTX worker timed out');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      job = await post('/api/import/status', { jobId });
+    } while (job.status === 'RUNNING');
+    assert.equal(job.status, 'SUCCEEDED', JSON.stringify(job));
+    assert(job.pages > 0, 'Imported courseware has no slides');
+    assert.equal(job.summary.sourceSha256, createHash('sha256').update(await readFile(exported)).digest('hex'));
+    const preview=await post('/api/attachments/preview',{sessionId,path:exported,action:'file',officeViewer:true});
+    assert.equal(preview.kind,'officeViewer');
+    assert((await fetch(preview.url)).ok,'Packaged WiseOffice viewer unavailable');
+    const source=await fetch(new URL('/attachment?token='+preview.token,preview.url));
+    assert(source.ok && createHash('sha256').update(new Uint8Array(await source.arrayBuffer())).digest('hex')===job.summary.sourceSha256);
+    await post('/api/attachments/preview/close',{token:preview.token});
+    await post('/api/import/open', { sessionId, jobId });
+    const editor = await post('/api/editor/open', { sessionId });
+    assert((await fetch(editor.url)).ok, 'Packaged editor could not open the imported file');
   } else {
-    const ui = spawn(executable, [], { cwd: dirname(executable), stdio: 'inherit' });
+    console.log('DeckWise Host ready at '+app.url);
+    const ui = spawn(executable, [], { cwd: dirname(executable), stdio: 'inherit',
+      env:{...process.env,DECKWISE_NEXT_PORT:new URL(app.url).port} });
     const stop = () => ui.kill();
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);

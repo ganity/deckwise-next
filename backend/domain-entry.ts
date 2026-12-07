@@ -43,7 +43,7 @@ export { presentationSourceReview, presentationSourceFingerprint } from './vendo
 export { writeSavedAssessmentClassroom } from './vendor/main/courseware-classroom-save';
 export { CoursewareNativeSave } from './vendor/main/courseware-native-save';
 export { adoptionRevision, readLiveSource, sourceHash, installSourceCandidate } from './vendor/main/courseware-source-files';
-export { jobIdFor, replaceSourceFile } from './vendor/main/ppt-editor-files';
+export { jobIdFor, publishNewFile, replaceSourceFile } from './vendor/main/ppt-editor-files';
 export { BUILTIN_SKILL_CATALOG, BUILTIN_MCP_CATALOG, DEFAULT_MARKET_SOURCE, validateSkillCatalogFile, validateMcpCatalogFile, resolveCatalogEntry, assembleSkillInstall } from '@pi-desktop/shared';
 export { createPptEditorTools } from './vendor/agent-runtime/ppt-editor-tools';
 export { CoursewareCanvasImages } from './vendor/main/courseware-canvas-images';
@@ -117,3 +117,6 @@ export { CoursewareOnlineClientsWorker } from './vendor/main/courseware-online-c
 export { coursewareOnlineDeployment } from './vendor/main/courseware-online-deployment';
 
 export { pptxPackage } from '../renderer/vendor/packages/courseware-runtime/src/authoring/page-pptx-candidate';
+export { assertPptxZipWithinLimits } from '../renderer/vendor/packages/courseware-runtime/src/conversion/lib/import/pptx/pptx-zip-package';
+
+export { videoRequestHash } from './vendor/main/courseware-video-media';

@@ -1,15 +1,15 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { coursewareMediaSubmissionProject, isCoursewareMediaPermissionRefusal } from "./courseware-media-scope";
 import { isCoursewareTaskRef, type CoursewareCanvasImageView, type CoursewareCanvasImageQuoteView,
   type CoursewareCanvasImagePreview, type CoursewareCanvasImageReferencePreview, type CoursewareSceneImageAsset, type CoursewareTaskRef } from "@pi-desktop/shared";
 import type { DesktopAuthSession } from "./auth-session";
-import type { CoursewareImageQuote, CoursewareImageRequest, CoursewareImageTask } from "./courseware-media";
+import { requestHash, type CoursewareImageQuote, type CoursewareImageRequestMetadata, type CoursewareImageTask } from "./courseware-media";
 import { isSceneImageAsset, readSceneImageAsset, verifySceneImageAsset } from "./courseware-scene-image-assets";
 
 type Host = { call<T>(method: string, params: unknown): Promise<T> };
 type Journal = { current: boolean; intent: {
   intentId: string; draft: CoursewareCanvasImageView["draft"];
-  request: Omit<CoursewareImageRequest, "referenceImage"> & { referenceImage?: Omit<NonNullable<CoursewareImageRequest["referenceImage"]>, "bytesBase64"> };
+  request: CoursewareImageRequestMetadata;
   idempotencyKey: string; requestHash: string; phase: "prepared" | "submission-unknown" | "submitted" | "rejected"; taskRef: CoursewareTaskRef | null;
   submissionScope?: unknown;
   asset?: (CoursewareSceneImageAsset & { taskRef: CoursewareTaskRef }) | null;
@@ -25,26 +25,25 @@ function input(value: unknown, fields: string[] = []): Record<string, string> {
     throw new Error("COURSEWARE_CANVAS_IMAGE_INVALID_REQUEST");
   return { ...value } as Record<string, string>;
 }
-function requestHash(request: Journal["intent"]["request"]): string {
-  const fields: Array<string | null> = [request.kind, request.model, request.input, null];
-  if (request.referenceImage) fields.push(request.referenceImage.sha256, request.referenceImage.mimeType, String(request.referenceImage.byteLength));
-  if (request.parameters) fields.push(JSON.stringify(request.parameters, Object.keys(request.parameters).sort()));
-  return createHash("sha256").update(fields.reduce<string>((text, value) => `${text}:${value === null ? -1 : value.length}:${value ?? ""}`, "courseware-media-v1")).digest("hex");
-}
+const references = (request: CoursewareImageRequestMetadata) =>
+  request.referenceImages ?? (request.referenceImage ? [request.referenceImage] : []);
 function checked(value: Journal, expectedId?: string): Journal {
   const intent = value?.intent, draft = intent?.draft, request = intent?.request;
-  const ref = request?.referenceImage;
+  const refs = request ? references(request) : [];
   if (typeof value?.current !== "boolean" || !intent || !id(intent.intentId) || expectedId !== undefined && intent.intentId !== expectedId ||
       !draft || typeof draft.id !== "string" || !draft.id.trim() || draft.id.length > 160 || draft.kind !== "image" ||
       !Number.isSafeInteger(draft.revision) || draft.revision < 0 || typeof draft.title !== "string" || !draft.title.trim() || draft.title.length > 160 ||
-      !Array.isArray(draft.references) || draft.references.length > 1 ||
+      !Array.isArray(draft.references) || draft.references.length > 4 ||
       request?.kind !== "image" || !id(request.model) || typeof request.input !== "string" || !request.input.trim() || request.input.length > 4000 || request.input !== draft.prompt ||
       Buffer.from(request.input, "utf8").toString("utf8") !== request.input ||
       draft.references.some(reference => !reference || typeof reference.assetId !== "string" || !reference.assetId.trim() || reference.assetId.length > 512 ||
         !hash(reference.revision) || typeof reference.label !== "string" || !reference.label.trim() || reference.label.length > 512) ||
-      !!ref !== (draft.references.length === 1) || ref && (!object(ref) || Object.keys(ref).sort().join(",") !== "byteLength,mimeType,sha256" ||
+      !Array.isArray(refs) || refs.length !== draft.references.length ||
+      request.referenceImages !== undefined && (request.referenceImage !== undefined || refs.length < 2) ||
+      Array.from(refs).some((ref, index) => !object(ref) || Object.keys(ref).sort().join(",") !== "byteLength,mimeType,sha256" ||
         !hash(ref.sha256) || !["image/png", "image/jpeg"].includes(ref.mimeType) || !Number.isSafeInteger(ref.byteLength) ||
-        ref.byteLength < 1 || ref.byteLength > 8 * 1024 * 1024 || ref.sha256 !== draft.references[0].revision) ||
+        ref.byteLength < 1 || ref.byteLength > 8 * 1024 * 1024 || ref.sha256 !== draft.references[index].revision) ||
+      refs.reduce((sum, ref) => sum + ref.byteLength, 0) > 12 * 1024 * 1024 ||
       !/^[a-f0-9-]{36}$/u.test(intent.idempotencyKey) || !hash(intent.requestHash) || intent.requestHash !== requestHash(request) ||
       !["prepared", "submission-unknown", "submitted", "rejected"].includes(intent.phase) || (intent.phase === "submitted") !== (intent.taskRef !== null) ||
       intent.taskRef !== null && (!isCoursewareTaskRef(intent.taskRef) || intent.taskRef.idempotencyKey !== intent.idempotencyKey || intent.taskRef.requestHash !== intent.requestHash) ||
@@ -88,7 +87,7 @@ export class CoursewareCanvasImages {
   async models(value: unknown) {
     const c = await this.context(input(value));
     const models = await this.auth.coursewareMedia.getImageModels(); c.assertCurrent();
-    return models.map(({ model, supportsReferenceImage }) => ({ model, supportsReferenceImage: supportsReferenceImage === true }));
+    return models.map(({ model, displayName, supportsReferenceImage }) => ({ model, displayName, supportsReferenceImage: supportsReferenceImage === true }));
   }
 
   async prepare(value: unknown): Promise<CanvasImageTaskView> {
@@ -114,32 +113,39 @@ export class CoursewareCanvasImages {
   }
 
   private async reference(c: Awaited<ReturnType<CoursewareCanvasImages["context"]>>, journal: Journal) {
-    const ref = journal.intent.request.referenceImage;
-    if (!ref) return;
+    const refs = references(journal.intent.request);
+    if (!refs.length) return;
     const models = await this.auth.coursewareMedia.getImageModels(); c.assertCurrent();
     if (!models.some(model => model.model === journal.intent.request.model && model.supportsReferenceImage === true))
       throw new Error("COURSEWARE_CANVAS_IMAGE_REFERENCE_UNSUPPORTED");
-    const resolved = await c.host.call<{ reference: unknown }>("courseware.mediaCanvas.image.reference", c.scope); c.assertCurrent();
-    if (JSON.stringify(resolved.reference) !== JSON.stringify(ref)) throw new Error("COURSEWARE_CANVAS_IMAGE_REFERENCE_CHANGED");
+    for (const [index, ref] of refs.entries()) {
+      const resolved = await this.resolveReference(c, index);
+      if (JSON.stringify(resolved.reference) !== JSON.stringify(ref)) throw new Error("COURSEWARE_CANVAS_IMAGE_REFERENCE_CHANGED");
+    }
   }
 
-  private async readReference(c: Awaited<ReturnType<CoursewareCanvasImages["context"]>>, journal: Journal) {
-    const ref = journal.intent.request.referenceImage;
-    if (!ref) throw new Error("COURSEWARE_CANVAS_IMAGE_REFERENCE_REQUIRED");
+  private async resolveReference(c: Awaited<ReturnType<CoursewareCanvasImages["context"]>>, index: number) {
     c.assertCurrent();
-    const saved = await c.host.call<{ reference: unknown; path: unknown; asset: unknown }>("courseware.mediaCanvas.image.reference", c.scope); c.assertCurrent();
+    const saved = await c.host.call<{ reference: unknown; path: unknown; asset: unknown }>("courseware.mediaCanvas.image.reference",
+      index === 0 ? c.scope : { ...c.scope, referenceIndex: index }); c.assertCurrent();
+    return saved;
+  }
+
+  private async readReference(c: Awaited<ReturnType<CoursewareCanvasImages["context"]>>, journal: Journal, index = 0) {
+    const ref = references(journal.intent.request)[index];
+    if (!ref) throw new Error("COURSEWARE_CANVAS_IMAGE_REFERENCE_REQUIRED");
+    const saved = await this.resolveReference(c, index);
     if (JSON.stringify(saved.reference) !== JSON.stringify(ref) || !isSceneImageAsset(saved.asset) || saved.asset.sha256 !== ref.sha256 ||
         saved.asset.mimeType !== ref.mimeType || saved.asset.byteLength !== ref.byteLength) throw new Error("COURSEWARE_CANVAS_IMAGE_REFERENCE_CHANGED");
     const bytes = await readSceneImageAsset(saved.path, saved.asset); c.assertCurrent();
-    return bytes;
+    return { ...ref, bytesBase64: bytes.toString("base64") };
   }
 
   async referencePreview(value: unknown): Promise<CoursewareCanvasImageReferencePreview> {
     const p = input(value, ["intentId"]), c = await this.context(p);
     const journal = checked(await c.host.call<Journal>("courseware.mediaCanvas.image.get", c.scope), p.intentId); c.assertCurrent();
-    const bytes = await this.readReference(c, journal); c.assertCurrent();
-    const ref = journal.intent.request.referenceImage!;
-    return { intentId: p.intentId, reference: { ...journal.intent.draft.references[0] }, dataUrl: `data:${ref.mimeType};base64,${bytes.toString("base64")}` };
+    const ref = await this.readReference(c, journal); c.assertCurrent();
+    return { intentId: p.intentId, reference: { ...journal.intent.draft.references[0] }, dataUrl: `data:${ref.mimeType};base64,${ref.bytesBase64}` };
   }
 
   async quote(value: unknown): Promise<CanvasImageQuoteView> {
@@ -171,11 +177,9 @@ export class CoursewareCanvasImages {
       if (!offer || offer.scope !== key || offer.hash !== journal.intent.requestHash || Date.parse(offer.quote.expiresAt) <= Date.now())
         throw new Error("COURSEWARE_CANVAS_IMAGE_QUOTE_REQUIRED");
       await this.reference(c, journal);
-      let referenceImage: CoursewareImageRequest["referenceImage"];
-      if (journal.intent.request.referenceImage) {
-        const bytes = await this.readReference(c, journal); c.assertCurrent();
-        const ref = journal.intent.request.referenceImage;
-        referenceImage = { ...ref, bytesBase64: bytes.toString("base64") };
+      const refs = [];
+      for (const index of references(journal.intent.request).keys()) {
+        refs.push(await this.readReference(c, journal, index)); c.assertCurrent();
       }
       this.quotes.delete(p.quoteId);
       let begun = journal, teamProjectId: string | undefined;
@@ -193,7 +197,7 @@ export class CoursewareCanvasImages {
         task = await this.auth.coursewareMedia.submitConfirmedImage(journal.intent.idempotencyKey,
           { kind: "image", model: journal.intent.request.model, input: journal.intent.request.input,
             ...(journal.intent.request.parameters ? { parameters: journal.intent.request.parameters } : {}),
-            ...(referenceImage ? { referenceImage } : {}) }, offer.quote, undefined, undefined, async () => { c.assertCurrent(); await this.reference(c, journal); c.assertCurrent(); }, admit);
+            ...(refs.length > 1 ? { referenceImages: refs } : refs.length ? { referenceImage: refs[0] } : {}) }, offer.quote, undefined, undefined, async () => { c.assertCurrent(); await this.reference(c, journal); c.assertCurrent(); }, admit, true);
       } catch (failure) {
         if (begun.intent.phase !== "submission-unknown" || !isCoursewareMediaPermissionRefusal(failure, teamProjectId)) throw failure;
         const rejected = checked(await c.host.call<Journal>("courseware.mediaCanvas.image.reject", { ...c.scope,
@@ -207,6 +211,18 @@ export class CoursewareCanvasImages {
       const bound = await this.bind(c, begun, task); c.assertCurrent();
       return view(bound, task);
     } finally { this.submitting.delete(key); }
+  }
+
+  async local(value: unknown): Promise<CanvasImageTaskView | null> {
+    const p = input(value, ["intentId"]), c = await this.context(p);
+    try {
+      const journal = checked(await c.host.call<Journal>("courseware.mediaCanvas.image.get", c.scope), p.intentId);
+      c.assertCurrent();
+      return view(journal);
+    } catch (error) {
+      if (object(error) && error.errorCode === "COURSEWARE_NOT_FOUND") return null;
+      throw error;
+    }
   }
 
   async status(value: unknown): Promise<CanvasImageTaskView> {
@@ -236,7 +252,7 @@ export class CoursewareCanvasImages {
         const { task, bytes } = await this.auth.coursewareMedia.downloadImage(taskRef); c.assertCurrent();
         if (task.kind !== "image" || task.taskId !== taskRef.taskId || task.idempotencyKey !== journal.intent.idempotencyKey ||
             task.requestHash !== journal.intent.requestHash || task.model !== journal.intent.request.model ||
-            task.state !== "ready" || task.feeState !== "settled" || !task.assetRef)
+            task.state !== "ready" || !task.assetRef)
           throw new Error("COURSEWARE_CANVAS_IMAGE_INVALID_TASK");
         const a = task.assetRef, asset = { taskRef, sha256: a.sha256, mimeType: a.mime,
           byteLength: a.byteLength, width: a.width, height: a.height };

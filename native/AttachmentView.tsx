@@ -1,10 +1,11 @@
+import {leafName} from '../renderer/vendor/apps/desktop/src/lib/chat-links';
 import {computed,effect,Image,signal,View} from 'nsh';
 import {Button} from 'nsh/base';
 import {Text} from './Typography';
 import {OriginalIcon} from '../DeckWiseIcon';
 import {host} from './api';
 export type FileTarget={path:string;name:string;kind?:string;mimeType?:string};
-export const attachmentTarget=(file:FileTarget|string):FileTarget=>typeof file==='string'?{path:file,name:file.split('/').pop()??'附件'}:file;
+export const attachmentTarget=(file:FileTarget|string):FileTarget=>typeof file==='string'?{path:file,name:leafName(file)||'附件'}:file;
 export function AttachmentView(props:{file:FileTarget;sessionId?:string;compact?:boolean;maxSize?:number;onOpen?:()=>void}){
  const src=signal(''),size=signal({width:0,height:0});
  const source=computed(()=>JSON.stringify({path:props.file.path,mimeType:props.file.mimeType,kind:props.file.kind,sessionId:props.sessionId}));

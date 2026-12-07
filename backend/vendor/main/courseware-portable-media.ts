@@ -74,9 +74,12 @@ export class CoursewarePortableMedia {
 
   async preview(value: unknown, kind: "speech" | "clip"): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
     const { context, input } = await this.context(value, true);
-    if (!context.projectId.startsWith("portable-")) return null;
     const action = context.project.pages.find(page => page.pageId === context.pageId)?.actions.find(action => action.id === input.actionId);
-    if (!action || !(kind === "speech" ? action.type === "speech" : kind === "clip" && ["audio_clip", "video_clip"].includes(String(action.type)))) throw invalid();
+    if (!action || !(kind === "speech" ? action.type === "speech" : kind === "clip" && ["audio_clip", "video_clip"].includes(String(action.type)))) {
+      if (context.projectId.startsWith("portable-")) throw invalid();
+      return null;
+    }
+    if (typeof assetId(action) !== "string") return null;
     const media = await this.stored(context, context.pageId, action);
     if (!media) return null;
     return { bytes: new Uint8Array(await this.read(context, media)), mimeType: media.asset.mimeType };
@@ -84,7 +87,6 @@ export class CoursewarePortableMedia {
 
   async snapshotAssets(value: unknown): Promise<LocalSnapshotAsset[]> {
     const { context } = await this.context(value, false);
-    if (!context.projectId.startsWith("portable-")) return [];
     const assets = new Map<string, Stored>(), unavailable = new Set<string>();
     let total = 0;
     for (const page of context.project.pages) for (const action of page.actions) {

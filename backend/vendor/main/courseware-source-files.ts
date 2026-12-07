@@ -3,12 +3,14 @@ import { promises as fs } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { resolveRealOpenablePath, resolveRealPathForCreateWithinRoot } from "./fs-panel";
 import { validateOfficeBytes } from "./office-file";
-import { jobIdFor, listRevisions, publishRevision } from "./ppt-editor-files";
+import { jobIdFor, listRevisions, publishNewFile, publishRevision } from "./ppt-editor-files";
 
 export const sourceHash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 export async function syncPath(path: string): Promise<void> {
-  const file = await fs.open(path, "r");
+  // Windows flushes writable file handles and cannot fsync a directory this way.
+  if (process.platform === "win32" && (await fs.stat(path)).isDirectory()) return;
+  const file = await fs.open(path, process.platform === "win32" ? "r+" : "r");
   try { await file.sync(); } finally { await file.close(); }
 }
 
@@ -34,7 +36,7 @@ export async function restoreMissingSource(workspace: string, path: string, adop
   try { await fs.lstat(path); return; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   const original = join(directoryFor(path, adoptionId), "original.pptx");
   if (sourceHash(await readLiveSource(workspace, original)) !== originalHash) throw new Error("Original adoption backup changed; preserve all versions");
-  try { await fs.link(original, path); }
+  try { await publishNewFile(original, path); await syncPath(path); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   await syncPath(dirname(path));
 }
@@ -59,8 +61,8 @@ export async function installSourceCandidate(workspace: string, path: string, ad
     await fs.rename(path, original);
     await syncPath(original); await syncPath(directory); await syncPath(dirname(path));
     if (sourceHash(await readLiveSource(workspace, original)) !== originalHash) throw new Error("Live source changed during adoption; both versions retained");
-    // link is exclusive: a file created by an external writer is never replaced.
-    await fs.link(staged, path);
+    await publishNewFile(staged, path);
+    await syncPath(path);
     await syncPath(dirname(path));
   } catch (error) {
     try { await restoreMissingSource(workspace, path, adoptionId, originalHash); }

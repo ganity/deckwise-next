@@ -419,15 +419,23 @@ test('new project can start from several folders or Git',async()=>{
 });
 
 test('account settings display the signed-in education profile',async()=>{
- let signedOut=false;
+ let signedOut=false,balanceUnavailable=false;
  const app=await open('./App.tsx',{width:1200,height:800,network:{
   [base+'/api/bootstrap']:{body:{...bootstrap,auth:{...authenticated,profile:{...authenticated.profile,userName:'林老师',tenantName:'示例学校'}}}},
   ['POST '+base+'/api/rpc']:{body:{}},
+  [base+'/api/billing/balance']:()=>balanceUnavailable
+    ?{status:503,body:{error:'余额暂时不可用'}}
+    :{body:{balancePoints:-1.25,asOf:'2026-12-07T00:00:00Z'}},
   ['POST '+base+'/api/auth/logout']:()=>{signedOut=true;return {body:{status:'signedOut'}};},
   ['POST '+base+'/api/auth/start']:{body:{status:'signedOut',message:'请刷新二维码'}},
  }});
  await app.waitFor('label:设置');await app.press('label:设置');await app.press('label:账户');
  await app.waitFor('text:林老师');await app.waitFor('text:示例学校');await app.waitFor('text:管理员');await app.waitFor('text:教育版');await app.waitFor('label:退出登录');
+ await app.waitFor('text:-1.25 积分');
+ balanceUnavailable=true;
+ await app.press('label:刷新余额');
+ await app.waitUntil(()=>app.texts().some(text=>text.startsWith('查询失败 · 上次更新')));
+ expect(app.shows('text:-1.25 积分')).toBe(true);
  await app.press('label:退出登录');await app.waitFor('id:auth-gate');expect(signedOut).toBe(true);
  expect(app.shows('id:settings-content')).toBe(false);
  await app.waitUntil(()=>app.requests().some(request=>request.url.endsWith('/api/auth/start')));
@@ -817,13 +825,114 @@ test('each add tool action creates an independent launcher tab',async()=>{
  await app.press('label:切换到 新工具');await app.press('label:文件');await app.waitFor('label:关闭 新工具',{state:'gone'});expect(app.count('label:关闭 文件')).toBe(1);
 });
 
-test('native media canvas draws draggable nodes and saves their positions',async()=>{
- let saved:any;let canvas={projectId:'canvas:native-session',revision:'r1',document:{version:1,projectId:'canvas:native-session',revision:1,viewport:{x:0,y:0,zoom:1},drafts:[{id:'draft-1',revision:1,kind:'image',title:'拖动图片草稿',prompt:'课堂封面',references:[],x:40,y:40}]}};
- const app=await open('./App.tsx',{width:1440,height:1000,network:{[base+'/api/bootstrap']:{body:bootstrap},['POST '+base+'/api/editor/close']:{body:{closed:true}},['POST '+base+'/api/rpc']:{body:{}},[base+'/api/chat/state?id=native-session']:{body:{entries:[],busy:false,model:{mode:'managed',modelId:'real'},session,editor:{}}},['POST '+base+'/api/canvas']:request=>{const input=JSON.parse(request.body??'{}');if(input.action==='set'){saved=input.args;canvas={...canvas,document:saved.document,revision:'r2'};}return {body:canvas};}}});
- await app.waitFor('id:home-hero');await app.press('label:八页正文课件');await app.waitFor('text:DeckWise AI · real');await app.press('label:展开工作面板');await app.press('label:添加工具');await app.press('label:媒体画布');
- await app.waitFor('label:画布草稿 拖动图片草稿');await app.drag('label:画布草稿 拖动图片草稿',{x:100,y:60});await app.waitUntil(()=>!!saved);
- expect(saved.expectedRevision).toBe('r1');expect(saved.document.drafts[0].x).toBe(140);expect(saved.document.drafts[0].y).toBe(100);
- await app.screenshot('.tools/results/native-canvas.png');
+test('native generation page selects library images, inserts media mentions, and switches modes',async()=>{
+ const saved:any[]=[], submitted:Record<string,any>={};
+ const projectId='canvas:native-session';
+ let canvas={projectId,revision:'r1',document:{version:1,projectId,revision:1,viewport:{x:0,y:0,zoom:1},drafts:[]}};
+ const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8UZnKwMDAxMDAwMDAAAAWxQHa17gv5wAAAABJRU5ErkJggg==';
+ const refs=[
+  {kind:'image',assetId:'canvas-upload:image',revision:'image',label:'角色正面.png',byteLength:500,preview:image},
+  {kind:'video',assetId:'canvas-upload:video',revision:'video',label:'动作示范.mp4',durationMs:2010,byteLength:1200},
+  {kind:'audio',assetId:'canvas-upload:audio',revision:'audio',label:'配音.mp3',durationMs:3000,byteLength:700},
+ ];
+ const rear={...refs[0],assetId:'canvas-upload:rear',revision:'rear',label:'角色背面.png'};
+ const importedPaths=['角色正面.png','动作示范.mp4','配音.mp3'];
+ const app=await open('./App.tsx',{width:1440,height:960,network:{
+  [base+'/api/bootstrap']:{body:bootstrap},['POST '+base+'/api/editor/close']:{body:{closed:true}},
+  ['POST '+base+'/api/rpc']:{body:{}},[base+'/api/chat/state?id=native-session']:{body:{entries:[],busy:false,model:{mode:'managed',modelId:'real'},session,editor:{}}},
+  ['POST '+base+'/api/canvas/media']:req=>{
+   const {action,args}=JSON.parse(req.body??'{}');
+   if(action==='models')return {body:[{model:'seedream',supportsReferenceImage:true}]};
+   if(action==='prepare')return {body:{intentId:args.intentId}};
+   if(action==='quote')return {body:{quoteId:'image-offer',maxPoints:3}};
+   if(action==='submitConfirmed'){submitted.image=args;return {body:{intentId:args.intentId,phase:'submitted'}};}
+   return {body:[]};
+  },
+  ['POST '+base+'/api/canvas/video']:req=>{
+   const {action,args}=JSON.parse(req.body??'{}');
+   if(action==='models')return {body:[
+    {model:'seedance-2-5',supportsMultimodalReference:true},
+    {model:'mxapi-seedance2-5',supportsVideoEdit:true},
+   ]};
+   if(action==='list'&&submitted.video)return {body:[{state:'ready',key:submitted.video.key,title:'原视频'}]};
+   if(action==='generatedReference')return {body:{assetId:'canvas-video:'+args.key,revision:'gw-source',label:'原视频',kind:'video'}};
+   if(action==='reference')return {body:[...refs,rear].find(ref=>args.path.endsWith(ref.label))};
+   if(action==='quote'){
+    expect(args.referenceVideoSeconds).toBe(args.operation==='edit'?0:3);
+    return {body:{maxPoints:25}};
+   }
+   if(action==='submit'){submitted[args.operation==='edit'?'videoEdit':'video']=args;return {body:{state:'submitted'}};}
+   return {body:[]};
+  },
+  ['POST '+base+'/api/canvas/mxapi']:req=>{
+   const {action,args}=JSON.parse(req.body??'{}');
+   if(action==='models')return {body:{generation:['music-v5']}};
+   if(action==='quote')return {body:{maxPoints:6}};
+   if(action==='submit'){submitted.music=args;return {body:{state:'running'}};}
+   return {body:[]};
+  },
+  ['POST '+base+'/api/composer/visual-settings']:req=>{
+   const input=JSON.parse(req.body??'{}');
+   if(input.action==='libraries')return {body:[{id:1,name:'角色设定',revision:3}]};
+   if(input.action==='images')return {body:[{id:21,name:'主角',images:[{id:31,name:'角色正面.png'},{id:32,name:'角色背面.png'}]}]};
+   if(input.action==='preview')return {body:{preview:image}};
+   expect(input.selections).toEqual([{itemId:21,imageId:31},{itemId:21,imageId:32}]);
+   return {body:{files:[refs[0],rear].map(({label})=>({path:'/scratch/'+label,name:label,kind:'image'}))}};
+  },
+  ['POST '+base+'/api/composer/pick/start']:{body:{requestId:'upload'}},
+  ['POST '+base+'/api/composer/pick/status']:{body:{canceled:false,token:'upload'}},
+  ['POST '+base+'/api/composer/import']:()=>({body:{files:importedPaths.map(name=>({path:'/scratch/'+name,name,kind:'file'}))}}),
+  ['POST '+base+'/api/canvas']:req=>{
+   const input=JSON.parse(req.body??'{}');
+   if(input.action==='set'){saved.push(input.args.document.drafts.at(-1));canvas={...canvas,revision:'r2',document:input.args.document};}
+   return {body:canvas};
+  },
+ }});
+ await app.waitFor('id:home-hero');await app.press('label:八页正文课件');await app.waitFor('text:DeckWise AI · real');
+ await app.press('label:打开画布');await app.waitFor('id:generation-page');await app.waitFor('text:seedream');
+ await app.waitFor('label:上传参考图');await app.press('label:从视觉设定库选择');
+ await app.press('label:选择设定图 角色正面.png');
+ await app.press('label:选择设定图 角色背面.png');
+ await app.waitFor('label:添加 2 张');await app.screenshot('.tools/results/native-generation-visual-settings.png');
+ expect(app.shows('label:移除图片1')).toBe(false);
+ await app.press('label:添加 2 张');
+ await app.waitFor('label:移除图片2');await app.waitFor('text:2/4 张图片');
+ await app.screenshot('.tools/results/native-generation-reference-images.png');
+ await app.press('label:视频生成');await app.waitFor('text:seedance-2-5');
+ await app.press('label:上传参考素材');await app.waitFor('label:移除音频1');
+ await app.type('label:生成提示词','让@');await app.waitFor('label:插入 @图片1');await app.press('label:插入 @图片1');
+ await app.waitUntil(()=>app.value('label:生成提示词')==='让@图片1');
+ await app.type('label:生成提示词',' 模仿@');await app.press('label:插入 @视频1');
+ await app.type('label:生成提示词',' 的动作，配音参考@');await app.press('label:插入 @音频1');
+ const desiredPrompt='让@图片1 模仿@视频1 的动作，配音参考@音频1';
+ await app.waitUntil(()=>app.value('label:生成提示词')===desiredPrompt);
+ await app.screenshot('.tools/results/native-generation-side-panel.png');
+ await app.press('label:最大化工作面板');await app.waitFor('label:还原工作面板');
+ await app.screenshot('.tools/results/native-generation.png');
+ await app.press('label:生成');
+ await app.waitUntil(()=>saved.length===1&&!!submitted.video&&app.enabled('label:音乐生成'));
+ expect(saved[0].prompt).toBe('让图片1 模仿视频1 的动作，配音参考音频1');
+ expect(saved[0].references.map((item:any)=>item.assetId)).toEqual(refs.map(ref=>ref.assetId));
+ await app.press('label:音乐生成');await app.waitFor('text:music-v5');
+ expect(app.shows('label:从视觉设定库选择')).toBe(false);
+ await app.press('label:纯音乐');await app.waitFor('label:歌词');
+ await app.type('label:歌词','雨落下来');await app.type('label:生成提示词','柔和木琴');
+ await app.screenshot('.tools/results/native-generation-music.png');
+ await app.press('label:生成');await app.waitUntil(()=>!!submitted.music&&app.enabled('label:图片生成'));
+ expect(submitted.music.lyrics).toBe('雨落下来');expect(submitted.music.tags).toBe('柔和木琴');expect(submitted.music.instrumental).toBe(false);
+ await app.press('label:图片生成');await app.waitFor('label:移除图片1');
+ await app.type('label:生成提示词','保持角色造型，画一张课件封面');
+ await app.press('label:生成');await app.wait(1500);await app.waitUntil(()=>!!submitted.image&&app.enabled('label:视频生成'));
+ expect(saved[2].references.map((item:any)=>item.assetId)).toEqual([refs[0].assetId,rear.assetId]);
+ expect(submitted.image.quoteId).toBe('image-offer');
+ await app.press('label:视频生成');await app.waitFor('label:编辑视频');await app.press('label:编辑视频');
+ await app.waitFor('text:mxapi-seedance2-5');
+ expect(app.shows('label:视频时长')).toBe(false);
+ await app.clear('label:生成提示词');await app.type('label:生成提示词','把原视频改成夜景');
+ await app.press('label:生成');await app.waitUntil(()=>!!submitted.videoEdit);
+ expect(submitted.videoEdit.operation).toBe('edit');
+ expect(submitted.videoEdit.durationSeconds).toBe(30);
+ expect(saved[3].references[0].assetId).toBe('canvas-video:'+submitted.video.key);
 });
 
 test('switching to a teaching story and back preserves the open PPT',async()=>{
@@ -933,4 +1042,59 @@ test('workflow status does not hide a saved courseware repair after generation',
  await app.press('label:第 2 页 · 补齐讲解');
  await app.waitUntil(()=>!!continued);
  expect(continued).toContain('第 2 页 · 补齐讲解');
+});
+
+test('creative workspace sends a follow-up without selecting or reuploading the previous image',async()=>{
+ const id='creative-session', first='b2a019d7-27c1-4235-8207-e5319917487b';
+ let created=0;
+ const rounds=[{seq:1,request:first,input:{text:'生成一张小花海报',mode:'image'},order:{key:first,kind:'image'}}];
+ const sent:any[]=[];
+ const app=await open('./App.tsx',{width:1200,height:800,network:{
+  [base+'/api/bootstrap']:{body:bootstrap},
+  ['POST '+base+'/api/creative']:request=>{
+   const input=JSON.parse(request.body??'{}');
+   switch(input.action){
+    case 'list':return {body:{sessions:created?[{id,title:'小花海报',team:null}]:[]}};
+    case 'create':created++;return {body:{id}};
+    case 'state':return {body:{rounds:[...rounds].reverse(),entries:[],busy:false,draft:null}};
+    case 'image-jobs':return {body:[{intentId:first,phase:'submitted',task:{state:'ready'}}]};
+    case 'thumbnail':return {body:{dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8UZnKwMDAxMDAwMDAAAAWxQHa17gv5wAAAABJRU5ErkJggg=='}};
+    case 'send':sent.push(input);rounds.push({seq:rounds.length+1,request:input.requestId,input:{text:input.text,mode:input.mode},order:{key:input.requestId,kind:input.text.includes('视频')?'video':'image'}});return {body:{}};
+    default:return {body:{}};
+   }
+  },
+  ['POST '+base+'/api/canvas/media']:{body:[
+   {model:'seedream',supportsReferenceImage:true},
+   {model:'scene-sunburst',displayName:'GPT Image Sunburst',supportsReferenceImage:true},
+  ]},
+  ['POST '+base+'/api/canvas/video']:request=>({body:JSON.parse(request.body??'{}').action==='models'?[{model:'seedance-2-5',displayName:'Seedance 视频'}]:[]}),
+  ['POST '+base+'/api/canvas/mxapi']:request=>({body:JSON.parse(request.body??'{}').action==='models'?{generation:['music-v5'],displayNames:{'music-v5':'Suno 音乐'}}:[]}),
+ }});
+ await app.waitFor('label:创作');await app.press('label:创作');
+ await app.waitFor('id:creative-chat');await app.waitFor('text:生成一张小花海报');
+ await app.waitFor('label:生成模型');
+ expect(app.shows('label:智能创作')).toBe(false);
+ await app.press('label:视频生成');await app.waitFor('label:视频时长');await app.waitFor('text:Seedance 视频');await app.waitFor('label:生成');
+ await app.press('label:音乐生成');await app.waitFor('label:纯音乐');await app.waitFor('text:Suno 音乐');
+ expect(app.shows('label:视频时长')).toBe(false);
+ await app.press('label:图片生成');await app.waitFor('label:生成模型');
+ expect(app.shows('label:纯音乐')).toBe(false);
+ await app.press('label:生成模型');
+ await app.waitFor('text:GPT Image Sunburst');
+ await app.press('text:GPT Image Sunburst');
+ const followUp='把背景改蓝，小花改红';
+ await app.type('label:生成提示词',followUp);
+ await app.press('label:生成');
+ await app.waitFor('text:把背景改蓝，小花改红');
+ expect(sent.length).toBe(1);
+ expect(sent[0].mode).toBe('image');
+ expect(sent[0].model).toBe('scene-sunburst');
+ expect(sent[0].natural).toBe(true);
+ expect(sent[0].source).toBe(undefined);
+ expect(sent[0].references).toEqual([]);
+ expect(created).toBe(1);
+ await app.type('label:生成提示词','把第一版做成五秒视频');
+ await app.press('label:生成');
+ await app.waitFor('label:视频时长');
+ expect(sent[1].mode).toBe('image');
 });

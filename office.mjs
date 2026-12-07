@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
-import { basename, extname, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertPptEditorCommandResponse, coursewareTeachingProgress, hasEmbeddedTeaching, isCoursewareProject, readNativeTeachingPackage, savedTeachingProgress, sourcePreviewTarget, captureSourcePagePreview } from './backend/domain.mjs';
 import { nativeTeachingBridge } from './backend/native-teaching-bridge.mjs';
@@ -68,12 +68,20 @@ function localizeTeachingModule(source) {
 
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".wasm": "application/wasm", ".png": "image/png", ".svg": "image/svg+xml", ".ttf": "font/ttf", ".woff2": "font/woff2", ".woff": "font/woff", ".jpg": "image/jpeg", ".ico": "image/x-icon" };
 
+export function sendOfficeAsset(request,response,path) {
+  const compressed = path.endsWith(".wasm.br");
+  response.writeHead(200, { "content-type": compressed ? "application/wasm" : MIME[extname(path)] ?? "application/octet-stream", ...(compressed ? { "content-encoding": "br" } : {}) });
+  if (request.method === "HEAD") response.end();
+  else createReadStream(path).on("error", () => response.destroy()).pipe(response);
+}
+
 const catalogOperations = new Set(['tts:models', 'tts:list', 'media:list']);
 
 export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly = false, sourcePath, expectedSha256, documentId = "demo", projectId = "deckwise-next", commitExport, nativeTeaching, savedTeaching, imported = false, useEmbeddedTeaching = imported, editorImages = false, initialTheme = 'light', readonlyOrigin, onSave, beforeConnect, background = false }) {
   const assets = resolve(rootDir, "resources/wiseoffice");
   const sourceFile = resolve(rootDir, sourcePath ?? process.env.DECKWISE_NEXT_PPTX ?? "fixtures/demo.pptx");
-  if (!sourceFile.startsWith(sourceRoot + sep) || extname(sourceFile).toLowerCase() !== ".pptx") throw new Error("Office source must be a project-local PPTX copy");
+  const sourceRelative = relative(sourceRoot, sourceFile);
+  if (!sourceRelative || isAbsolute(sourceRelative) || sourceRelative === ".." || sourceRelative.startsWith(".." + sep) || extname(sourceFile).toLowerCase() !== ".pptx") throw new Error("Office source must be a project-local PPTX copy");
   const savedFile = resolve(dataDir, "edited.pptx");
   let moduleCode;
   let sourceTeachingIntegration;
@@ -587,10 +595,7 @@ export function createOffice({ rootDir, sourceRoot = rootDir, dataDir, readOnly 
         response.end(request.method === 'HEAD' ? undefined : moduleCode);
         return true;
       }
-      const compressed = path.endsWith(".wasm.br");
-      response.writeHead(200, { "content-type": compressed ? "application/wasm" : MIME[extname(path)] ?? "application/octet-stream", ...(compressed ? { "content-encoding": "br" } : {}) });
-      if (request.method === "HEAD") response.end();
-      else createReadStream(path).on("error", () => response.destroy()).pipe(response);
+      sendOfficeAsset(request,response,path);
     }
     return true;
   }

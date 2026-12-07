@@ -3,6 +3,25 @@ import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';import {dir
 import {setTimeout as delay} from 'node:timers/promises';import {BACKGROUND_CONTEXT as context} from '@earendil-works/chord/context';import {startServer} from './server.mjs';import {root} from './core.mjs';
 import {Plugins} from './plugins.mjs';
 import {ClipboardBridge} from './clipboard-bridge.mjs';
+test('local Skill import can wait for either native picker without holding the HTTP request',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'deckwise-skill-picker-'));
+ let finish;
+ const pick=()=>new Promise(resolve=>{finish=resolve;});
+ const app=await startServer({port:0,directory,pickFiles:pick,pickFolders:pick});
+ t.after(async()=>{try{await app.close();}finally{await rm(directory,{recursive:true,force:true});}});
+ const post=async (suffix,body)=>{
+  const response=await fetch(app.url+'/api/skills/local'+suffix,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  assert.equal(response.status,200);
+  return response.json();
+ };
+ for(const action of ['import','import-folder']){
+  const job=await post('/import/start',{action,level:'global'});
+  assert.deepEqual(await post('/import/status',job),{pending:true});
+  finish([]);
+  assert.deepEqual(await post('/import/status',job),{canceled:true});
+ }
+});
+
 test('local Skill import and reveal use the selected registered project',async t=>{
  const directory=await mkdtemp(join(root,'.tools/results/native-skill-import-'));
  const downloads=await mkdtemp(join(tmpdir(),'deckwise-skill-'));t.after(()=>rm(downloads,{recursive:true,force:true}));
@@ -12,11 +31,18 @@ test('local Skill import and reveal use the selected registered project',async t
  const app=await startServer({port:0,directory,pickFiles:async options=>{assert.equal(options.multiple,false);return picked;},openFile:async path=>{revealed=path;}});
  t.after(()=>app.close());
  const {project}=await app.core.call('projects.create',{path:directory});
- const post=async (action,details={})=>{
-  const response=await fetch(app.url+'/api/skills/local',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action,level:'project',projectPath:project.path,...details})});
+ const post=async (action,details={},suffix='')=>{
+  const response=await fetch(app.url+'/api/skills/local'+suffix,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action,level:'project',projectPath:project.path,...details})});
   return {status:response.status,body:await response.json()};
  };
- const imported=await post('import');assert.equal(imported.status,200,JSON.stringify(imported.body));
+ const job=await post('import',{},'/import/start');assert.equal(job.status,200,JSON.stringify(job.body));
+ let imported;
+ for(let attempt=0;attempt<100;attempt++){
+  imported=await post('import',job.body,'/import/status');
+  if(!imported.body.pending)break;
+  await delay(20);
+ }
+ assert.equal(imported.status,200,JSON.stringify(imported.body));
  const {skill}=imported.body;assert.equal(skill.id,'lesson-steps');assert.equal(skill.level,'project');
  assert.equal((await post('reveal',{id:skill.id})).status,200);assert.equal(revealed,dirname(skill.path));
  assert.equal((await post('reveal',{id:'missing'})).status,400);

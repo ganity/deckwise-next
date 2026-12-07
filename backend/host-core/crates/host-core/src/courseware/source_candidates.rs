@@ -2,7 +2,7 @@
 use super::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::io::Read;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -92,27 +92,10 @@ pub fn archive_path(data_dir: &Path, hash: &str) -> Result<PathBuf> {
 fn archive(data_dir: &Path, hash: &str, bytes: &[u8]) -> Result<()> {
     // shortcut: Retain rejected/orphaned archives until reference-aware cleanup is implemented.
     let directory = archive_directory(data_dir)?;
-    let destination = directory.join(format!("{hash}.pptx"));
-    let temporary = directory.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| -> Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        // Publish without replacing an existing archive, including concurrent writers.
-        match std::fs::hard_link(&temporary, &destination) {
-            Ok(()) => std::fs::File::open(&directory)?.sync_all()?,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-        verify_archive(data_dir, hash)
-    })();
-    let cleanup = std::fs::remove_file(&temporary);
-    result?;
-    cleanup?;
-    Ok(())
+    let store = super::commit_directory::Directory::open(&directory)?;
+    let name = format!("{hash}.pptx");
+    store.publish_if_absent(&name, bytes)?;
+    verify_archive(data_dir, hash)
 }
 
 impl Parser {

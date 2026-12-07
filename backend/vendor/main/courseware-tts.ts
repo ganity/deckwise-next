@@ -403,7 +403,8 @@ export class CoursewareTtsCoordinator {
     let task: CoursewareTtsTask | null = null;
     if (journal.intent.taskRef) task = await this.auth.coursewareMedia.get(journal.intent.taskRef);
     else if (journal.intent.phase === "submission-unknown") {
-      task = await this.auth.coursewareMedia.findTts({ idempotencyKey: journal.intent.idempotencyKey, requestHash: journal.intent.requestHash });
+      task = await this.auth.coursewareMedia.findTts({ idempotencyKey: journal.intent.idempotencyKey,
+        requestHash: journal.intent.requestHash }, undefined, journal.intent.selection.model);
       if (task) {
         if (task.idempotencyKey !== journal.intent.idempotencyKey || task.requestHash !== journal.intent.requestHash ||
             task.model !== journal.intent.selection.model) throw new Error("COURSEWARE_TTS_INVALID_TASK");

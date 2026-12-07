@@ -5,6 +5,77 @@ use std::{
     process::{self, Command},
 };
 
+#[cfg(windows)]
+fn reopen_desktop() -> bool {
+    use std::ptr;
+
+    #[repr(C)]
+    struct CopyData {
+        kind: usize,
+        length: u32,
+        data: *const u8,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowExW(
+            parent: isize,
+            after: isize,
+            class: *const u16,
+            title: *const u16,
+        ) -> isize;
+        fn GetPropW(window: isize, name: *const u16) -> isize;
+        fn GetWindowThreadProcessId(window: isize, pid: *mut u32) -> u32;
+        fn AllowSetForegroundWindow(pid: u32) -> i32;
+        fn SendMessageTimeoutW(
+            window: isize,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+            flags: u32,
+            timeout_ms: u32,
+            result: *mut usize,
+        ) -> isize;
+    }
+
+    // NSH 0.8's single-instance receiver also works when the main window is hidden.
+    let property: Vec<u16> = "nsh.app.com.trainwise.deckwise.next"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut window = 0;
+    loop {
+        window = unsafe { FindWindowExW(0, window, ptr::null(), ptr::null()) };
+        if window == 0 {
+            return false;
+        }
+        if unsafe { GetPropW(window, property.as_ptr()) } != 0 {
+            break;
+        }
+    }
+    let payload = br#"{"args":[]}"#;
+    let copy = CopyData {
+        kind: 0x4E53_4849,
+        length: payload.len() as u32,
+        data: payload.as_ptr(),
+    };
+    let mut pid = 0;
+    let mut result = 0;
+    unsafe {
+        GetWindowThreadProcessId(window, &mut pid);
+        AllowSetForegroundWindow(pid);
+        SendMessageTimeoutW(
+            window,
+            0x004A,
+            0,
+            &copy as *const _ as isize,
+            2,
+            5000,
+            &mut result,
+        );
+    }
+    result == 1
+}
+
 fn launch() -> io::Result<i32> {
     let executable = env::current_exe()?;
     let directory = executable.parent().expect("launcher directory");
@@ -44,6 +115,9 @@ fn launch() -> io::Result<i32> {
                 return Err(io::Error::last_os_error());
             }
             if GetLastError() == 183 {
+                if env::args_os().len() == 1 && reopen_desktop() {
+                    return Ok(0);
+                }
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "DeckWise Next is already running or being installed",

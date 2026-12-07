@@ -32,9 +32,7 @@ pub(super) async fn handle(
     p.project.validate().map_err(error)?;
     let state = state.lock().await;
     let root = workspace(&state, &p.session_id)?;
-    let mut task = state
-        .db
-        .kv_get(TASK_NAMESPACE, &p.session_id)
+    let mut task = read_task(&state.db, &p.session_id)
         .map_err(error)?
         .ok_or_else(|| rpc_err(1002, "Select a generation task first", "COURSEWARE_INVALID"))?;
     let task_type = if p.presentation.is_some() {
@@ -101,9 +99,9 @@ pub(super) async fn handle(
             ));
         }
     }
-    let allowed = std::fs::canonicalize(Path::new(&root).join(".deckwise-ppt/generated"))
+    let allowed = crate::workspace::simple_canonicalize(Path::new(&root).join(".deckwise-ppt/generated"))
         .map_err(|e| error(e.into()))?;
-    let path = std::fs::canonicalize(&p.path).map_err(|e| error(e.into()))?;
+    let path = crate::workspace::simple_canonicalize(&p.path).map_err(|e| error(e.into()))?;
     let expected_name = format!("{}.pptx", p.project.source.sha256);
     if !allowed.starts_with(Path::new(&root))
         || path.parent() != Some(allowed.as_path())

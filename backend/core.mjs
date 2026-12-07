@@ -13,10 +13,10 @@ export function within(parent, candidate) {
   const path = relative(parent, candidate);
   return !isAbsolute(path) && path !== '..' && !path.startsWith('..'+sep);
 }
-export async function localPath(value, dataDirectory = root) {
+export async function localPath(value, dataDirectory = root, projectRoots = []) {
   if (typeof value !== 'string' || !value) throw new Error('需要本项目内的文件路径');
   const path = await realpath(resolve(root, value));
-  if (!within(root, path) && !within(dataDirectory, path)) throw new Error('只允许访问 DeckWise 的本地工作区');
+  if (!within(root, path) && !within(dataDirectory, path) && !Array.from(projectRoots).some(project => within(project, path))) throw new Error('只允许访问 DeckWise 的本地工作区');
   return path;
 }
 
@@ -77,7 +77,12 @@ export class BusinessCore extends EventEmitter {
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
       const timeout=method==='tools.execute'?Math.min(21_600_000,Math.max(1000,params.timeoutMs??60_000))+150_000:130000;
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`${method} 超时；请先读取状态，勿盲目重试写入`)); }, timeout);
+      // Portable jobs are polled by the desktop. Wait for the actual filesystem
+      // result; process exit/close rejects every outstanding request.
+      const portableJob = (method === 'courseware.project.copy' && typeof params.exportId === 'string')
+        || (method === 'courseware.project.prepareOpen' && typeof params.backupPath === 'string')
+        || (method === 'courseware.project.restore' && typeof params.backupCommitId === 'string');
+      const timer = portableJob ? undefined : setTimeout(() => { this.pending.delete(id); reject(new Error(`${method} 超时；请先读取状态，勿盲目重试写入`)); }, timeout);
       this.pending.set(id, { resolve, reject, timer });
       this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n', error => {
         if (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }

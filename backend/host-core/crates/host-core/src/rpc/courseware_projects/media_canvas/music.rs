@@ -413,6 +413,7 @@ pub(super) async fn handle(
         .filter(|v| id(v))
         .ok_or_else(|| invalid("Invalid music intent ID"))?;
     if ["prepare", "export.prepare", "begin"].contains(&operation) {
+        super::canvas_workspace(&state, &p.session_id)?;
         if crate::sessions::session_mode(&state.db, &p.session_id)
             .map_err(error)?
             .as_deref()
@@ -423,15 +424,6 @@ pub(super) async fn handle(
                 "Music generation requires Agent mode",
                 "PERMISSION_DENIED",
             ));
-        }
-        if !state
-            .db
-            .kv_get(TASK_NAMESPACE, &p.session_id)
-            .map_err(error)?
-            .and_then(|task| task["taskType"].as_str().map(str::to_owned))
-            .is_some_and(|kind| ["plain", "scene", "import"].contains(&kind.as_str()))
-        {
-            return Err(invalid("Select a courseware task before generating music"));
         }
     }
     if operation == "prepare" || operation == "export.prepare" {

@@ -51,7 +51,7 @@ async fn copy_rpc_rejects_path_overrides_and_unknown_sessions_without_creating_f
     assert!(!directory.path().join(".deckwise").exists());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[tokio::test]
 #[ignore = "requires DECKWISE_PPTX_NODE and the installed DECKWISE_PPTX_WORKER"]
 async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile() {
@@ -62,7 +62,8 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
     };
     use sha2::{Digest, Sha256};
     use std::time::Duration;
-    let directory = tempfile::tempdir().unwrap();
+    let temp_root = crate::workspace::simple_canonicalize(std::env::temp_dir()).unwrap();
+    let directory = tempfile::tempdir_in(&temp_root).unwrap();
     let root = directory.path().join("workspace");
     let other = directory.path().join("other");
     let input = root.join(".deckwise-ppt/revisions/copy-e2e/r0001/lesson.pptx");
@@ -259,7 +260,7 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
     assert!(!other.join("courseware-copies").exists());
     assert_eq!(std::fs::read(&input).unwrap(), source);
     let copy = std::path::PathBuf::from(result["path"].as_str().unwrap());
-    let fresh = tempfile::tempdir().unwrap();
+    let fresh = tempfile::tempdir_in(&temp_root).unwrap();
     for entry in walkdir::WalkDir::new(&copy).min_depth(1) {
         let entry = entry.unwrap();
         let out = fresh.path().join(entry.path().strip_prefix(&copy).unwrap());
@@ -304,7 +305,7 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
     drop(reopened);
 
     // Reconstruct teaching in an unrelated Host profile using only the moved project files.
-    let profile = tempfile::tempdir().unwrap();
+    let profile = tempfile::tempdir_in(&temp_root).unwrap();
     let mut app = AppState::open(profile.path()).unwrap();
     app.handshook = true;
     let session = sessions::create_session(
@@ -316,9 +317,30 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
         Some(fresh.path().to_string_lossy().into()),
     )
     .unwrap();
+    let destination = tempfile::tempdir_in(&temp_root).unwrap();
+    let importing = sessions::create_session(
+        &app.db,
+        None,
+        None,
+        None,
+        None,
+        Some(destination.path().to_string_lossy().into()),
+    )
+    .unwrap();
+    let relative = ".deckwise-ppt/imports/editable.pptx";
+    let doc = format!(
+        "editable-{}",
+        &hex::encode(Sha256::digest(relative.as_bytes()))[..12]
+    );
+    let working_path = fresh.path().canonicalize().unwrap().join(relative);
+    std::fs::create_dir_all(working_path.parent().unwrap()).unwrap();
+    std::fs::write(&working_path, &source).unwrap();
+    let working_path = crate::workspace::simple_canonicalize(working_path).unwrap();
     let input = fresh
         .path()
-        .join(".deckwise-ppt/revisions/fresh-copy/r0001/lesson.pptx");
+        .join(".deckwise-ppt/revisions")
+        .join(&doc)
+        .join("r0001/lesson.pptx");
     std::fs::create_dir_all(input.parent().unwrap()).unwrap();
     std::fs::write(&input, &source).unwrap();
     let state = Arc::new(Mutex::new(app));
@@ -326,6 +348,16 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
     let dispatch = |method: &'static str, params| {
         super::super::super::handle_request(state.clone(), method, params, tx.clone())
     };
+    let prepared = dispatch(
+        "courseware.project.prepareOpen",
+        json!({"sessionId":session.id}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(prepared["path"].as_str().unwrap()).unwrap(),
+        source
+    );
     let started = dispatch(
         "courseware.parseStart",
         json!({"sessionId":session.id,"path":input}),
@@ -379,7 +411,64 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
             .unwrap()
             .is_none());
     }
+    let external = json!({"sessionId":importing.id,"backupPath":fresh.path()});
+    assert!(dispatch("courseware.project.prepareOpen", external.clone())
+        .await
+        .is_err());
+    assert!(!destination.path().join(".deckwise-ppt").exists());
     std::fs::write(&asset_path, &wav).unwrap();
+    let first = dispatch("courseware.project.prepareOpen", external.clone())
+        .await
+        .unwrap();
+    let orphan = Path::new(first["path"].as_str().unwrap());
+    assert!(orphan.starts_with(crate::workspace::simple_canonicalize(destination.path()).unwrap()));
+    assert_eq!(std::fs::read(orphan).unwrap(), source);
+    let retry = dispatch("courseware.project.prepareOpen", external.clone())
+        .await
+        .unwrap();
+    assert!(!orphan.exists());
+    let changed = Path::new(retry["path"].as_str().unwrap());
+    std::fs::write(changed, b"user edits").unwrap();
+    let last = dispatch("courseware.project.prepareOpen", external)
+        .await
+        .unwrap();
+    dispatch(
+        "courseware.project.discardImport",
+        json!({"sessionId":importing.id}),
+    )
+    .await
+    .unwrap();
+    assert!(!Path::new(last["path"].as_str().unwrap()).exists());
+    assert_eq!(std::fs::read(changed).unwrap(), b"user edits");
+    let page_id = content.project.pages[0].page_id.clone();
+    let action_id = content.project.pages[0]
+        .actions
+        .iter()
+        .find(|action| action["audioAssetId"].is_string())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let mut import_request = request.clone();
+    import_request["workingCopyPath"] = json!(working_path);
+    let editable = dispatch("courseware.project.restore", import_request)
+        .await
+        .unwrap();
+    let editor_id = format!("office-{doc}");
+    assert_eq!(editable["project"]["projectId"], editor_id);
+    let view = dispatch(
+        "courseware.project.openSaved",
+        json!({"sessionId":session.id,"jobId":job}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(view["project"]["pages"], editable["project"]["pages"]);
+    let local = dispatch("courseware.project.localMedia", json!({"sessionId":session.id,"projectId":editor_id,
+        "pageId":page_id,"actionId":action_id,"expectedSourceRevision":editable["project"]["source"]["revision"],
+        "expectedTeachingRevision":editable["project"]["teachingRevision"]})).await.unwrap();
+    assert_eq!(
+        std::fs::read(local["media"]["path"].as_str().unwrap()).unwrap(),
+        wav
+    );
     assert_eq!(
         dispatch("courseware.project.attach", request.clone())
             .await
@@ -405,14 +494,6 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
         "expectedSourceRevision":content.project.source.revision,"expectedTeachingRevision":content.project.teaching_revision})).await.unwrap();
     assert_eq!(copied_again["mediaCount"], 1);
     assert_ne!(copied_again["projectUuid"], restored["projectUuid"]);
-    let page_id = content.project.pages[0].page_id.clone();
-    let action_id = content.project.pages[0]
-        .actions
-        .iter()
-        .find(|action| action["audioAssetId"].is_string())
-        .unwrap()["id"]
-        .as_str()
-        .unwrap();
     let media_request = json!({"sessionId":session.id,"projectId":project_id,"pageId":page_id,"actionId":action_id,
         "expectedSourceRevision":content.project.source.revision,"expectedTeachingRevision":content.project.teaching_revision});
     let local = dispatch("courseware.project.localMedia", media_request.clone())
@@ -595,7 +676,7 @@ async fn real_parser_copy_preserves_adopted_local_audio_without_original_profile
     // Change real slide text so this case requires explicit source reconciliation.
     let changed_path = fresh.path().join("lesson.pptx");
     let output = std::process::Command::new(std::env::var("DECKWISE_PPTX_NODE").unwrap())
-        .current_dir(repo.join("packages/courseware-runtime"))
+        .current_dir(repo.join(".."))
         .args([
             "-e",
             r#"

@@ -1,7 +1,7 @@
 //! Host-owned media archives; input paths are never persisted in snapshot records.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::io::Read;
 
 pub const MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -84,36 +84,14 @@ fn write_archive(data_dir: &Path, hash: &str, bytes: &[u8], restore: bool) -> Re
             Err(error) => return Err(error.into()),
         }
     }
-    let directory = destination.parent().unwrap();
-    let temporary = directory.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| -> Result<u64> {
-        let mut file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        // shortcut: Orphaned archives are retained until reference-aware cleanup is implemented.
-        if restore {
-            std::fs::rename(&temporary, &destination)?;
-            std::fs::File::open(directory)?.sync_all()?;
-        } else {
-            match std::fs::hard_link(&temporary, &destination) {
-                Ok(()) => std::fs::File::open(directory)?.sync_all()?,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(verify(data_dir, hash)?.1)
-    })();
-    let cleanup = std::fs::remove_file(&temporary);
-    let size = result?;
-    if let Err(error) = cleanup {
-        if !restore || error.kind() != std::io::ErrorKind::NotFound {
-            return Err(error.into());
-        }
+    let store = super::commit_directory::Directory::open(destination.parent().unwrap())?;
+    let name = format!("{hash}.bin");
+    if restore {
+        store.replace(&name, bytes)?;
+    } else {
+        store.publish_if_absent(&name, bytes)?;
     }
-    Ok(size)
+    Ok(verify(data_dir, hash)?.1)
 }
 
 #[cfg(test)]

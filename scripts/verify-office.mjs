@@ -11,8 +11,6 @@ import { chromium } from "playwright-core";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const results = resolve(root, ".tools/results");
 await mkdir(results, { recursive: true });
-await mkdir(resolve(root, ".tools/tmp"), { recursive: true });
-process.env.TMPDIR = resolve(root, ".tools/tmp");
 const runDir = await mkdtemp(resolve(results, "office-"));
 const database = resolve(runDir, "conversation.sqlite");
 const sourceHash = createHash("sha256").update(await readFile(resolve(root, "fixtures/demo.pptx"))).digest("hex");
@@ -90,7 +88,7 @@ async function turn(url, text) {
 }
 
 try {
-  browser = await chromium.launch({ executablePath: process.env.CHROME_BIN ?? "/usr/bin/google-chrome", headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  browser = await chromium.launch({ channel: "chrome", executablePath: process.env.CHROME_BIN, headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   let url = await start();
   let page = await open(url);
   console.log("WiseOffice opened without Electron; cross-origin isolation and native API ready");

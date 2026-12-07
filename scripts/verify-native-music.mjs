@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
 import JSZip from '../backend/node_modules/jszip/lib/index.js';
 import { packNativeTeachingPptx } from '../.tools/business/pptx-worker/authoring.mjs';
@@ -15,8 +16,31 @@ import { musicRequestHash } from '../backend/vendor/main/courseware-music-reques
 const started = performance.now();
 const directory = await mkdtemp(join(root, '.tools/results/native-music-'));
 process.env.DECKWISE_NEXT_MODEL_MODE = 'faux';
+let canvasAudio;
+const mockGateway = createServer(async (request,response) => {
+  const result = (data) => {
+    response.setHeader('content-type','application/json');
+    response.end(JSON.stringify({code:200,data}));
+  };
+  if(request.url.endsWith('/confirmed')){
+    const chunks = [];
+    for await(const chunk of request) chunks.push(chunk);
+    const {order} = JSON.parse(Buffer.concat(chunks));
+    return result({state:'ready',result:order.operation==='generate'?[{result:{custom_id:'canvas-song'}}]:null});
+  }
+  if(request.url.endsWith('/asset')){
+    response.setHeader('content-type','audio/mpeg');
+    response.end(canvasAudio);
+    return;
+  }
+  response.writeHead(404).end();
+});
+await new Promise(resolve=>mockGateway.listen(0,'127.0.0.1',resolve));
+process.env.DECKWISE_LLM_BASE_URL = `http://127.0.0.1:${mockGateway.address().port}/v1`;
 const app = await startServer({ port: 0, directory });
 let browser;
+let surfacesTimer;
+const surfaces = new Map();
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const post = async (path, input) => {
   const response = await fetch(app.url + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
@@ -27,6 +51,7 @@ const post = async (path, input) => {
 try {
   const wav = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=340:duration=0.5', '-f', 'wav', 'pipe:1']);
   const mp3 = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=520:duration=1.2', '-f', 'mp3', 'pipe:1']);
+  canvasAudio = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=660:duration=1.1', '-f', 'mp3', 'pipe:1']);
   const prompt = '轻快的器乐节奏，提示学生观察图形';
   const actionId = 'music-slot-' + 'x'.repeat(101);
   const pptx = await packNativeTeachingPptx({
@@ -87,6 +112,24 @@ try {
   music.find = async (ref, kind) => hidden.has(kind) ? null : jobs.get(ref.idempotencyKey) ?? null;
   music.candidates = async ref => ({ task: await music.get(ref), candidates: [{ candidateId, order: 0, state: 'completed', exportable: true }] });
   music.downloadExport = async ref => ({ task: await music.get(ref), bytes: mp3 });
+  browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  const syncSurfaces = async () => {
+    const response = await fetch(app.url+'/api/desktop/office-surfaces?webview=ready');
+    const {urls}=await response.json();
+    for(const url of urls){
+      if(surfaces.has(url))continue;
+      const opened=browser.newPage();
+      surfaces.set(url,opened);
+      await (await opened).goto(url,{waitUntil:'domcontentloaded'});
+    }
+    for(const [url,opened] of surfaces){
+      if(urls.includes(url))continue;
+      surfaces.delete(url);
+      await (await opened).close();
+    }
+  };
+  await syncSurfaces();
+  surfacesTimer=setInterval(()=>void syncSurfaces().catch(()=>{}),300);
 
   const state = await app.agents.get(sessionId);
   const run = (action, args) => state.workflow.execute(sessionId, 'courseware_media_' + action, args, () => true);
@@ -117,7 +160,6 @@ try {
   assert.equal(generation.media.phase, 'submission-unknown');
   assert.throws(() => app.agents.editor(sessionId), /打开已绑定的课件/);
 
-  browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
   const browserErrors = [];
   const played = [];
@@ -214,6 +256,48 @@ try {
   assert.deepEqual((await run('context', {})).jobs.filter(job => job.kind === 'music'), []);
   console.log('PASS export-only retry preserves the original generation, music bytes, position and narration in the saved PPTX');
 
+  auth.resolveAccessToken=async()=> 'canvas-test-user';
+  const canvas = (action,args) => post('/api/canvas',{sessionId,action,args});
+  const musicOrder = (action,args) => post('/api/canvas/mxapi',{sessionId,action,args});
+  const canvasView = await canvas('get',{});
+  const draft = {id:randomUUID(),revision:1,kind:'music',title:'画布里的音乐',prompt:'清晰的提示音',references:[],x:100,y:50};
+  const document = canvasView.document;
+  const written = await canvas('set',{expectedRevision:canvasView.revision,document:{...document,revision:document.revision+1,drafts:[...document.drafts,draft]}});
+  const quote = {priceVersion:'test',maxPoints:1,quoteToken:'test'};
+  const order = await musicOrder('submit',{key:randomUUID(),operation:'generate',model:'chirp-hawk',quote,
+    draftId:draft.id,expectedRevision:written.revision,expectedDraftRevision:draft.revision});
+  const download = await musicOrder('submit',{operation:'download',format:'mp3',sourceKey:order.key,candidateId:'canvas-song',supplierCostFen:5,quote});
+  await office.configurePage(1);
+  const canvasTarget = await post('/api/editor/image',{sessionId,action:'target'});
+  await post('/api/canvas/adopt',{sessionId,key:download.key,kind:'music',page:1,editGeneration:canvasTarget.editGeneration});
+  const withCanvas = await readNativeTeachingPackage(await readFile(savedPath));
+  assert.ok(withCanvas.pages[0].actions.some(row=>row.audioAssetId==='music-'+hash(canvasAudio)));
+  assert.deepEqual(Buffer.from(withCanvas.media.find(asset=>asset.id==='music-'+hash(canvasAudio)).data,'base64'),canvasAudio);
+  console.log('PASS canvas embeds verified MXAPI MP3 bytes on the selected saved page');
+
+  const canvasVideo = execFileSync('ffmpeg', ['-loglevel','error','-f','lavfi','-i','color=c=blue:s=160x90:d=1',
+    '-c:v','libx264','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1']);
+  const videoClient=auth.coursewareMedia.video;
+  videoClient.submit=async(key,_input,_quote,_project,check,admit)=>{
+    await check();
+    await admit();
+    return {taskId:'gw-canvas-video',idempotencyKey:key,state:'ready'};
+  };
+  videoClient.download=async(_reference,canvas)=>{assert.equal(canvas,true);return {bytes:canvasVideo};};
+  const videoDraft={...draft,id:randomUUID(),kind:'video',title:'画布里的视频'};
+  const videoView=await canvas('set',{expectedRevision:written.revision,document:{
+    ...written.document,revision:written.document.revision+1,drafts:[...written.document.drafts,videoDraft]}});
+  const videoOrder=await post('/api/canvas/video',{sessionId,action:'submit',args:{
+    key:randomUUID(),model:'video-test',quote,durationSeconds:5,draftId:videoDraft.id,
+    expectedRevision:videoView.revision,expectedDraftRevision:videoDraft.revision}});
+  const videoTarget = await post('/api/editor/image',{sessionId,action:'target'});
+  await post('/api/canvas/adopt',{sessionId,key:videoOrder.key,kind:'video',page:1,editGeneration:videoTarget.editGeneration});
+  const withVideo=await readNativeTeachingPackage(await readFile(savedPath));
+  const videoId='video-'+hash(canvasVideo);
+  assert.ok(withVideo.pages[0].actions.some(row=>row.videoAssetId===videoId));
+  assert.deepEqual(Buffer.from(withVideo.media.find(asset=>asset.id===videoId).data,'base64'),canvasVideo);
+  console.log('PASS canvas embeds verified MP4 bytes on the selected saved page');
+  await office.configurePage(2);
   await panel.getByText('音乐 / 音频', { exact: true }).waitFor({ timeout: 20000 });
   const timeline = frame.locator('input[aria-label="当前讲解或媒体进度"]');
   await panel.getByRole('button', { name: '幻灯片放映', exact: true }).click({ timeout: 20000 });
@@ -228,9 +312,35 @@ try {
   assert.ok(played.some(media => media.duration >= 1.15 && media.time >= 1.15 && media.played >= 1.15),
     JSON.stringify({ played, maxMusicPosition, browserErrors }));
   console.log('PASS WiseOffice played the saved 1.2 second MP3 to completion', { played, maxMusicPosition });
+  const {id:creativeId}=await post('/api/creative',{action:'create',requestId:randomUUID()});
+  const creative=(action,args={})=>post('/api/creative',{action,sessionId:creativeId,...args});
+  const creativeKey=randomUUID();
+  videoClient.models=async()=>[{model:'video-test'}];
+  videoClient.quote=async()=>({...quote,priceVersion:'test-v2-5'});
+  await creative('send',{requestId:creativeKey,text:'教学用视频',mode:'video',natural:false,references:[]});
+  assert.ok((await creative('targets',{kind:'video'})).targets.some(item=>item.id===sessionId));
+  const adopt=async sourceSha256=>{
+    const {requestId}=await creative('adopt-start',{targetId:sessionId,sourceSha256,page:3,kind:'video',key:creativeKey});
+    for(let i=0;i<200;i++){
+      const result=await creative('adopt-status',{requestId});
+      if(!result.pending)return result;
+      await delay(200);
+    }
+    throw Error('采用创作视频超时');
+  };
+  const oldHash=(await creative('target',{targetId:sessionId})).sourceSha256;
+  await adopt(oldHash);
+  await assert.rejects(adopt(oldHash),/课件文件已变化/);
+  await adopt((await creative('target',{targetId:sessionId})).sourceSha256);
+  const updated=await readNativeTeachingPackage(await readFile(savedPath));
+  assert.deepEqual(updated.pages.slice(0,2),withVideo.pages.slice(0,2));
+  assert.equal(updated.pages[2].actions.filter(action=>action.videoAssetId===videoId).length,1);
+  console.log('PASS independent creative video adopted once on page 3, stale target refused');
   console.log(JSON.stringify({ pages: saved.pages.length, quotes: quotes.length, submissions: submissions.length, realCharges: 0,
     manualInterventions: 0, simulatedFailures: ['lost generation receipt', 'lost export receipt', 'failed first export'], seconds: (performance.now() - started) / 1000 }));
 } finally {
+  clearInterval(surfacesTimer);
   await browser?.close();
   await app.close();
+  await new Promise(resolve=>mockGateway.close(resolve));
 }

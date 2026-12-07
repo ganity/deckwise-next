@@ -26,7 +26,7 @@ export function projectChat(view){
   message.role==='toolResult'&&message.details&&['courseware_media_context','courseware_narration_context'].includes(message.toolName)?JSON.stringify(message.details):textOf(message),
   ...(message.role==='assistant'&&generationId!==undefined?{generationId}:{}),
   ...(Number.isFinite(message.timestamp)?{timestamp:message.timestamp}:{}),
-  ...(data?{attachments:data.attachments?.map(file=>typeof file==='string'?(view.attachmentRefs?.[file]??file):{...file,ref:view.attachmentRefs?.[file.ref]??file.ref}),steering:data.mode==='steer'}:{}),
+  ...(data?{attachments:data.attachments?.map(file=>typeof file==='string'?(view.attachmentRefs?.[file]??file):{...file,ref:view.attachmentRefs?.[file.ref]??file.ref}),steering:data.mode==='steer',...(data.creativeRequestId?{creativeRequestId:data.creativeRequestId}:{})}:{}),
   ...(message.role==='assistant'?{thinking:parts(message).filter(part=>part.type==='thinking'&&!part.redacted).map(part=>part.thinking).join('\n'),calls:parts(message).filter(part=>part.type==='toolCall').map(part=>({id:part.id,name:part.name,arguments:part.arguments})),modelId:message.model,usage:hasReportedUsage(message)?message.usage:undefined,durationMs:message.durationMs,responseOutputTokens:message.responseOutputTokens??estimatedOutput(message),error:message.errorMessage}:{}),
   ...(message.role==='toolResult'?{toolName:message.toolName,callId:message.toolCallId,isError:message.isError,invalidArgumentFields:argumentFields,durationMs:message.durationMs,...(message.toolUsage?{toolUsage:message.toolUsage}:{})}:{}),
  });

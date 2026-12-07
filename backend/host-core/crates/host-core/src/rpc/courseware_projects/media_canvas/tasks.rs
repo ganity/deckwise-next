@@ -3,12 +3,16 @@ use super::super::scene_images::{
     canvas_reference as scene_reference, ImageRequest, ReferenceImage,
 };
 use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use sha2::{Digest, Sha256};
 use crate::db::courseware_projects::tts::{Phase, RejectedRequest, TaskRef};
 
 mod assets;
 
 const JOURNAL: &str = "coursewareMediaCanvasImages.v1";
 const MAX_INTENTS: usize = 300;
+const MAX_REFERENCES: usize = 4;
+const MAX_REFERENCE_BYTES: usize = 12 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -23,7 +27,11 @@ struct Params {
     task_ref: Option<TaskRef>,
     asset: Option<ImageAsset>,
     bytes_base64: Option<String>,
+    mime_type: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
     rejected_request: Option<RejectedRequest>,
+    reference_index: Option<usize>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -81,22 +89,22 @@ impl Intent {
             drafts: vec![self.draft.clone()],
         };
         super::validate(&sample, "validation")?;
+        let references = self.request.references();
         if !id(&self.intent_id)
             || self.draft.kind != "image"
-            || self.draft.references.len() > 1
             || self.request.kind != "image"
             || !id(&self.request.model)
             || self.request.input != self.draft.prompt
             || self.request.input.trim().is_empty()
             || self.request.input.encode_utf16().count() > 4000
-            || self.request.reference_image.is_some() != !self.draft.references.is_empty()
-            || self
-                .request
-                .reference_image
-                .as_ref()
-                .is_some_and(|reference| {
-                    !reference.valid() || self.draft.references[0].revision != reference.sha256
-                })
+            || references.len() > MAX_REFERENCES
+            || references.len() != self.draft.references.len()
+            || !self.request.reference_images.is_empty()
+                && (self.request.reference_image.is_some() || references.len() < 2)
+            || references.iter().zip(&self.draft.references).any(|(reference, draft)| {
+                !reference.valid() || reference.byte_length > 8 * 1024 * 1024 || reference.sha256 != draft.revision
+            })
+            || references.iter().map(|reference| reference.byte_length).sum::<usize>() > MAX_REFERENCE_BYTES
             || uuid::Uuid::parse_str(&self.idempotency_key).is_err()
             || self.request_hash != self.request.hash()
             || (self.phase == Phase::Submitted) != self.task_ref.is_some()
@@ -164,6 +172,20 @@ fn load(state: &AppState, key: &str) -> Result<Vec<Intent>, JsonRpcError> {
     Ok(intents)
 }
 
+fn creative_key(state: &AppState, session_id: &str, key: &str, intent_id: &str) -> Result<Option<String>, JsonRpcError> {
+    let creative = state.db.kv_get("creativeMedia.scope", session_id).map_err(error)?.is_some();
+    creative.then(|| serde_json::to_string(&(key, intent_id)).map_err(|e| error(e.into()))).transpose()
+}
+
+fn load_creative(state: &AppState, key: &str) -> Result<Option<Intent>, JsonRpcError> {
+    let Some(value) = state.db.kv_get("coursewareCreativeImage.v1", key).map_err(error)? else {
+        return Ok(None);
+    };
+    let intent: Intent = serde_json::from_value(value).map_err(|_| invalid("Invalid creative image intent"))?;
+    intent.validate()?;
+    Ok(Some(intent))
+}
+
 fn canvas_reference(
     state: &AppState,
     root: &str,
@@ -172,26 +194,49 @@ fn canvas_reference(
     asset_id: &str,
     sha256: &str,
 ) -> Result<(ReferenceImage, std::path::PathBuf, Value), JsonRpcError> {
+    if asset_id.strip_prefix("canvas-upload:") == Some(sha256) && hash(sha256) {
+        let key = serde_json::to_string(&(root, session_id, principal_key, sha256))
+            .map_err(|e| error(e.into()))?;
+        let asset = state.db.kv_get("coursewareMediaCanvasUploads.v1", &key).map_err(error)?
+            .ok_or_else(|| invalid("Canvas upload is unavailable in this task"))?;
+        let reference: ReferenceImage = serde_json::from_value(json!({
+            "sha256": asset["sha256"], "mimeType": asset["mimeType"], "byteLength": asset["byteLength"]
+        })).map_err(|e| error(e.into()))?;
+        let (path, length) = crate::courseware::snapshot_assets::verify(&state.data_dir, sha256).map_err(error)?;
+        if length != reference.byte_length as u64 {
+            return Err(invalid("Canvas reference length changed"));
+        }
+        return Ok((reference, path, asset));
+    }
     if let Some(intent_id) = asset_id.strip_prefix("canvas-image:") {
         if !id(intent_id) || !hash(sha256) {
             return Err(invalid("Invalid canvas image reference"));
         }
         let key = serde_json::to_string(&(root, session_id, principal_key))
             .map_err(|e| error(e.into()))?;
-        let intents = load(state, &key)?;
-        let intent = intents
-            .iter()
+        if let Some(creative) = creative_key(state, session_id, &key, intent_id)? {
+            if let Some(intent) = load_creative(state, &creative)? {
+                return assets::reference(state, &intent, sha256);
+            }
+        }
+        let intent = load(state, &key)?.into_iter()
             .find(|intent| intent.intent_id == intent_id)
             .ok_or_else(|| invalid("Canvas reference must be an owned archived PNG or JPEG"))?;
-        return assets::reference(state, intent, sha256);
+        return assets::reference(state, &intent, sha256);
     }
     scene_reference(state, root, session_id, principal_key, asset_id, sha256)
 }
 
-fn save(state: &AppState, key: &str, intents: &[Intent]) -> Result<(), JsonRpcError> {
-    let value = serde_json::to_value(intents).map_err(|e| error(e.into()))?;
-    state.db.kv_set(JOURNAL, key, &value).map_err(error)?;
-    if state.db.kv_get(JOURNAL, key).map_err(error)?.as_ref() != Some(&value) {
+fn save(state: &AppState, key: &str, creative: Option<&str>, intents: &[Intent]) -> Result<(), JsonRpcError> {
+    let (namespace, key, value) = if let Some(key) = creative {
+        let intent = intents.first().filter(|_| intents.len() == 1).ok_or_else(|| invalid("Invalid creative image scope"))?;
+        ("coursewareCreativeImage.v1", key, serde_json::to_value(intent))
+    } else {
+        (JOURNAL, key, serde_json::to_value(intents))
+    };
+    let value = value.map_err(|e| error(e.into()))?;
+    state.db.kv_set(namespace, key, &value).map_err(error)?;
+    if state.db.kv_get(namespace, key).map_err(error)?.as_ref() != Some(&value) {
         return Err(invalid("Canvas image intent was not stored"));
     }
     state.db.source_adoption_barrier().map_err(error)
@@ -212,10 +257,17 @@ pub(super) async fn handle(
             "model",
         ]),
         "courseware.mediaCanvas.image.list" => {}
+        "courseware.mediaCanvas.image.reference.import" =>
+            fields.extend(["bytesBase64", "mimeType", "width", "height"]),
         "courseware.mediaCanvas.image.get"
         | "courseware.mediaCanvas.image.begin"
-        | "courseware.mediaCanvas.image.reference"
         | "courseware.mediaCanvas.image.asset.get" => fields.push("intentId"),
+        "courseware.mediaCanvas.image.reference" => {
+            fields.push("intentId");
+            if params.get("referenceIndex").is_some() {
+                fields.push("referenceIndex");
+            }
+        }
         "courseware.mediaCanvas.image.bind" => fields.extend(["intentId", "taskRef"]),
         "courseware.mediaCanvas.image.reject" => fields.extend(["intentId", "rejectedRequest"]),
         "courseware.mediaCanvas.image.asset.stage"
@@ -248,9 +300,33 @@ pub(super) async fn handle(
         serde_json::to_string(&(&root, &p.session_id, &project_id)).map_err(|e| error(e.into()))?;
     let key = serde_json::to_string(&(&root, &p.session_id, &p.principal_key))
         .map_err(|e| error(e.into()))?;
+    if method == "courseware.mediaCanvas.image.reference.import" {
+        super::canvas_workspace(&state, &p.session_id)?;
+        let encoded = p.bytes_base64.as_deref().filter(|v| v.len() <= 11_184_812)
+            .ok_or_else(|| invalid("Reference image is too large"))?;
+        let bytes = STANDARD.decode(encoded).map_err(|_| invalid("Invalid reference image"))?;
+        let mime = p.mime_type.as_deref().unwrap_or_default();
+        let valid_signature = match mime {
+            "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+            _ => false,
+        };
+        let size_ok = |n: Option<u32>| n.is_some_and(|n| (1..=4096).contains(&n));
+        if !valid_signature || bytes.len() > 8 * 1024 * 1024 || !size_ok(p.width) || !size_ok(p.height) {
+            return Err(invalid("Invalid reference image"));
+        }
+        let sha256 = hex::encode(Sha256::digest(&bytes));
+        crate::courseware::snapshot_assets::archive_bytes(&state.data_dir, &sha256, &bytes).map_err(error)?;
+        let upload_key = serde_json::to_string(&(root_text, &p.session_id, &p.principal_key, &sha256))
+            .map_err(|e| error(e.into()))?;
+        state.db.kv_set("coursewareMediaCanvasUploads.v1", &upload_key, &json!({
+            "sha256": sha256, "mimeType": mime, "byteLength": bytes.len(), "width": p.width, "height": p.height
+        })).map_err(error)?;
+        return Ok(json!({"assetId": format!("canvas-upload:{sha256}"), "revision": sha256}));
+    }
     let canvas = super::load(&state, &canvas_key, &project_id)?;
-    let mut intents = load(&state, &key)?;
     if method == "courseware.mediaCanvas.image.list" {
+        let intents = load(&state, &key)?;
         return Ok(
             json!({ "intents": intents.iter().map(|intent| intent.view(canvas.as_ref())).collect::<Vec<_>>() }),
         );
@@ -260,10 +336,21 @@ pub(super) async fn handle(
         .as_deref()
         .filter(|value| id(value))
         .ok_or_else(|| invalid("Invalid canvas intent ID"))?;
+    let creative = creative_key(&state, &p.session_id, &key, intent_id)?;
+    let mut intents = if let Some(target) = &creative {
+        if let Some(intent) = load_creative(&state, target)? {
+            vec![intent]
+        } else {
+            load(&state, &key)?.into_iter().filter(|intent| intent.intent_id == intent_id).collect()
+        }
+    } else {
+        load(&state, &key)?
+    };
     if matches!(
         method,
         "courseware.mediaCanvas.image.prepare" | "courseware.mediaCanvas.image.begin"
     ) {
+        super::canvas_workspace(&state, &p.session_id)?;
         if crate::sessions::session_mode(&state.db, &p.session_id)
             .map_err(error)?
             .as_deref()
@@ -274,15 +361,6 @@ pub(super) async fn handle(
                 "Canvas generation requires Agent mode",
                 "PERMISSION_DENIED",
             ));
-        }
-        if !state
-            .db
-            .kv_get(TASK_NAMESPACE, &p.session_id)
-            .map_err(error)?
-            .and_then(|task| task["taskType"].as_str().map(str::to_owned))
-            .is_some_and(|kind| ["plain", "scene", "import"].contains(&kind.as_str()))
-        {
-            return Err(invalid("Select a courseware task before generating images"));
         }
     }
     if method == "courseware.mediaCanvas.image.prepare" {
@@ -299,36 +377,34 @@ pub(super) async fn handle(
             return Err(conflict());
         }
         if draft.kind != "image"
-            || draft.references.len() > 1
+            || draft.references.len() > MAX_REFERENCES
             || draft.prompt.trim().is_empty()
             || draft.prompt.encode_utf16().count() > 4000
         {
-            return Err(invalid("Image generation requires a nonempty prompt up to 4000 characters and at most one reference"));
+            return Err(invalid("Image generation requires a nonempty prompt up to 4000 characters and up to four reference images"));
         }
         let model = p
             .model
             .filter(|model| id(model))
             .ok_or_else(|| invalid("Invalid image model"))?;
+        let mut references = draft.references.iter().map(|reference| {
+            canvas_reference(
+                &state, root_text, &p.session_id, &p.principal_key,
+                &reference.asset_id, &reference.revision,
+            ).map(|(reference, _, _)| reference)
+        }).collect::<Result<Vec<_>, _>>()?;
+        if references.iter().any(|reference| reference.byte_length > 8 * 1024 * 1024)
+            || references.iter().map(|reference| reference.byte_length).sum::<usize>() > MAX_REFERENCE_BYTES
+        {
+            return Err(invalid("Reference images must be at most 8 MiB each and 12 MiB total"));
+        }
         let request = ImageRequest {
             parameters: Some(ImageRequest::default_parameters(false)),
             kind: "image".into(),
             model,
             input: draft.prompt.clone(),
-            reference_image: draft
-                .references
-                .first()
-                .map(|reference| {
-                    canvas_reference(
-                        &state,
-                        root_text,
-                        &p.session_id,
-                        &p.principal_key,
-                        &reference.asset_id,
-                        &reference.revision,
-                    )
-                    .map(|(reference, _, _)| reference)
-                })
-                .transpose()?,
+            reference_image: if references.len() == 1 { references.pop() } else { None },
+            reference_images: references,
         };
         if let Some(existing) = intents.iter().find(|intent| intent.intent_id == intent_id) {
             if existing.draft.id != draft.id
@@ -357,7 +433,7 @@ pub(super) async fn handle(
         intent.validate()?;
         let view = intent.view(Some(canvas));
         intents.push(intent);
-        save(&state, &key, &intents)?;
+        save(&state, &key, creative.as_deref(), &intents)?;
         return Ok(view);
     }
     let index = intents
@@ -382,7 +458,7 @@ pub(super) async fn handle(
                 .ok_or_else(|| invalid("Image bytes are required"))?,
             method == "courseware.mediaCanvas.image.asset.restore",
         )?;
-        save(&state, &key, &intents)?;
+        save(&state, &key, creative.as_deref(), &intents)?;
         return assets::files(&state, &intents[index], canvas.as_ref());
     }
     if method == "courseware.mediaCanvas.image.asset.get" {
@@ -390,11 +466,12 @@ pub(super) async fn handle(
     }
     let intent = &mut intents[index];
     if method == "courseware.mediaCanvas.image.reference" {
+        let index = p.reference_index.unwrap_or_default();
         let reference = intent
             .draft
             .references
-            .first()
-            .ok_or_else(|| invalid("Image intent has no reference"))?;
+            .get(index)
+            .ok_or_else(|| invalid("Image intent has no reference at this index"))?;
         let (actual, path, asset) = canvas_reference(
             &state,
             root_text,
@@ -403,16 +480,16 @@ pub(super) async fn handle(
             &reference.asset_id,
             &reference.revision,
         )?;
-        if intent.request.reference_image.as_ref() != Some(&actual) {
+        if intent.request.references().get(index) != Some(&actual) {
             return Err(conflict());
         }
         return Ok(json!({ "path": path, "reference": actual, "asset": asset }));
     }
     if method == "courseware.mediaCanvas.image.begin" {
-        if !intent.current(canvas.as_ref()) || intent.phase != Phase::Prepared {
+        if (creative.is_none() && !intent.current(canvas.as_ref())) || intent.phase != Phase::Prepared {
             return Err(conflict());
         }
-        if let Some(reference) = intent.draft.references.first() {
+        for reference in &intent.draft.references {
             canvas_reference(
                 &state,
                 root_text,
@@ -456,9 +533,13 @@ pub(super) async fn handle(
         intent.phase = Phase::Submitted;
         intent.validate()?;
     }
-    let view = intent.view(canvas.as_ref());
+    // A creative turn binds its own immutable draft. Later turns may replace the composer draft.
+    let mut view = intent.view(canvas.as_ref());
+    if creative.is_some() {
+        view["current"] = json!(true);
+    }
     if method != "courseware.mediaCanvas.image.get" {
-        save(&state, &key, &intents)?;
+        save(&state, &key, creative.as_deref(), &intents)?;
     }
     Ok(view)
 }

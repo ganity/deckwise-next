@@ -21,6 +21,86 @@ pub(super) async fn confirm_exit(child: &mut Child, missing_rss: anyhow::Error) 
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn opened_path(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+    use std::{
+        ffi::{CStr, OsStr},
+        os::{fd::AsRawFd, unix::ffi::OsStrExt},
+    };
+    let mut buffer = [0i8; libc::PATH_MAX as usize];
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let bytes = unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_bytes();
+    Ok(OsStr::from_bytes(bytes).into())
+}
+
+#[cfg(windows)]
+pub(super) fn opened_path(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+    use std::{
+        ffi::OsString,
+        os::windows::{ffi::OsStringExt, io::AsRawHandle},
+    };
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                0,
+            )
+        } as usize;
+        if length == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if length < buffer.len() {
+            return Ok(OsString::from_wide(&buffer[..length]).into());
+        }
+        buffer.resize(length + 1, 0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn worker_rss(pid: u32) -> Result<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if read != size {
+        return Err(anyhow!(RSS_UNAVAILABLE));
+    }
+    Ok(unsafe { info.assume_init() }.pti_resident_size)
+}
+
+#[cfg(windows)]
+pub(super) fn worker_rss(pid: u32) -> Result<u64> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::{
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return Err(anyhow!(RSS_UNAVAILABLE));
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut info = PROCESS_MEMORY_COUNTERS::default();
+    info.cb = std::mem::size_of_val(&info) as u32;
+    if unsafe { K32GetProcessMemoryInfo(handle.as_raw_handle(), &mut info, info.cb) } == 0 {
+        return Err(anyhow!(RSS_UNAVAILABLE));
+    }
+    Ok(info.WorkingSetSize.max(info.PeakWorkingSetSize) as u64)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

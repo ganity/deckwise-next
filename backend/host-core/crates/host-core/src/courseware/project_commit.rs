@@ -1,12 +1,10 @@
 //! Recoverable Host-owned PPTX/teaching pair; authority migration is mounted separately.
+use super::commit_directory::Directory;
 use crate::db::courseware_projects::portable::{Media, Teaching, MAX_MEDIA_BYTES};
 use anyhow::{anyhow, ensure, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 const SOURCE: &str = "lesson.pptx";
@@ -45,122 +43,13 @@ struct Pending {
     next: Revision,
 }
 
-// Retained directory handles prevent parent-path symlink swaps from redirecting I/O.
-struct Directory(File);
-impl Directory {
-    fn open(path: &Path) -> Result<Self> {
-        Ok(Self(
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-                .open(path)?,
-        ))
-    }
-    fn path(&self, name: &str) -> PathBuf {
-        assert!(!name.is_empty() && !name.contains('/') && name != "." && name != "..");
-        PathBuf::from(format!("/proc/self/fd/{}/{}", self.0.as_raw_fd(), name))
-    }
-    fn child(&self, name: &str) -> Result<Self> {
-        let path = self.path(name);
-        match std::fs::create_dir(&path) {
-            Ok(()) => self.0.sync_all()?,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-        Self::open(&path)
-    }
-    fn read(&self, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(self.path(name))
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        ensure!(
-            file.metadata()?.is_file() && file.metadata()?.len() <= limit,
-            "COURSEWARE_INVALID: bounded regular project file required"
-        );
-        let mut bytes = Vec::new();
-        file.take(limit + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= limit,
-            "COURSEWARE_INVALID: project file grew beyond limit"
-        );
-        Ok(Some(bytes))
-    }
-    fn create(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(self.path(name))?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        self.0.sync_all()?;
-        Ok(())
-    }
-    fn publish(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        let temporary = format!("{}.tmp", uuid::Uuid::new_v4());
-        self.create(&temporary, bytes)?;
-        let result = std::fs::hard_link(self.path(&temporary), self.path(name));
-        let _ = std::fs::remove_file(self.path(&temporary));
-        result?;
-        self.0.sync_all()?;
-        Ok(())
-    }
-    fn move_without_replace(
-        &self,
-        name: &str,
-        destination: &Directory,
-        target: &str,
-    ) -> Result<()> {
-        let source = std::ffi::CString::new(name)?;
-        let target = std::ffi::CString::new(target)?;
-        // SAFETY: directory descriptors and NUL-terminated names remain alive throughout the syscall.
-        let result = unsafe {
-            libc::renameat2(
-                self.0.as_raw_fd(),
-                source.as_ptr(),
-                destination.0.as_raw_fd(),
-                target.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        if result != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        self.0.sync_all()?;
-        destination.0.sync_all()?;
-        Ok(())
-    }
-    fn replace(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        let temporary = format!("{}.tmp", uuid::Uuid::new_v4());
-        self.create(&temporary, bytes)?;
-        let result = std::fs::rename(self.path(&temporary), self.path(name));
-        if result.is_err() {
-            let _ = std::fs::remove_file(self.path(&temporary));
-        }
-        result?;
-        self.0.sync_all()?;
-        Ok(())
-    }
-    fn remove(&self, name: &str) -> Result<()> {
-        std::fs::remove_file(self.path(name))?;
-        self.0.sync_all()?;
-        Ok(())
-    }
-}
-
 pub struct ProjectCommitStore {
     root: Directory,
     metadata: Directory,
     objects: Directory,
     displaced: Directory,
     media: Directory,
-    lock: File,
+    lock: Option<File>,
     #[cfg(test)]
     fail_after: Option<usize>,
     #[cfg(test)]
@@ -170,7 +59,9 @@ pub struct ProjectCommitStore {
 impl Drop for ProjectCommitStore {
     fn drop(&mut self) {
         // A concurrently spawned child may still hold the descriptor until exec.
-        let _ = self.lock.unlock();
+        if let Some(lock) = &self.lock {
+            let _ = lock.unlock();
+        }
     }
 }
 
@@ -198,8 +89,11 @@ impl ProjectCommitStore {
     }
     /// Anchor every relative component before journal recovery can modify project files.
     pub fn open_in_workspace(workspace: &Path, root: &Path) -> Result<Self> {
+        let canonical = crate::workspace::simple_canonicalize(workspace)?;
+        let relative = root
+            .strip_prefix(workspace)
+            .or_else(|_| root.strip_prefix(&canonical))?;
         let workspace = workspace.canonicalize()?;
-        let relative = root.strip_prefix(&workspace)?;
         let mut directory = Directory::open(&workspace)?;
         for component in relative.components() {
             let std::path::Component::Normal(name) = component else {
@@ -208,19 +102,13 @@ impl ProjectCommitStore {
             let name = name
                 .to_str()
                 .ok_or_else(|| anyhow!("COURSEWARE_INVALID: non-UTF8 project directory"))?;
-            directory = Directory::open(&directory.path(name))?;
+            directory = directory.open_child(name)?;
         }
         Self::from_directory(directory)
     }
     fn from_directory(root: Directory) -> Result<Self> {
         let metadata = root.child(".deckwise")?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(metadata.path("writer.lock"))?;
+        let lock = metadata.open_lock("writer.lock")?;
         ensure!(
             lock.metadata()?.is_file(),
             "COURSEWARE_INVALID: invalid project writer lock"
@@ -230,23 +118,20 @@ impl ProjectCommitStore {
         let objects = metadata.child("objects")?;
         let displaced = metadata.child("displaced")?;
         let media = root.child("media")?;
-        let device = std::os::unix::fs::MetadataExt::dev(&root.0.metadata()?);
-        ensure!(
-            [&metadata, &objects, &displaced, &media]
-                .iter()
-                .all(|directory| directory
-                    .0
-                    .metadata()
-                    .is_ok_and(|value| std::os::unix::fs::MetadataExt::dev(&value) == device)),
-            "COURSEWARE_INVALID: project commit files must share a filesystem"
-        );
+        let device = root.identity()?.0;
+        for dir in [&metadata, &objects, &displaced, &media] {
+            ensure!(
+                dir.identity()?.0 == device,
+                "COURSEWARE_INVALID: project commit files must share a filesystem"
+            );
+        }
         let mut store = Self {
             root,
             metadata,
             objects,
             displaced,
             media,
-            lock,
+            lock: Some(lock),
             #[cfg(test)]
             fail_after: None,
             #[cfg(test)]
@@ -255,6 +140,65 @@ impl ProjectCommitStore {
         store.recover()?;
         Ok(store)
     }
+    // Import may read a selected, read-only backup. Validate a pending revision
+    // exactly as recovery would, without publishing it back into that backup.
+    pub fn open_backup(path: &Path) -> Result<Self> {
+        let root = Directory::open(path)?;
+        let metadata = root.open_child(".deckwise")?;
+        Ok(Self {
+            objects: metadata.open_child("objects")?,
+            displaced: metadata.open_child("displaced")?,
+            media: root.open_child("media")?,
+            root,
+            metadata,
+            lock: None,
+            #[cfg(test)]
+            fail_after: None,
+            #[cfg(test)]
+            boundaries: 0,
+        })
+    }
+
+    pub fn import_source(workspace: &Path, id: uuid::Uuid, source: &[u8]) -> Result<PathBuf> {
+        let workspace = workspace.canonicalize()?;
+        let imports = Directory::open(&workspace)?
+            .child(".deckwise-ppt")?
+            .child("imports")?;
+        let name = format!("{id}-lesson.pptx");
+        imports.write_staged(&format!("{id}.tmp"), &name, source, false)?;
+        Ok(crate::workspace::simple_canonicalize(
+            workspace.join(".deckwise-ppt/imports").join(name),
+        )?)
+    }
+
+    pub fn discard_import(
+        workspace: &Path,
+        id: uuid::Uuid,
+        sha256: &str,
+        document: &str,
+    ) -> Result<()> {
+        let desktop = Directory::open(&workspace.canonicalize()?)?.child(".deckwise-ppt")?;
+        let imports = desktop.child("imports")?;
+        let source = format!("{id}-lesson.pptx");
+        match imports.remove(&format!("{id}.tmp")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            result => result?,
+        }
+        if let Some(bytes) = imports.read(&source, MAX_SOURCE)? {
+            if digest(&bytes) != sha256 {
+                // The user changed this orphan. Keep their file and its revisions.
+                return Ok(());
+            }
+            imports.remove(&source)?;
+        }
+        match desktop.open_child("revisions") {
+            Ok(dir) => dir.remove_tree(document)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+
     /// Publishes a new copy under the authorized workspace; never overwrites a destination.
     pub fn create_copy(
         workspace: &Path,
@@ -266,31 +210,57 @@ impl ProjectCommitStore {
         let workspace_path = workspace.canonicalize()?;
         let parent = Directory::open(&workspace_path)?.child("courseware-copies")?;
         let name = format!("{}.deckwise", content.project_uuid);
-        std::fs::create_dir(parent.path(&name))?;
-        parent.0.sync_all()?;
-        let mut copy = Self::from_directory(Directory::open(&parent.path(&name))?)?;
-        for asset in &content.media {
-            copy.archive_media(asset, &load_media(asset)?)?;
+        match parent.open_child(&name) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+            Ok(_) => anyhow::bail!("COURSEWARE_CONFLICT: copied project already exists"),
         }
-        copy.commit(
-            None,
-            content.commit_id,
-            source,
-            &serde_json::to_vec(content)?,
-        )?;
-        ensure!(
-            copy.current()?.is_some(),
-            "COURSEWARE_CONFLICT: copied project is not committed"
-        );
+        // Only a verified directory gets a .deckwise name, even if the process exits mid-copy.
+        let lock = parent.open_lock(".export.lock")?;
+        lock.try_lock()
+            .map_err(|_| anyhow!("Another project export is in progress"))?;
+        // A crash releases the OS lock. Reap only the stage identified by our journal.
+        let journal = ".export-stage.json";
+        if let Some(bytes) = parent.read(journal, MAX_JOURNAL)? {
+            let id: uuid::Uuid = serde_json::from_slice(&bytes)?;
+            parent.remove_tree(&format!(".{id}.partial"))?;
+            parent.remove(journal)?;
+        }
+        let id = uuid::Uuid::new_v4();
+        let stage = format!(".{id}.partial");
+        parent.publish(journal, &serde_json::to_vec(&id)?)?;
+        let publication = (|| -> Result<_> {
+            let mut copy = Self::from_directory(parent.create_child(&stage)?)?;
+            for asset in &content.media {
+                copy.archive_media(asset, &load_media(asset)?)?;
+            }
+            copy.commit(
+                None,
+                content.commit_id,
+                source,
+                &serde_json::to_vec(content)?,
+            )?;
+            ensure!(
+                copy.current()?.is_some(),
+                "COURSEWARE_CONFLICT: copied project is not committed"
+            );
+            let identity = copy.root.identity()?;
+            drop(copy); // Windows holds the directory against renames until its handles close.
+            parent.move_without_replace(&stage, &parent, &name)?;
+            Ok(identity)
+        })();
+        if publication.is_err() {
+            parent.remove_tree(&stage)?;
+        }
+        parent.remove(journal)?;
+        let identity = publication?;
         let result = workspace_path.join("courseware-copies").join(name);
         let current = Directory::open(&result)?;
-        use std::os::unix::fs::MetadataExt;
         ensure!(
-            current.0.metadata()?.ino() == copy.root.0.metadata()?.ino()
-                && current.0.metadata()?.dev() == copy.root.0.metadata()?.dev(),
+            current.identity()? == identity,
             "COURSEWARE_CONFLICT: copied project directory moved"
         );
-        Ok(result)
+        Ok(crate::workspace::simple_canonicalize(result)?)
     }
     fn boundary(&mut self) -> Result<()> {
         #[cfg(test)]
@@ -392,7 +362,9 @@ impl ProjectCommitStore {
         Ok(teaching)
     }
     pub fn current(&mut self) -> Result<Option<CommittedFiles>> {
-        self.recover()?;
+        if let Some(files) = self.recover()? {
+            return Ok(Some(files));
+        }
         let revision = self.index()?;
         self.public_matches(revision.as_ref())?;
         revision
@@ -544,9 +516,9 @@ impl ProjectCommitStore {
         self.boundary()?;
         Ok(())
     }
-    fn recover(&mut self) -> Result<()> {
+    fn recover(&mut self) -> Result<Option<CommittedFiles>> {
         let Some(bytes) = self.metadata.read("pending.json", MAX_JOURNAL)? else {
-            return Ok(());
+            return Ok(None);
         };
         let pending: Pending = serde_json::from_slice(&bytes)?;
         ensure!(
@@ -583,14 +555,14 @@ impl ProjectCommitStore {
                 MAX_SOURCE,
                 &pending.next.source_sha256,
                 pending.previous.as_ref().map(|old| &old.source_sha256),
-                source,
+                &source,
             ),
             (
                 TEACHING,
                 MAX_TEACHING,
                 &pending.next.teaching_sha256,
                 pending.previous.as_ref().map(|old| &old.teaching_sha256),
-                teaching,
+                &teaching,
             ),
         ];
         // Validate the whole pair before replacing either file on recovery.
@@ -609,6 +581,13 @@ impl ProjectCommitStore {
                 "COURSEWARE_CONFLICT: retained predecessor contains external changes"
             );
         }
+        if self.lock.is_none() {
+            return Ok(Some(CommittedFiles {
+                revision: pending.next,
+                source,
+                teaching,
+            }));
+        }
         for (name, limit, next, previous, bytes) in files {
             let backup = format!("{}-{name}", pending.next.commit_id);
             self.replace_public(name, limit, next, previous, &bytes, &backup)?;
@@ -619,7 +598,7 @@ impl ProjectCommitStore {
         self.boundary()?;
         self.metadata.remove("pending.json")?;
         self.boundary()?;
-        Ok(())
+        Ok(None)
     }
 }
 

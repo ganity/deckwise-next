@@ -1,7 +1,9 @@
-export const host = 'http://127.0.0.1:8795';
+import desktopProcess from 'process';
+const port=Number(desktopProcess.env?.DECKWISE_NEXT_PORT??8795);
+export const host = 'http://127.0.0.1:'+(Number.isInteger(port)&&port>0&&port<=65535?port:8795);
 export async function request(path: string, input?: unknown): Promise<any> {
   // A human file choice can outlast the native HTTP receive timeout.
-  if(path==='/api/composer/pick'||path==='/api/project/pick-folders'||path==='/api/courseware/script/pick'){
+  if(path==='/api/import/portable'||path==='/api/composer/pick'||path==='/api/project/pick-folders'||path==='/api/courseware/script/pick'||path==='/api/skills/local/import'){
     const {requestId}=await request(path+'/start',input??{});
     for(;;){
       const result=await request(path+'/status',{requestId});

@@ -1,9 +1,10 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-const root = new URL("../", import.meta.url).pathname;
+const root = fileURLToPath(new URL("../", import.meta.url));
 const directory = resolve(root, ".tools/results/business-core");
 await mkdir(resolve(directory, "tmp"), { recursive: true });
 const origin = JSON.parse(await readFile(resolve(root, ".tools/business-core-tests/origin.json"), "utf8"));

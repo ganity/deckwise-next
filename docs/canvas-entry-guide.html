@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeckWise · 任务与画布入口说明</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:var(--background,#f8f8f6);color:var(--foreground,#222);font:14px/1.55 Inter,"PingFang SC","Microsoft YaHei",sans-serif}main{max-width:1220px;margin:auto;padding:clamp(10px,2vw,25px)}h1,h2,h3,p{margin:0}h1{font-size:clamp(21px,3vw,29px);letter-spacing:-.04em}button,select,input,textarea{font:inherit}button{cursor:pointer;color:inherit}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #917323;outline-offset:2px}.intro,.switcher,.row,.bar,.group,.brand,.field,.tabs{display:flex;align-items:center;gap:8px}.intro{justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:14px}.switcher{background:#e7eae6;color:#36413a;border-radius:9px;padding:3px;gap:0}.switcher button{border:0;border-radius:6px;background:transparent;padding:6px 12px}.switcher button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #16201130;font-weight:650}
+.window{--green:#235b48;--soft:#eaf3ec;background:white;color:#262827;border:1px solid #cbd0ca;border-radius:13px;overflow:hidden;box-shadow:0 5px 20px #17231b0e}.desktop{display:flex;min-height:365px;align-items:stretch}.sidebar{flex:0 0 clamp(150px,23%,275px);background:#f3f3f3;border-right:1px solid #e3e4e2;min-width:0;padding-bottom:18px}.brand,.bar,.tabs{min-height:46px;padding:6px 12px}.brand img{width:21px;height:21px}.brand{font-size:16px}.end{margin-left:auto}.navbody{padding:6px 9px}.group{padding:6px 3px;gap:5px}.group button:first-child{flex:1;text-align:left}.subtle,small{font-size:12px;color:#666d68}.hintIcon{display:inline-block;font-size:15px;color:#777}.window button{border:0;background:none;border-radius:6px;padding:4px 7px}.window button:hover{background:#e5ece6}.window button.current{background:#e2e5e1;font-weight:600}.mutedIcon{font-size:17px;color:#707670}.task{display:block;width:100%;text-align:left;font-size:13px;overflow-wrap:anywhere}.list{padding-left:12px}.cap{margin:8px 0 4px}.tag{display:inline-grid;place-items:center;width:19px;height:19px;background:#285d48;color:#fff;border-radius:50%;font:700 12px/1 Arial;flex-shrink:0}.bar .tag,.group .tag{vertical-align:middle}.center{display:flex;flex-direction:column;flex:1;min-width:0}.bar,.tabs{border-bottom:1px solid #e6e7e5;gap:4px}.bar strong{flex:1;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bar button{white-space:nowrap}.window .spot{background:#eaf3ec;color:#164e37;box-shadow:inset 0 0 0 1px #9bbca6}.transcript{padding:20px 16px;flex:1;min-width:0}.bubble{max-width:32em;margin:0 0 12px auto;background:#f3f3f3;border-radius:12px;padding:10px 13px;width:fit-content}.answer{font-size:13px;line-height:1.7}.composer{margin:14px;border:1px solid #dbded9;border-radius:14px;padding:12px;color:#797e79}.composer small{display:block;margin-top:10px}.panel{flex:0 0 34%;min-width:0;border-left:1px solid #d9ddd8;background:#fcfdfb}.panelBody{padding:16px}.tabs strong{font-size:13px;flex:1}.window button.plus{font-size:17px;padding:2px 8px}.toolList{display:grid;gap:5px;margin-top:12px}.toolList span,.toolList button{padding:5px 9px;border-radius:6px;text-align:left;background:#f0f2ef}.notice{font-size:13px;border-top:1px solid #d5e1d8;background:#edf4ef;color:#264d39;padding:10px 14px}.guide{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:14px}.guide p{font-size:13px;margin-top:4px}.guide b{font-size:14px}.guide .tag{margin-right:5px}.field{align-items:stretch;flex-direction:column}.field select,.field input,.field textarea{border-radius:7px;padding:7px;border:1px solid #bfc8bf;color:#232823;background:white}.panel textarea{width:100%}.window button.primary,.dialog button.primary{background:#264f3e;color:#fff}.panelBody h3{font-size:15px;margin-bottom:6px}.boardArea{margin-bottom:12px;padding:14px 10px;background:#f1f3ed;background-image:radial-gradient(#c9cfc2 .85px,transparent .85px);background-size:12px 12px;border-radius:8px}.paper{background:white;border:1px solid #ccd4c8;border-radius:5px;padding:7px;width:fit-content}.boardLog{max-height:110px;overflow:auto;font-size:12px}.boardLog p{margin-bottom:6px;overflow-wrap:anywhere}.dialog{max-width:min(370px,92%);border:1px solid #d2d6d1;border-radius:14px;color:#242824;background:white;padding:20px}.dialog::backdrop{background:#131c175c}.dialog .field{margin:12px 0}.dialog button{border:1px solid #cdd1cc;border-radius:6px;background:white;padding:5px 9px}.dialog h2{font-size:18px}
+[hidden]{display:none!important}@media(max-width:850px){.desktop:has(.panel:not([hidden])) .sidebar{flex-basis:140px}.desktop:has(.panel:not([hidden])) .bar{flex-wrap:wrap}.desktop:has(.panel:not([hidden])) .bar strong{flex-basis:100%}}
+@media(max-width:670px){.desktop{display:grid;grid-template-columns:minmax(108px,32%) minmax(0,1fr);min-height:330px}.panel{grid-column:1/-1;border-top:1px solid #d9ddd8;border-left:0}.bar{flex-wrap:wrap}.bar strong{flex-basis:100%}.group{flex-wrap:wrap}.bar,.brand,.tabs{padding:7px}.navbody{padding:6px}.transcript{padding:12px}.list{padding-left:3px}.guide{display:block}.guide article{margin:10px 0}.guide p{display:inline}.guide b{margin-right:5px}.toolList{grid-template-columns:repeat(2,minmax(0,1fr))}.intro{gap:7px}.bubble{padding:8px}}
+</style>
+<main><div class="intro"><h1>任务与画布入口</h1><div class="switcher" aria-label="选择要查看的界面"><button id="today">当前界面</button><button id="future">建议方案</button></div></div>
+<div class="window"><div class="desktop">
+<aside class="sidebar"><div class="brand"><img id="logo" alt="" src="data:image/png;base64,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"><b>DeckWise</b><span class="end mutedIcon" aria-hidden="true">◧</span></div><div class="navbody">
+<div class="row"><small>课件</small><span class="end hintIcon" aria-hidden="true">↕</span></div>
+<p class="subtle cap">置顶任务</p><button class="task" id="pinned"></button>
+<div class="group"><button id="folder" aria-expanded="true">⌄ 科学备课</button><button id="folderNew" title="在科学备课新建任务" aria-label="在科学备课新建任务">✎</button></div>
+<div id="tree" class="list"><div class="row cap"><span class="tag">1</span><small>今天</small></div><div id="taskRows"></div></div></div></aside>
+<section class="center"><div class="bar"><strong id="title"></strong><button id="add" aria-label="新建任务"><span class="tag">2</span> 新建任务</button><span class="hintIcon" aria-hidden="true">⌕</span><button id="quick" class="spot" hidden>打开画布</button><button id="open" class="spot" title="展开工作面板" aria-label="展开工作面板"><span class="tag">3</span> ◫</button></div>
+<div class="transcript"><div class="bubble" id="brief"></div><p class="answer" id="reply"></p></div><div class="composer">继续课件对话…<small>课件主 Chat</small></div></section>
+<aside class="panel" id="panel" hidden><div class="tabs"><strong id="panelTitle"></strong><button id="tools" class="plus" aria-label="添加工具" title="添加工具">＋</button><button id="close" aria-label="关闭工作面板" title="关闭工作面板">×</button></div>
+<div class="panelBody"><div id="workspace"><h3>课件工作区</h3><small>课件规划　教学故事　教学讲稿　课件编辑</small></div>
+<div id="menu" hidden><h3>添加工具</h3><div class="toolList"><span>课件工作区</span><span>文件</span><span>变更审阅</span><span>教学团队</span><button id="media" class="spot">媒体画布　→</button><span>SVG 编辑</span><span>浏览器</span></div></div>
+<div id="canvas" hidden><h3>媒体画布</h3><div id="currentCanvas"><small>添加草稿　·　生成记录　·　刷新画布</small><div class="boardArea"><div class="paper">画布还是空的</div></div></div>
+<div id="ideaCanvas" hidden><div class="boardArea"><div class="paper" id="asset"></div></div><form class="field" id="chat"><strong>画布对话</strong><div class="boardLog" id="messages" role="log"></div><textarea id="message" rows="2" aria-label="画布消息" placeholder="描述素材或下一处修改…"></textarea><button class="primary">发送到画布</button></form></div></div></div></aside>
+</div><div class="notice" role="status" id="next"></div></div>
+<div class="guide"><article><b><span class="tag">1</span>找任务</b><p>展开左侧项目名，点下面的任务。置顶任务在项目上方。</p></article><article><b><span class="tag">2</span>新建任务</b><p>点标题栏「新建任务」，也可以点项目名右侧的新建图标。</p></article><article><b><span class="tag">3</span>开画布</b><p id="route"></p></article></div>
+<dialog class="dialog" id="dialog"><form id="create"><h2>新建课件任务</h2><label class="field">任务类型<select id="type"><option>普通 PPT 生成</option><option>场景式课件生成</option><option>已有 PPT 导入</option><option>自由创作</option></select></label><label class="field">任务名称<input id="name" maxlength="50" placeholder="输入示例任务名"></label><div class="row"><button type="button" id="cancel">取消</button><button class="primary">创建任务</button></div></form></dialog></main>
+<script>
+const $ = id => document.getElementById(id);
+const makeTask = (title, brief) => ({title, brief, messages:[], draft:''});
+const tasks = [makeTask('影子为什么会变长','给二年级做一节观察影子的科学课。'),makeTask('种子的旅行','一起认识种子的传播方式。')];
+const pinned = makeTask('科学实验导入','设计一次简单的课堂实验。');
+let active = tasks[0], proposed = false, panel = '', expanded = true;
+function changeTask(task){
+  active = task;
+  panel = '';
+  render();
+}
+function render(){
+  $('today').setAttribute('aria-pressed', String(!proposed));
+  $('future').setAttribute('aria-pressed', String(proposed));
+  $('folder').setAttribute('aria-expanded',String(expanded));
+  $('tree').hidden = !expanded;
+  $('pinned').textContent = pinned.title;
+  $('pinned').classList.toggle('current', active === pinned);
+  $('taskRows').replaceChildren(...tasks.map(task=>{
+    const row=document.createElement('button');
+    row.className='task'+(task===active?' current':'');
+    row.textContent=task.title;
+    row.onclick=()=>changeTask(task);
+    return row;
+  }));
+  $('title').textContent=active.title;
+  $('brief').textContent=active.brief;
+  $('reply').textContent=active===tasks.find(t=>t.title==='影子为什么会变长')?'可以先让学生比较同一根木杆在上午和中午的影子，再记录观察结果。':'可以在当前任务中继续准备材料。';
+  $('quick').hidden=!proposed;
+  $('quick').textContent='③ 打开画布';
+  $('open').hidden=Boolean(panel);
+  $('open').innerHTML=proposed?'◫':'<span class="tag">3</span> ◫';
+  $('panel').hidden=!panel;
+  $('workspace').hidden=panel!=='workspace';
+  $('menu').hidden=panel!=='menu';
+  $('canvas').hidden=panel!=='canvas';
+  $('currentCanvas').hidden=proposed;
+  $('ideaCanvas').hidden=!proposed;
+  $('panelTitle').textContent={workspace:'课件工作区',menu:'新工具',canvas:'媒体画布'}[panel]||'';
+  $('tools').classList.toggle('spot',panel==='workspace');
+  $('asset').textContent='当前任务 · '+active.title;
+  $('messages').replaceChildren(...active.messages.map(text=>{const p=document.createElement('p');p.textContent=text;return p;}));
+  $('message').value=active.draft;
+  $('route').textContent=proposed?'建议在任务标题栏增加「打开画布」，直接进入右侧画布及其专属对话。':'标题栏最右侧「展开工作面板」→ 面板顶部「＋」→「媒体画布」。';
+  $('next').textContent=panel==='canvas'?(proposed?'已打开建议版画布。在右侧发一条消息，再切换左侧任务试试。':'已到达现有媒体画布。点上方「建议方案」可体验拟新增的快捷入口。'):panel==='menu'?'请点工具列表中的「媒体画布」。':panel==='workspace'?'工作面板已展开。请点面板顶部的「＋ 添加工具」。':proposed?'试一试：点当前任务标题栏的「③ 打开画布」。':'试一试：点项目下的任一任务，再点标题栏最右侧标有 ③ 的面板图标。';
+}
+function showPanel(value){panel=value;render()}
+function mode(value){proposed=value;showPanel('')}
+$('today').onclick=()=>mode(false);
+$('future').onclick=()=>mode(true);
+$('pinned').onclick=()=>changeTask(pinned);
+$('folder').onclick=()=>{expanded=!expanded;render()};
+$('open').onclick=()=>showPanel('workspace');
+$('quick').onclick=$('media').onclick=()=>showPanel('canvas');
+$('tools').onclick=()=>showPanel('menu');
+$('close').onclick=()=>showPanel('');
+$('folderNew').onclick=$('add').onclick=()=>{$('create').reset();$('dialog').showModal()};
+$('cancel').onclick=()=>$('dialog').close();
+$('create').onsubmit=event=>{
+  event.preventDefault();
+  const task=makeTask($('name').value.trim()||$('type').value,'已创建「'+$('type').value+'」示例任务。');
+  tasks.unshift(task);expanded=true;$('dialog').close();changeTask(task);
+};
+$('message').oninput=event=>active.draft=event.target.value;
+$('chat').onsubmit=event=>{
+  event.preventDefault();
+  if(!active.draft.trim())return;
+  active.messages.push('你 · '+active.draft.trim());
+  active.draft='';render();$('messages').scrollTop=$('messages').scrollHeight;
+};
+render();
+</script></html>

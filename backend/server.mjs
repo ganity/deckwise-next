@@ -1,5 +1,9 @@
 import {sceneBackgroundPreview} from './scene-backgrounds.mjs';
+import {canvasMxapi} from './canvas-mxapi.mjs';
+import {canvasVideo} from './canvas-video.mjs';
+import {creativeChat} from './creative-chat.mjs';
 import {SkillRunner,inspectSkillPackage} from './skill-runner.mjs';
+import { portableExports } from './portable-exports.mjs';
 import { pickLocalPaths, pickerJobs } from './file-picker.mjs';
 import { listInstalledFonts } from './vendor/main/system-fonts.ts';
 import { synthesizeSpeech, transcribeAttachment } from './speech.mjs';
@@ -7,6 +11,8 @@ import { visualLibrary } from './visual-library.mjs';
 import { editorRefinementReference, imageThumbnail, prepareGeneratedEditorImage } from './editor-image-pixels.mjs';
 import {inspectPresentation,presentationProject,presentationSlide,PresentationRequests} from './presentation.mjs';
 import {mergeBuiltinSkills} from './courseware-skill.mjs';
+import {pruneDocumentPreviews} from './document-preview.mjs';
+import {openAttachmentOffice} from './attachment-office.mjs';
 import {createHtmlPreview} from './html-preview.mjs';
 import { recordPastedImages } from './clipboard-images.mjs';
 import {loadComposerTemplates} from './vendor/agent-runtime/prompt-templates.ts';
@@ -15,7 +21,7 @@ import {PROMPT_ENHANCEMENT_SYSTEM_PROMPT,PROMPT_ENHANCEMENT_USER_PREFIX} from '.
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, stat, writeFile, rename, rm } from 'node:fs/promises';
-import { join, basename, dirname, relative, resolve } from 'node:path';
+import { join, basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -112,7 +118,38 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   const installDirectory = installRoot && await realpath(installRoot);
   const desktopUpdates = !!installDirectory && !within(installDirectory, await realpath(directory));
   directory=await realpath(directory);
-  const localPath=value=>resolveLocalPath(value,directory);
+  const grantsFile=join(directory,'selected-project-roots.json');
+  let projectRoots=new Set(),grantWrites=Promise.resolve();
+  try {
+    const saved=JSON.parse(await readFile(grantsFile,'utf8'));
+    if(!Array.isArray(saved)||!saved.every(path=>typeof path==='string'&&isAbsolute(path)))throw new SyntaxError('项目目录授权记录无效');
+    projectRoots=new Set(saved);
+  }catch(error){
+    if(error instanceof SyntaxError)console.warn('项目目录授权记录损坏，请重新选择外部项目文件夹');
+    else if(error.code!=='ENOENT')throw error;
+  }
+  const localPath=value=>resolveLocalPath(value,directory,projectRoots);
+  const pickedFolders=new Set(),cloneParents=new Set();
+  async function syncProjectRoots(paths=[]){
+    const write=grantWrites.then(async()=>{
+      const next=new Set(projectRoots);
+      for(const path of paths)if(!within(root,path)&&!within(directory,path))next.add(path);
+      if(!next.size)return;
+      const {projects}=await core.call('projects.list');
+      const {groups}=await core.call('project.groups.list');
+      const registered=new Set([...projects.map(project=>project.path),...groups.flatMap(group=>group.roots.map(root=>root.path))]);
+      for(const path of next)if(!registered.has(path))next.delete(path);
+      if(next.size===projectRoots.size&&[...next].every(path=>projectRoots.has(path)))return;
+      const temporary=grantsFile+'.'+randomUUID()+'.tmp';
+      try{await writeFile(temporary,JSON.stringify([...next]),{flag:'wx',mode:0o600});await rename(temporary,grantsFile);projectRoots=next;}
+      finally{await rm(temporary,{force:true});}
+    });
+    grantWrites=write.catch(()=>{});await write;
+  }
+  async function selectedPath(value,selected){
+    const path=await realpath(resolve(root,value));
+    return selected.has(path)?path:localPath(path);
+  }
   const sortValues=['recent','oldest','name','created'],sortPath=join(directory,'session-sort.json');
   let sessionSort='recent',sortWrites=Promise.resolve();
   try{const saved=JSON.parse(await readFile(sortPath,'utf8'));if(sortValues.includes(saved.sort))sessionSort=saved.sort;}catch(error){if(error.code!=='ENOENT'&&!(error instanceof SyntaxError))throw error;}
@@ -120,7 +157,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   try{const saved=JSON.parse(await readFile(sidebarPath,'utf8'));if(saved&&typeof saved.sessions==='object'&&!Array.isArray(saved.sessions)&&saved.sessions)sessionSidebar={sessions:saved.sessions,projects:saved.projects&&typeof saved.projects==='object'&&!Array.isArray(saved.projects)?saved.projects:{},showArchived:saved.showArchived===true};}catch(error){if(error.code!=='ENOENT'&&!(error instanceof SyntaxError))throw error;}
   const widthPath=join(directory,'work-panel-width.json');let workPanelWidth=null,widthWrites=Promise.resolve();
   try{const saved=JSON.parse(await readFile(widthPath,'utf8'));if(Number.isSafeInteger(saved.width)&&saved.width>=1)workPanelWidth=saved.width;}catch(error){if(error.code!=='ENOENT'&&!(error instanceof SyntaxError))throw error;}
-  const core = new BusinessCore(join(directory,'core'));try{await core.start();}catch(error){await core.close();throw error;}
+  const core = new BusinessCore(join(directory,'core'));try{await core.start();await syncProjectRoots();}catch(error){await core.close();throw error;}
   const hostVersion=(await core.call('app.getVersion')).version, hostInstance=randomUUID();
   let proxyMode='system';
   const applyNetworkSettings=value=>{
@@ -136,6 +173,8 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   let sessionScan=0, scannedSessions=new Map();
   const auth = new domain.DesktopAuthSession({ dataDir: directory, mediaRelayHost: core, onChanged() {}, log() {} });
   try{await auth.restore();}catch(error){auth.dispose();await core.close();throw error;}
+  const mxapiCanvas = canvasMxapi(directory,auth,core);
+  const videoCanvas = canvasVideo(directory,auth,core,domain.videoRequestHash);
   const builtInProvider = managedCatalog(auth);
   const modelDefaults = async settings => {
     if (settings.defaultProviderId && settings.defaultProviderId !== managedProviderId) return settings;
@@ -155,12 +194,20 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   },'讲解词选择器');
   const folderPicker=pickerJobs(async input=>{
     const paths=await pickFolders({folders:true,multiple:input.multiple===true});
-    return {folders:await Promise.all(paths.map(localPath))};
+    const folders=await Promise.all(paths.map(async path=>{
+      const folder=await realpath(path);
+      if(!(await stat(folder)).isDirectory())throw Error('请选择文件夹');
+      return folder;
+    }));
+    const selected=input.cloneParent===true?cloneParents:pickedFolders;
+    for(const folder of folders)selected.add(folder);
+    return {folders};
   },'项目文件夹选择器');
   const sceneAdoptions = new Map();
   const nativeWebview=process.env.DECKWISE_TEST_UNSANDBOXED_WEBKIT==='1'?{available:true,testOnlySandboxBypass:true}:await probeWebviewSandbox();
   process.env.DECKWISE_PPT_MASTER_SKILL_ROOT??=join(root,'.tools/ppt-master');
   const pptPreview=new domain.PptPreviewController(),presentationRequests=new PresentationRequests(pptPreview);
+  const documentViews=new Map();
   const htmlPreviews=new Map(),htmlPreviewEpochs=new Map();
   const classroomPreviews = new Map();
   const previewUrl=preview=>{
@@ -201,7 +248,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     const source=await localPath(preview.path);
     const parent=join(directory,'candidate-previews');await mkdir(parent,{recursive:true,mode:0o700});
     const dir=await mkdtemp(join(parent,'preview-'));
-    const sourceRoot=mode==='background'?dirname(source):within(directory,source)?directory:root;
+    const sourceRoot=dirname(source);
     const editor=createOffice({rootDir:root,sourceRoot,dataDir:dir,sourcePath:source,readOnly:true,expectedSha256:preview.sha256,documentId:preview.candidateId});
     if(mode==='background'){
       let unmount;
@@ -285,8 +332,101 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   });
   const agents = new Agents(core, auth, directory, id => {
     if (!office || officeSession !== id) throw new Error('请在当前会话打开已绑定的课件'); return office;
-  },plugins,vendorOAuth);
-  async function startImport(sessionId,sourcePath,sourceName,expectedHash) {
+  },plugins,vendorOAuth,localPath);
+  const creative=creativeChat(directory,auth,core,{video:videoCanvas,music:mxapiCanvas,owner:id=>agents.get(id)});
+  agents.creative=creative;
+  let creativeSaveOwner;
+  const creativeSave=pickerJobs(async ({sessionId,key,candidateId})=>{
+    const scope=creative.authorize(sessionId,true);
+    await creative.chat(sessionId);
+    const order=creative.round(sessionId,key)?.order;
+    if(!order)throw Error('这轮没有可保存的作品');
+    const paths=await pickFolders({folders:true,multiple:false});
+    if(!paths.length)return {cancelled:true};
+    const folder=await realpath(paths[0]);
+    scope.principal.assertCurrent();
+    await creative.chat(sessionId);
+    let bytes, extension, fileKey=order.key;
+    if(order.kind==='image'){
+      const owner=await agents.get(sessionId), args={sessionId,intentId:key};
+      await creative.archivedImage(sessionId,key);
+      const image=await owner.canvasImages.preview(args);
+      extension={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[image.image.asset.mimeType];
+      bytes=Buffer.from(image.dataUrl.split(',',2)[1],'base64');
+    }else if(order.kind==='video'){
+      ({bytes}=await videoCanvas.run(sessionId,'archive',{key}));
+      extension='mp4';
+    }else{
+      const saved=(await mxapiCanvas.run(sessionId,'list')).find(job=>job.key===candidateId&&job.order?.sourceKey===key);
+      if(!saved)throw Error('请先完成该候选的格式导出');
+      const audio=await mxapiCanvas.run(sessionId,'archive',{key:saved.key});
+      bytes=Buffer.from(audio.dataUrl.split(',',2)[1],'base64');
+      extension=saved.order.format;
+      fileKey=saved.key;
+    }
+    scope.principal.assertCurrent();
+    if(!bytes?.length||!['png','jpg','webp','mp4','mp3','m4a','wav'].includes(extension))throw Error('作品文件不可用');
+    const target=join(folder,'DeckWise-'+fileKey+'.'+extension);
+    const temporary=join(folder,'.deckwise-'+randomUUID()+'.tmp');
+    try {
+      await writeFile(temporary,bytes,{mode:0o600,flag:'wx'});
+      scope.principal.assertCurrent();
+      await domain.publishNewFile(temporary,target);
+    } catch(error) {
+      if(error.code==='EEXIST')throw Error('目标文件已存在，请选择其他文件夹');
+      throw error;
+    } finally {
+      await rm(temporary,{force:true});
+    }
+    return {path:target};
+  },'作品保存');
+  const exports=portableExports(directory);
+  const portableImport=pickerJobs(async ({sessionId})=>{
+    const session=await sessionOf(sessionId);
+    const workspace=await realpath(session.projectPath);
+    const checkTask=async()=>{
+      const {task}=await core.call('courseware.task.get',{sessionId});
+      if(session.mode!=='agent'||task?.taskType!=='import'||task.importPath)throw Error('请选择尚未绑定课件的导入任务');
+    };
+    await checkTask();
+    const folders=await pickFolders({folders:true,multiple:false});
+    if(!folders.length)return {canceled:true};
+    if(folders.length!==1)throw Error('请选择一个课件备份文件夹');
+    const backup=await realpath(folders[0]);
+    if(within(backup,workspace))throw Error('请选择备份文件夹以外的项目作为恢复位置');
+    await checkTask();
+    let jobId,terminal=false,restored=false;
+    try {
+      const {path,sha256,commitId}=await core.call('courseware.project.prepareOpen',{sessionId,backupPath:backup});
+      const bytes=await domain.readLiveSource(workspace,path);
+      if(domain.sourceHash(bytes)!==sha256)throw Error('导入副本已改变');
+      const revision=await domain.adoptionRevision(workspace,path,bytes);
+      ({jobId}=await core.call('courseware.parseStart',{sessionId,path:revision.documentPath}));
+      for(;;){
+        const status=await core.call('courseware.parseStatus',{jobId});
+        if(status.status==='RUNNING'){await delay(250);continue;}
+        terminal=true;
+        if(status.status!=='SUCCEEDED')throw Error(status.message??'备份课件解析失败');
+        break;
+      }
+      const result=await core.call('courseware.project.restore',{sessionId,jobId,sourcePath:backup,workingCopyPath:path,backupCommitId:commitId});
+      restored=true;
+      return {jobId,pages:result.project.pages.length,path};
+    } finally {
+      try {
+        if(jobId){
+          if(!terminal){
+            await core.call('courseware.parseCancel',{jobId});
+            while((await core.call('courseware.parseStatus',{jobId})).status==='RUNNING')await delay(100);
+          }
+          await core.call('courseware.parseRelease',{jobId});
+        }
+      } finally {
+        if(!restored)await core.call('courseware.project.discardImport',{sessionId});
+      }
+    }
+  },'恢复课件整包');
+  async function startImport(sessionId,sourcePath,{sourceName,expectedHash}={}) {
     const session = await sessionOf(sessionId); if (session.mode !== 'agent') throw new Error('只读会话不能导入');
     if(startingImport)throw Error('已有课件正在准备导入，请稍后重试');
     startingImport=true;
@@ -306,7 +446,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         importJob=undefined;
       }
       const path=await domain.importCoursewarePptx(session.projectPath,source,sourceName,expectedHash);
-      const bytes=await readFile(path);
+      const bytes=await domain.readLiveSource(session.projectPath,path);
       const revision=await domain.adoptionRevision(session.projectPath,path,bytes);
       const parsed=await core.call('courseware.parseStart',{sessionId:session.id,path:revision.documentPath});
       importJob={sessionId:session.id,jobId:parsed.jobId,path,source,sha256:domain.sourceHash(bytes),opening:false};
@@ -333,7 +473,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   }
   agents.importChatCourseware=async(sessionId,file,signal)=>{
     signal?.throwIfAborted();
-    const {jobId}=await startImport(sessionId,file.path,file.name,file.sha256);
+    const {jobId}=await startImport(sessionId,file.path,{sourceName:file.name,expectedHash:file.sha256});
     const deadline=Date.now()+120000;
     for(;;){
       signal?.throwIfAborted();
@@ -348,6 +488,15 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   };
   const skillRunner=agents.skillRunner=new SkillRunner(directory);
   const skillInstall=pickerJobs(({skill,runtime,revision})=>skillRunner.install(skill,runtime,revision),'Skill 环境安装');
+  const skillImport=pickerJobs(async ({folder,scope})=>{
+    const paths=await (folder?pickFolders:pickFiles??pickLocalPaths)({multiple:false,...(folder?{folders:true}:{})});
+    if(!paths.length)return {canceled:true};
+    if(paths.length!==1||(!folder&&!/\.(md|markdown)$/iu.test(paths[0])))throw Error('请选择一个 Markdown 文件或 Skill 文件夹');
+    const path=await realpath(paths[0]),info=await stat(path);
+    if(folder?!info.isDirectory():!info.isFile())throw Error(folder?'请选择 Skill 文件夹':'请选择一个 Markdown 文件');
+    if(folder)await inspectSkillPackage({path:join(path,'SKILL.md')},{manifest:false});
+    return core.call('skills.import',{path,...scope});
+  },'Skill 导入选择器');
   agents.openSavedReviewPreview = openSavedReviewPreview;
   const fixed=fixedCourseware({domain,core,auth,outputDirectory:join(directory,'courseware-builds'),sessionOf,getState:id=>agents.get(id),assertIdle:async session=>{
     if(session.mode!=='agent'||!session.projectPath)throw Error('请在可编辑课件任务中构建固定课堂');
@@ -389,7 +538,7 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     }
   };
   const decodePortable=async(bytes,mime)=>{const value=await probeMedia(join(directory,'media-tmp'),bytes,mime==='video/mp4');return typeof value==='number'?{durationMs:value}:value;};
-  const backgroundCourseware = new BackgroundCourseware({ domain, core, directory, mount: mountOffice,
+  const backgroundCourseware = new BackgroundCourseware({ domain, core, directory, resolvePath:localPath, mount: mountOffice,
     visible: () => office && { editor: office, sessionId: officeSession, handler: candidateHandler }, readonlyOrigin: renderOrigin,
     createHandler: options => createTeachingHandler({ domain, core, auth, agents, renderSourcePage, decodePortable, ...options }) });
   const assignTeam=teamAssignment({auth,core,sessionOf,visibleEditor:backgroundCourseware.visible,
@@ -400,6 +549,102 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         handler=>handler.prepareTeamSource(projectId),true,true);
       if(!prepared)throw Error('找不到可同步的已保存课件');
     }});
+  async function adoptCanvasMedia(editor,{sourceId,key,kind,page,editGeneration,owns,check}) {
+    const video=kind==='video';
+    const archived=video?await videoCanvas.run(sourceId,'archive',{key}):await mxapiCanvas.run(sourceId,'archive',{key});
+    if(!video&&!archived.fileName.endsWith('.mp3'))throw Error('课件内嵌音乐使用 MP3。可以在这里试听或取回其他格式。');
+    const bytes=video?archived.bytes:Buffer.from(archived.dataUrl.split(',',2)[1],'base64');
+    const described=await probeMedia(join(directory,'media-tmp'),bytes,video);
+    const durationMs=video?described.durationMs:described;
+    const sha256=createHash('sha256').update(bytes).digest('hex');
+    const assetId=`${video?'video':'music'}-${sha256}`;
+    await check();
+    const current=await editor.getContext();
+    if(current.page!==page||current.editGeneration!==editGeneration)throw Error('目标幻灯片已变化，请重新选择');
+    const route=async(operation,args={})=>(await editor.nativeTeachingRoute(operation,args,page,owns))?.value;
+    let view=await route('open');
+    const lesson=view?.project.pages[page-1];
+    if(!lesson||lesson.pageId!==view.pageId||view.readOnly||lesson.locked||view.assessment)
+      throw Error('选中的教学页不接受媒体编辑');
+    const actionId=`canvas-${key}`;
+    const field=video?'videoAssetId':'audioAssetId';
+    const existing=lesson.actions.find(action=>action.id===actionId);
+    if(existing?.[field]===assetId){
+      await editor.ensureSaved();
+      return {saved:true,page};
+    }
+    if(existing&&existing.type!=='video_slot')throw Error('此素材位置已更新，请检查当前页');
+    if(video&&!existing){
+      view=await route('write',{viewId:view.viewId,expectedTeachingRevision:view.project.teachingRevision,
+        expectedEditGeneration:editGeneration,actions:[...lesson.actions,{id:actionId,type:'video_slot',prompt:'画布视频'}]});
+      if(!view)throw Error('编辑器没有确认视频位置');
+    }
+    const verified=await route('adopt-audio',{viewId:view.viewId,expectedTeachingRevision:view.project.teachingRevision,
+      command:{kind,actionId,assetId,mimeType:video?'video/mp4':'audio/mpeg',sha256,durationMs,bytes:Uint8Array.from(bytes).buffer}});
+    if(!verified?.project.pages[page-1]?.actions.some(action=>action.id===actionId&&action[field]===assetId))
+      throw Error('编辑器没有确认素材采用');
+    await editor.save();
+    return {saved:true,page};
+  }
+  let creativeAdoptOwner;
+  const creativeAdopt=pickerJobs(({sessionId,...input})=>adoptCreative(sessionId,input),'采用作品');
+  async function creativeTarget(sourceId,targetId) {
+    const scope=creative.authorize(sourceId,true);
+    await creative.check(scope);
+    await sessionOf(targetId);
+    const target=await backgroundCourseware.target(targetId);
+    if(!target)throw Error('请选择已有可编辑 PPTX 的课件');
+    const bound=await core.call('courseware.mediaRelay.scope',{sessionId:targetId});
+    if(scope.team&&scope.team!==bound.teamProjectId)throw Error('团队作品只能用于所属团队的课件');
+    scope.principal.assertCurrent();
+    return {sourceSha256:domain.sourceHash(await domain.readLiveSource(target.workspace,target.source))};
+  }
+  async function adoptCreative(sourceId,input) {
+    const {targetId,key,kind,page,sourceSha256,operation}=input;
+    if(!['image','video','music'].includes(kind)||!Number.isSafeInteger(page)||page<1||
+        typeof sourceSha256!=='string'||!/^[a-f0-9]{64}$/u.test(sourceSha256))throw Error('无效的课件采用请求');
+    if((await creativeTarget(sourceId,targetId)).sourceSha256!==sourceSha256)
+      throw Error('课件文件已变化，请重新选择目标页');
+    const scope=creative.authorize(sourceId,true), principal=scope.principal;
+    const owns=()=>{try{principal.assertCurrent();return !agents.sessions.get(targetId)?.busy;}catch{return false;}};
+    const check=async()=>{
+      if(!owns())throw Error('课件有任务正在运行，或当前账户已改变');
+      await creative.check(scope);
+    };
+    const round=creative.round(sourceId,key);
+    if(kind!=='music'&&round?.order?.kind!==kind)throw Error('找不到指定的作品版本');
+    if(kind==='music'&&!(await mxapiCanvas.run(sourceId,'list')).some(job=>job.key===key&&job.order?.format==='mp3'&&job.state==='ready'))
+      throw Error('请先取得此候选的 MP3 文件');
+    const result=await backgroundCourseware.execute(targetId,sourceSha256,owns,async (_handler,editor)=>{
+      await check();
+      if(editor.status().dirty||editor.status().saving)throw Error('请先保存当前课件');
+      if((await editor.getContext()).page!==page)await editor.configurePage(page);
+      const target=await editor.getContext();
+      if(target.page!==page||target.readOnly)throw Error('选中的幻灯片不可用');
+      if(kind!=='image'){
+        if(!editor.usesEmbeddedTeaching())throw Error('请在支持原生教学媒体的课件中采用素材');
+        return adoptCanvasMedia(editor,{sourceId,key,kind,page,editGeneration:target.editGeneration,owns,check});
+      }
+      if(!['insert','background'].includes(operation))throw Error('无效的图片操作');
+      const owner=await agents.get(sourceId);
+      await creative.archivedImage(sourceId,key);
+      const image=await owner.canvasImages.preview({sessionId:sourceId,intentId:key});
+      const bytes=Buffer.from(image.dataUrl.split(',',2)[1],'base64');
+      const {sha256,width,height,mimeType,byteLength}=image.image.asset;
+      await check();
+      if(operation==='background'){
+        const decoded=await domain.nativeImage.createFromBuffer(bytes);
+        await editor.replaceSceneBackground(target,decoded.toPNG(),decoded.getSize(),check);
+      }else{
+        await editor.applyGeneratedImage(target,{assetId:'creative-'+key,mime:mimeType,width,height,sha256,byteLength},bytes,'insert',check);
+      }
+      await check();
+      await editor.save();
+      return {saved:true,page};
+    },true,kind==='image');
+    if(!result)throw Error('这个课件当前无法采用所选素材');
+    return result;
+  }
   agents.withNativeCourseware = backgroundCourseware.execute.bind(backgroundCourseware);
   const deliverySource = async sessionId => {
     const session = await sessionOf(sessionId), { task } = await core.call('courseware.task.get', { sessionId });
@@ -532,6 +777,8 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
   await agents.restoreSidebarOutcomes((await core.call('session.list')).sessions??[]);
   const scheduled=new ScheduledRunner(core,agents,directory);await scheduled.start();
   async function sessionOf(id) {
+    const scope=creative.authorize(id);
+    if(scope)await creative.check(scope);
     const { session } = await core.call('session.get', { id, messageLimit: 1 });
     if (!session) throw new Error('会话不存在'); if (session.projectPath) await localPath(session.projectPath); return session;
   }
@@ -575,6 +822,10 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     return {workspace,path};
   };
   async function call(method, params = {}) {
+    if(method.startsWith('session.')&&params.id){
+      const scope=creative.authorize(params.id);
+      if(scope)await creative.check(scope);
+    }
     if (!allowed.has(method)) throw new Error(`未开放的业务接口：${method}`);
     if(method==='settings.set'&&params.networkProxy!==undefined){
       const proxy=validateNetworkProxy(params.networkProxy);
@@ -582,7 +833,14 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
       params={...params,networkProxy:proxy.value};
     }
     if(method==='settings.set'&&params.managedContextWindow!==undefined&&(!Number.isSafeInteger(params.managedContextWindow)||params.managedContextWindow<1))throw Error('上下文窗口必须是正整数');
-    await checkPaths(params,localPath);
+    if(['project.group.update','project.group.create'].includes(method)&&Array.isArray(params.folders)){
+      const folders=await Promise.all(params.folders.map(path=>selectedPath(path,pickedFolders)));
+      await checkPaths({...params,folders:undefined},localPath);
+      params={...params,folders};
+    }else if(method==='projects.remove'&&(await core.call('projects.list')).projects.some(project=>project.path===params.path)){
+      // The project row can outlive a disconnected drive. Removing it only changes app data.
+      params={path:params.path};
+    }else await checkPaths(params,localPath);
     const session=params.sessionId?await sessionOf(params.sessionId):undefined;
     if(method==='courseware.task.updateEducation'&&params.importedSourcePath){
       if(session?.mode!=='agent')throw Error('只读会话不能修改教学对象');
@@ -613,6 +871,14 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     }
     const result=method==='providers.listModels'?await listProviderModels(core,params,vendorOAuth)
       :method==='providers.testConnection'?await testProviderConnection(core,params.id,vendorOAuth):await core.call(method,params);
+    if(['project.group.update','project.group.create','projects.remove'].includes(method)){
+      await syncProjectRoots(params.folders);
+      for(const folder of params.folders??[params.path])pickedFolders.delete(folder);
+    }
+    if(method==='session.list')result.sessions=creative.projectList(result.sessions??[]);
+    if(method==='search.sessions')result.hits=result.hits.filter(hit=>!creative.hasSession(hit.session.id));
+    if(method==='projects.list')result.projects=result.projects.filter(project=>!within(join(directory,'creative'),project.path));
+    if(method==='project.groups.list')result.groups=result.groups.filter(group=>!within(join(directory,'creative'),group.primaryPath));
     if(method==='settings.set'&&params.networkProxy!==undefined)applyNetworkSettings((await core.call('settings.get')).networkProxy);
     if(method==='settings.set'&&typeof params.language==='string')plugins.locale=params.language;
     if(method==='settings.set'&&(params.theme!==undefined||params.language!==undefined))plugins.updateAppearance(await core.call('settings.get'));
@@ -717,11 +983,18 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         const settings = await modelDefaults(results[0]);
         return send(response,200,{settings,hostVersion,hostInstance,desktopUpdates,systemLanguage:Intl.DateTimeFormat().resolvedOptions().locale,...data,managedModelReady,managedSearchSupported:process.env.DECKWISE_NEXT_MODEL_MODE!=='faux',onboarding:results.at(-1),auth:auth.getState(),sessionSort,workPanelWidth,sessionSidebar});
       }
+      if (request.method === 'GET' && url.pathname === '/api/billing/balance') {
+        return send(response,200,await auth.billingBalance());
+      }
       if (request.method === 'GET' && url.pathname === '/api/auth/qr.png') {
         const state = auth.getState(); if (state.status !== 'waitingForScan') throw new Error('请先获取二维码');
         const bytes = await QRCode.toBuffer(state.qrCodeText,{width:256,margin:2}); response.writeHead(200,{'content-type':'image/png','cache-control':'no-store'}); response.end(bytes); return;
       }
       if (request.method === 'GET' && url.pathname === '/api/chat/sidebar-status') return send(response,200,await agents.sidebarStatus());
+      if (request.method === 'GET' && ['/api/chat/state','/api/chat/history','/api/workflow'].includes(url.pathname)){
+        const scope=creative.authorize(url.searchParams.get('id'));
+        if(scope)await creative.check(scope);
+      }
       if (request.method === 'GET' && url.pathname === '/api/chat/state') return send(response,200,await chatState(url.searchParams.get('id'),url.searchParams.get('entriesVersion')));
       if (request.method === 'GET' && url.pathname === '/api/chat/history') return send(response,200,await agents.history(url.searchParams.get('id'),{...(url.searchParams.has('before')?{before:Number(url.searchParams.get('before'))}:{}),...(url.searchParams.has('query')?{query:url.searchParams.get('query')}:{}) ,...(url.searchParams.has('searchBefore')?{searchBefore:url.searchParams.get('searchBefore')}:{})}));
       if(request.method==='GET'&&url.pathname==='/presentation.html'){
@@ -737,7 +1010,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
       if (request.method !== 'POST' || !url.pathname.startsWith('/api/')) return send(response,404,{error:'接口不存在'});
       const input = await body(request,url.pathname==='/api/composer/paste'?180*1024*1024:['/api/chat/input','/api/chat/revise','/api/composer/enhance'].includes(url.pathname)?16*1024*1024:undefined);
       if(adoptionBusy)throw Error('课件正在采用候选或恢复，请稍后重试');
-      if(['/api/editor/open','/api/editor/close'].includes(url.pathname)||(url.pathname==='/api/editor/candidate'&&input.action==='adopt')){adoptionBusy=true;ownsAdoptionFence=true;}
+      if(['/api/editor/open','/api/editor/close','/api/canvas/adopt'].includes(url.pathname)||
+          (url.pathname==='/api/editor/candidate'&&input.action==='adopt')||
+          (url.pathname==='/api/editor/image'&&input.action==='applyCanvas')){adoptionBusy=true;ownsAdoptionFence=true;}
       if(input.sessionId){
         const session=await sessionOf(input.sessionId);
         const reads={
@@ -748,6 +1023,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           '/api/editor/import-narration':[],
           '/api/canvas':['get'],
           '/api/canvas/media':['models','list','status','exportStatus','preview','referencePreview'],
+          '/api/canvas/mxapi':['models','list','status','archive','preview'],
+          '/api/canvas/video':['models','list','status','archive'],
+          '/api/canvas/adopt':[],
         };
         if(session.mode!=='agent'&&reads[url.pathname]&&!reads[url.pathname].includes(input.action))throw Error('只读会话不能修改课件或生成媒体');
       }
@@ -797,17 +1075,21 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
             result=await core.call('projects.create',{path});
           }else{
             if(source==='local'&&(!Array.isArray(input.folders)||!input.folders.length||input.folders.length>20))throw Error('请选择 1 到 20 个文件夹');
-            const folders=source==='local'?await Promise.all(input.folders.map(localPath)):
-              [await domain.cloneGitRepository({url:clone.url,parentPath:await localPath(input.parentPath)})];
+            const folders=source==='local'?await Promise.all(input.folders.map(path=>selectedPath(path,pickedFolders))):
+              [await domain.cloneGitRepository({url:clone.url,parentPath:await selectedPath(input.parentPath,cloneParents)})];
             const {group}=await core.call('project.group.create',{name,folders});
+            await syncProjectRoots(folders);
+            for(const folder of folders)pickedFolders.delete(folder);
+            if(source==='git')cloneParents.delete(input.parentPath);
             const {projects}=await core.call('projects.list');
             result={group,project:{...projects.find(project=>project.path===group.primaryPath),path:group.primaryPath,name}};
           }
           await core.call('workspace.set',{path:result.project.path});break;
         }
         case '/api/project/open': {
-          const path=await localPath(input.path);if(!(await stat(path)).isDirectory())throw Error('请选择文件夹');
+          const path=await selectedPath(input.path,pickedFolders);if(!(await stat(path)).isDirectory())throw Error('请选择文件夹');
           const projects=await core.call('projects.list');if(!(projects.projects??[]).some(project=>project.path===path))await core.call('projects.create',{path});
+          await syncProjectRoots([path]);pickedFolders.delete(path);
           result=await core.call('workspace.set',{path});break;
         }
         case '/api/courseware/script/pick/start': result=scriptPicker.start();break;
@@ -856,7 +1138,17 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
         case '/api/composer/pick/start': result=picker.start();break;
         case '/api/composer/pick/status': result=picker.status(input.requestId);break;
         case '/api/chat/resolve-file': result=await resolveFilePreview(await fileSession(input.sessionId),input.path);break;
-        case '/api/attachments/preview': result=await previewAttachment(directory,await fileSession(input.sessionId),input);break;
+        case '/api/attachments/preview': {
+          const session=await fileSession(input.sessionId);
+          result=await previewAttachment(directory,session,input,input.officeViewer===true?async(target,extension)=>{
+            const view=await openAttachmentOffice(target,extension,async()=>resolveAttachment(directory,await fileSession(session.id),input.path));
+            if(documentViews.size>=16){const oldest=documentViews.keys().next().value;documentViews.get(oldest).close();documentViews.delete(oldest);}
+            documentViews.set(view.token,view);return {kind:view.kind,size:view.size,url:view.url,token:view.token};
+          }:undefined);break;
+        }
+        case '/api/attachments/preview/close': {
+          documentViews.get(input.token)?.close();documentViews.delete(input.token);result={ok:true};break;
+        }
         case '/api/attachments/open': await openFile(await resolveAttachment(directory,await fileSession(input.sessionId),input.path));result={ok:true};break;
         case '/api/composer/import': await sessionOf(input.sessionId);result=await picker.import(input.sessionId,input.token);break;
         case '/api/speech/transcribe': result=await transcribeAttachment(core,directory,await fileSession(input.sessionId),input.path);break;
@@ -1126,9 +1418,161 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           plugins.setWorkspace(workspace??null);const current=await plugins.refresh(input.action!=='command');
           result=input.action==='command'?await plugins.command(input.id,workspace):current;break;
         }
+        case '/api/creative/creative-save/start': {
+          const scope=creative.authorize(input.sessionId,true);
+          result=creativeSave.start(input);
+          creativeSaveOwner={principal:scope.principal.key,sessionId:input.sessionId,requestId:result.requestId};
+          break;
+        }
+        case '/api/creative/creative-save/status': {
+          if(!creativeSaveOwner||input.requestId!==creativeSaveOwner.requestId||auth.getCoursewarePrincipal().key!==creativeSaveOwner.principal)
+            throw Error('作品保存请求已失效');
+          await creative.check(creative.authorize(creativeSaveOwner.sessionId,true));
+          result=creativeSave.status(input.requestId);break;
+        }
+        case '/api/creative': {
+          if(input.action==='list'){result={sessions:await creative.list()};break;}
+          if(input.action==='create'){
+            result=await creative.create(input,await modelDefaults(await core.call('settings.get')));
+            break;
+          }
+          const id=input.sessionId;
+          const chatId=await creative.chat(id,true);
+          if(input.action==='history'){
+            result={rounds:creative.rounds(id,input.before),...(input.chatBefore?await agents.history(chatId,{before:input.chatBefore}):{})};
+          }else if(input.action==='open'||input.action==='state'){
+            const state=await agents.state(chatId);
+            if(!state.busy)creative.resume(id);
+            result={rounds:creative.rounds(id),draft:creative.draft(id),busy:state.busy,
+              entries:state.entries.filter(entry=>['user','assistant'].includes(entry.role)),chatBefore:state.before};
+          }else if(input.action==='draft'){
+            result=creative.draft(id,input.draft);
+          }else if(input.action==='send'){
+            const {text,prompt,mode,model,source,natural,durationSeconds,ratio,instrumental,lyrics,extendVideo,editVideo}=input;
+            if(extendVideo&&(mode!=='video'||!source||natural))throw Error('续长需要指定原视频');
+            if(editVideo&&(mode!=='video'||!source||natural||extendVideo))throw Error('编辑需要指定原视频');
+            const references=(input.references??[]).map(({assetId,revision,kind,label,durationMs,number,role})=>({assetId,revision,kind,label,durationMs,number,role}));
+            creative.remember(id,input.requestId,{text,prompt,mode,model,source,natural,durationSeconds,ratio,instrumental,lyrics,extendVideo,editVideo,references});
+            result=natural?await agents.submit(chatId,{text,requestId:input.requestId,creativeRequestId:input.requestId}):
+              await creative.generate(id,input.requestId,{kind:mode,source,action:extendVideo?'extend':source?'edit':'new'});
+          }else if(input.action==='image-jobs'){
+            result=await creative.imageJobs(id,input.keys);
+          }else if(input.action==='thumbnail'){
+            if(creative.round(id,input.key)?.order?.kind!=='image')throw Error('找不到所选图片');
+            const image=await creative.archivedImage(id,input.key);
+            if(!image.asset)throw Error('图片尚未完成');
+            const owner=await agents.get(id);
+            const {dataUrl}=await owner.canvasImages.preview({sessionId:id,intentId:input.key});
+            const decoded=await domain.nativeImage.createFromBuffer(Buffer.from(dataUrl.split(',',2)[1],'base64'));
+            const size=decoded.getSize();
+            const width=Math.min(size.width,640);
+            const thumb=decoded.resize({width,height:Math.max(1,Math.round(width*size.height/size.width))});
+            result={dataUrl:'data:image/png;base64,'+thumb.toPNG().toString('base64')};
+          }else if(input.action==='image'){
+            if(creative.round(id,input.key)?.order?.kind!=='image')throw Error('找不到所选图片');
+            result=await creative.archivedImage(id,input.key);
+          }else if(input.action==='targets'){
+            const scope=creative.authorize(id,true);
+            const {sessions}=await core.call('session.list');
+            const targets=await Promise.all(creative.projectList(sessions).filter(session=>session.mode==='agent').map(async session=>{
+              const target=await backgroundCourseware.target(session.id).catch(()=>null);
+              if(!target)return null;
+              if(scope.team&&(await core.call('courseware.mediaRelay.scope',{sessionId:session.id})).teamProjectId!==scope.team)return null;
+              if(['video','music'].includes(input.kind)){
+                const accepts=await backgroundCourseware.supportsEmbeddedMedia(target,await domain.readLiveSource(target.workspace,target.source)).catch(()=>false);
+                if(!accepts)return null;
+              }
+              return {id:session.id,title:session.title};
+            }));
+            scope.principal.assertCurrent();
+            result={targets:targets.filter(Boolean)};
+          }else if(input.action==='target'){
+            result=await creativeTarget(id,input.targetId);
+          }else if(input.action==='adopt-start'){
+            const scope=creative.authorize(id,true);
+            result=creativeAdopt.start(input);
+            creativeAdoptOwner={principal:scope.principal.key,sessionId:id,requestId:result.requestId};
+          }else if(input.action==='adopt-status'){
+            const scope=creative.authorize(id,true);
+            if(!creativeAdoptOwner||id!==creativeAdoptOwner.sessionId||input.requestId!==creativeAdoptOwner.requestId||
+                scope.principal.key!==creativeAdoptOwner.principal)throw Error('作品采用请求已失效');
+            result=creativeAdopt.status(input.requestId);
+          }else if(input.action==='choose'){
+            result=await creative.choose(id,input.key,input.number);
+          }else if(input.action==='retry'){
+            const round=creative.round(id,input.key);
+            if(!round?.error||!round.proposal||round.errorCode||round.order?.submitted)throw Error('该订单已有提交记录，请查询原单');
+            result=await creative.generate(id,input.key,JSON.parse(round.proposal));
+          }else throw Error('无效创作操作');
+          break;
+        }
+        case '/api/canvas/chat': {
+          const {sessionId, action} = input;
+          await sessionOf(sessionId);
+          if (action === 'draft') {
+            result = await core.call('courseware.mediaCanvas.chat.draft', {sessionId, draft: input.draft});
+            break;
+          }
+          if (!['open', 'state', 'send', 'stop', 'history'].includes(action)) throw Error('无效画布对话操作');
+          const chat = await core.call('courseware.mediaCanvas.chat.open', {sessionId});
+          if (action === 'open') result = chat;
+          if (action === 'state') {
+            const state = await agents.state(chat.id);
+            result = {entries: state.entries.filter(entry => ['user', 'assistant'].includes(entry.role)), busy: state.busy, failure: state.failure, before: state.before};
+          }
+          if (action === 'history') {
+            const page = await agents.history(chat.id, {before: Number(input.before)});
+            result = {entries: page.entries.filter(entry => ['user', 'assistant'].includes(entry.role)), before: page.before};
+          }
+          if (action === 'stop') result = await agents.abort(chat.id);
+          if (action === 'send') {
+            result = await agents.submit(chat.id, {text: input.text, requestId: input.requestId});
+          }
+          break;
+        }
+        case '/api/canvas/adopt': {
+          const {sessionId,key,kind,page,editGeneration}=input;
+          if(input.sourceSessionId&&input.sourceSessionId!==sessionId)throw Error('请从创作页选择作品和目标课件');
+          if (!['music','video'].includes(kind)||!Number.isSafeInteger(page)||page<1)
+            throw Error('无效的素材采用请求');
+          const editor=office, principal=auth.getCoursewarePrincipal();
+          const owns=()=>office===editor&&officeSession===sessionId;
+          const check=async()=>{
+            principal.assertCurrent();
+            if(!owns()||!editor?.status().ready||(await sessionOf(sessionId)).mode!=='agent'||(await agents.state(sessionId)).busy||!owns())
+              throw Error('请打开当前任务的可编辑课件并等待任务完成');
+          };
+          result=await backgroundCourseware.serial(async()=>{
+            await check();
+            const target=await editor.getContext();
+            if(target.page!==page||target.editGeneration!==editGeneration||target.readOnly)
+              throw Error('目标幻灯片已变化，请重新选择');
+            if(!editor.usesEmbeddedTeaching())throw Error('请在支持原生教学媒体的课件中采用素材');
+            return adoptCanvasMedia(editor,{sourceId:sessionId,key,kind,page,editGeneration,owns,check});
+          });
+          break;
+        }
+        case '/api/canvas/video': {
+          if(creative.hasSession(input.sessionId)&&['submit','submitConfirmed','exportSubmitConfirmed'].includes(input.action))creative.allowNewOrders();
+          await sessionOf(input.sessionId);
+          await core.call('courseware.mediaCanvas.get',{sessionId:input.sessionId,projectId:'canvas:'+input.sessionId});
+          result=await videoCanvas.run(input.sessionId,input.action,input.args);
+          if(input.action==='archive')result={dataUrl:`data:video/mp4;base64,${result.bytes.toString('base64')}`};
+          break;
+        }
+        case '/api/canvas/mxapi': {
+          if(creative.hasSession(input.sessionId)&&['submit','submitConfirmed','exportSubmitConfirmed'].includes(input.action))creative.allowNewOrders();
+          await sessionOf(input.sessionId);
+          await core.call('courseware.mediaCanvas.get',{sessionId:input.sessionId,projectId:'canvas:'+input.sessionId});
+          result=await mxapiCanvas.run(input.sessionId,input.action,input.args);
+          break;
+        }
         case '/api/canvas/media': {
+          if(creative.hasSession(input.sessionId)&&['submit','submitConfirmed','exportSubmitConfirmed'].includes(input.action))creative.allowNewOrders();
           const state=await agents.get(input.sessionId),service=input.kind==='image'?state.canvasImages:input.kind==='music'?state.canvasMusic:null;
           if(!service||!['models','prepare','list','quote','submitConfirmed','status','archive','restore','preview','referencePreview','exportPrepare','exportQuote','exportSubmitConfirmed','exportStatus','exportArchive','adopt'].includes(input.action)||typeof service[input.action]!=='function')throw Error('无效画布媒体操作');
+          if(input.kind==='music'&&!['list','status','preview','exportStatus','exportArchive','adopt'].includes(input.action))
+            throw Error('请通过画布的 MXAPI 音乐入口发起新订单');
           if(input.kind==='music'&&input.action==='adopt'){
             result=await state.narration.withSaved(input.sessionId,undefined,async saved=>{
               if(!Number.isInteger(input.args?.pageNumber)||input.args.pageNumber<1||saved.project.teachingRevision!==input.args.expectedTeachingRevision)throw Error('教学页面已变化，请重新选择采用位置');
@@ -1227,6 +1671,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           result={sessionId:imported.session.id,messages:imported.messages.length,imported:receipt.imported};break;
         }
         case '/api/import': result=await startImport(input.sessionId,input.path);break;
+        case '/api/import/portable': result=await portableImport.pick(input);break;
+        case '/api/import/portable/start': result=portableImport.start(input);break;
+        case '/api/import/portable/status': result=portableImport.status(input.requestId);break;
         case '/api/import/status': result=await core.call('courseware.parseStatus',{jobId:input.jobId});break;
         case '/api/import/open': result=await finishImport(input.sessionId,input.jobId);break;
         case '/api/editor/open': {
@@ -1311,6 +1758,25 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
             })();
           }
           else throw Error('未知检查操作');
+          break;
+        }
+        case '/api/editor/copy-project/status': {
+          const session=await sessionOf(input.sessionId);
+          result=await exports.status(session.id,session.projectPath);
+          if(input.requestId&&result.requestId!==input.requestId)throw Error('当前任务已有更新的导出记录');
+          break;
+        }
+        case '/api/editor/copy-project/start':
+        case '/api/editor/copy-project': {
+          const session=await sessionOf(input.sessionId),handler=candidateHandler;
+          if(officeSession!==session.id||!handler||office?.status().readOnly)
+            throw Error('请先打开可编辑的课件');
+          const state=await exports.start(session.id,session.projectPath,input.requestId??randomUUID(),id=>handler.copyProject(id));
+          result=state;
+          if(url.pathname==='/api/editor/copy-project'){
+            while(result.status==='running'){await delay(250);result=await exports.status(session.id,session.projectPath);}
+            if(result.status==='failed')throw Error(result.error);
+          }
           break;
         }
         case '/api/editor/teaching-view': {
@@ -1474,8 +1940,28 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           // Clearing an authorization must also work while a chat turn is running.
           if(input.action==='clear'){candidateHandler.imageClear();result={ok:true};break;}
           if((await sessionOf(input.sessionId)).mode!=='agent'||(await agents.state(input.sessionId)).busy)throw Error('请先等待当前任务完成');
-          if(input.action==='prepare')result=await candidateHandler.imagePrepare(input.source==='canvas'?{intentId:input.intentId,operation:input.operation}:{projectId:input.projectId,assetId:input.assetId});
+          if(input.action==='target'){const ctx=await office.getContext();result={page:ctx.page,editGeneration:ctx.editGeneration};}
+          else if(input.action==='prepare')result=await candidateHandler.imagePrepare(input.source==='canvas'?{intentId:input.intentId,operation:input.operation}:{projectId:input.projectId,assetId:input.assetId});
           else if(input.action==='approve')result=await candidateHandler.imageApprove(input.reviewId);
+          else if(input.action==='applyCanvas'){
+            const editor=office, handler=candidateHandler, sessionId=input.sessionId;
+            const initial=await editor.getContext();
+            const check=async()=>{
+              if(office!==editor||handler!==candidateHandler||officeSession!==sessionId||
+                  (await sessionOf(sessionId)).mode!=='agent'||(await agents.state(sessionId)).busy||
+                  office!==editor||handler!==candidateHandler)throw Error('课件编辑器或任务已改变');
+            };
+            if(initial.page!==input.page||initial.editGeneration!==input.editGeneration)throw Error('目标幻灯片已变化，请重新选择');
+            const approved=await handler.imagePrepare({intentId:input.intentId,operation:'insert'});
+            if(approved.target?.page!==initial.page)throw Error('目标幻灯片已变化，请重新选择');
+            const bytes=Buffer.from(approved.preview.slice(approved.preview.indexOf(',')+1),'base64');
+            try{
+              await editor.applyGeneratedImage(initial,approved.asset,bytes,'insert',check);
+              await check();
+              await editor.save();
+              result={saved:true,page:initial.page};
+            }finally{handler.imageClear();}
+          }
           else throw Error('无效图片审阅操作');
           break;
         }
@@ -1565,6 +2051,8 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           else throw Error('无效账户操作');
           break;
         }
+        case '/api/skills/local/import/status': result=skillImport.status(input.requestId);break;
+        case '/api/skills/local/import/start':
         case '/api/skills/local': {
           if(!['global','project'].includes(input.level))throw Error('Skill 作用域无效');
           let projectPath;
@@ -1574,15 +2062,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           }
           const scope={level:input.level,...(projectPath?{projectPath}:{})};
           if(input.action==='import'||input.action==='import-folder'){
-            const folder=input.action==='import-folder';
-            const paths=await (folder?pickFolders:pickFiles??pickLocalPaths)({multiple:false,...(folder?{folders:true}:{})});
-            if(!paths.length){result={canceled:true};break;}
-            if(paths.length!==1||(!folder&&!/\.(md|markdown)$/iu.test(paths[0])))throw Error('请选择一个 Markdown 文件或 Skill 文件夹');
-            const path=await realpath(paths[0]),info=await stat(path);
-            if(folder?!info.isDirectory():!info.isFile())throw Error(folder?'请选择 Skill 文件夹':'请选择一个 Markdown 文件');
-            if(folder)await inspectSkillPackage({path:join(path,'SKILL.md')},{manifest:false});
-            result=await core.call('skills.import',{path,...scope});
-          }else if(['reveal','runtime-status','runtime-install','runtime-install-status'].includes(input.action)){
+            const options={folder:input.action==='import-folder',scope};
+            result=url.pathname.endsWith('/start')?skillImport.start(options):await skillImport.pick(options);
+          }else if(url.pathname==='/api/skills/local'&&['reveal','runtime-status','runtime-install','runtime-install-status'].includes(input.action)){
             const {skills}=await core.call('skills.list',scope);
             const skill=skills.find(item=>item.id===input.id);
             if(!skill)throw Error('找不到 Skill');
@@ -1624,13 +2106,14 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     finally {if(ownsAdoptionFence)adoptionBusy=false;}
   });
   let closing;
-  const close=()=>closing??= (async()=>{clipboard.close();scheduled.stop();teamOnline.dispose();auth.dispose();if(proxyMode!=='system')applyNetworkSettings({mode:'system'});for(const preview of htmlPreviews.values())preview.close();htmlPreviews.clear();htmlPreviewEpochs.clear();await closeCandidatePreview();office?.close();renderEditor?.close();if(renderServer.listening)renderServer.close();renderServer.closeAllConnections();if(server.listening)server.close();server.closeAllConnections();await agents.close();await backgroundCourseware.close();await plugins.close();await vendorOAuth.close();await core.close();})();
+  const close=()=>closing??= (async()=>{clipboard.close();scheduled.stop();teamOnline.dispose();auth.dispose();if(proxyMode!=='system')applyNetworkSettings({mode:'system'});for(const view of documentViews.values())view.close();documentViews.clear();for(const preview of htmlPreviews.values())preview.close();htmlPreviews.clear();htmlPreviewEpochs.clear();await closeCandidatePreview();office?.close();renderEditor?.close();if(renderServer.listening)renderServer.close();renderServer.closeAllConnections();if(server.listening)server.close();server.closeAllConnections();await agents.close();await backgroundCourseware.close();await plugins.close();await vendorOAuth.close();await creative.close();mxapiCanvas.close();videoCanvas.close();await core.close();})();
   try{
     await new Promise((resolve,reject)=>{renderServer.once('error',reject);renderServer.listen(0,'127.0.0.1',resolve);});
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
   }
   catch(error){await close();throw error;}
   const address=server.address();const url=`http://127.0.0.1:${address.port}`;
+  void pruneDocumentPreviews(directory).catch(error=>console.warn('清理附件预览缓存失败',error.message));
   void plugins.refresh(false).catch(error=>console.error('插件初始化失败:',error));
   void core.call('plans.queuedExecutions').then(({executions})=>{
     for(const execution of executions)agents.startApprovedPlan(execution);

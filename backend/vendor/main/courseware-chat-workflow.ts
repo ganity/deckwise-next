@@ -432,8 +432,7 @@ export class CoursewareChatWorkflow {
     const waitForImage = async (image: CoursewareSceneImageView) => {
       for (let attempt = 0; attempt < 10 && !image.asset &&
           image.current && image.planSha256 === view.plan!.sha256 && !image.task?.errorCode &&
-          (image.task?.state === "ready" ? image.task.feeState !== "settled" :
-            ["queued", "submitting", "submitted", "archiving"].includes(image.task?.state ?? image.phase)); attempt++) {
+          ["queued", "submitting", "submitted", "archiving"].includes(image.task?.state ?? image.phase); attempt++) {
         await delay(3000); check();
         image = await images.status({ intentId: image.intentId, sessionId }); check();
       }
@@ -456,7 +455,7 @@ export class CoursewareChatWorkflow {
         canGenerate(image.pageId, image.target);
         image = await images.fallback({ sessionId, intentId: image.intentId }); check();
       }
-      if (!image.asset && image.task?.state === "ready" && image.task.feeState === "settled") {
+      if (!image.asset && image.task?.state === "ready") {
         image = (await images.archive({ sessionId, intentId: image.intentId })).image; check();
       }
       if (!image.asset) return { image, styleConfirmed, requiresHumanSelection: false, requiresGeneration: image.phase === "prepared",

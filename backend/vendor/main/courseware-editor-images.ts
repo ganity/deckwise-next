@@ -108,11 +108,12 @@ export function createEditorImageHandler(
         : await media.findImage({ idempotencyKey: current.id, requestHash: requestHash(current.request) }) ?? undefined;
       await check();
       if (current.task?.state !== "ready") return { state: current.task?.state ?? "submission_unknown", errorCode: current.task?.errorCode };
-      if (!current.task.assetRef || current.task.assetRef.byteLength > 32 * 1024 * 1024)
+      if (current.task.assetRef && current.task.assetRef.byteLength > 32 * 1024 * 1024)
         throw new Error("The generated image is too large for the editor");
       const { task, bytes } = await media.downloadImage(imageTaskRef(current.task));
       await check();
-      const image = current.prepare ? await current.prepare(bytes, task.assetRef!.mime) : `data:${task.assetRef!.mime};base64,${bytes.toString("base64")}`;
+      if (!task.assetRef) throw new Error("The generated image is unavailable");
+      const image = current.prepare ? await current.prepare(bytes, task.assetRef.mime) : `data:${task.assetRef.mime};base64,${bytes.toString("base64")}`;
       await check();
       return current.ready = { state: "ready", image };
     } finally {

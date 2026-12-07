@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { constants, promises as fs } from "node:fs";
 import { basename, dirname, extname, join, relative } from "node:path";
 import type { OfficeExtension } from "@pi-desktop/shared";
 import { validateOfficeBytes } from "./office-file";
@@ -89,23 +89,29 @@ export async function publishRevision(input: {
   }
 }
 
+/** Prefer an atomic hard link. Removable volumes may only support exclusive copying. */
+export async function publishNewFile(source: string, destination: string): Promise<void> {
+  try { await fs.link(source, destination); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
+    await fs.copyFile(source, destination, constants.COPYFILE_EXCL);
+  }
+}
+
 export async function replaceSourceFile(sourcePath: string, bytes: Uint8Array, extension: OfficeExtension, expectedHash: string): Promise<void> {
   const validated = validateOfficeBytes(bytes, extension);
   const temporaryPath = join(
     dirname(sourcePath),
     `.${basename(sourcePath)}.${randomUUID()}.tmp`,
   );
-  await fs.writeFile(temporaryPath, validated, { flag: "wx" });
   try {
+    const mode = (await fs.stat(sourcePath)).mode & 0o777;
+    await fs.writeFile(temporaryPath, validated, { flag: "wx", flush: true, mode });
+    if (process.platform !== "win32") await fs.chmod(temporaryPath, mode);
     if (createHash("sha256").update(await fs.readFile(sourcePath)).digest("hex") !== expectedHash) {
       throw new Error("Source file changed while saving; preserve both versions before retrying");
     }
-    if (process.platform === "win32") {
-      await fs.copyFile(temporaryPath, sourcePath);
-      await fs.rm(temporaryPath, { force: true });
-    } else {
-      await fs.rename(temporaryPath, sourcePath);
-    }
+    await fs.rename(temporaryPath, sourcePath);
   } catch (error) {
     await fs.rm(temporaryPath, { force: true }).catch(() => undefined);
     throw error;

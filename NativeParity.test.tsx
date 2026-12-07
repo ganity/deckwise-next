@@ -453,9 +453,10 @@ test('paginated script previews its words and creates a scene task with the supp
  const {bootstrap,network}=fixtures();
  const pages=[{pageNumber:1,segments:['圆没有角。','观察圆的边。']},{pageNumber:2,segments:['用手指画一个圆。']}];
  let created:any;
+ let scriptStatus:'pending'|'canceled'|'selected'='pending';
  const app=await open('./App.tsx',{width:1440,height:960,network:{...network,
   ['POST '+base+'/api/courseware/script/pick/start']:{body:{requestId:'script'}},
-  ['POST '+base+'/api/courseware/script/pick/status']:{body:{name:'圆.md',pages}},
+  ['POST '+base+'/api/courseware/script/pick/status']:()=>({body:scriptStatus==='pending'?{pending:true}:scriptStatus==='canceled'?{canceled:true}:{name:'圆.md',pages}}),
   ['POST '+base+'/api/session/create']:(request:any)=>{created=JSON.parse(request.body);bootstrap.sessions.push(session);return {body:{session}};},
   [base+'/api/workflow?id=lesson']:{body:{task:{taskType:'scene',scriptPages:pages}}},
  }});
@@ -464,6 +465,13 @@ test('paginated script previews its words and creates a scene task with the supp
  await app.press('label:普通 PPT 生成');
  await app.press('label:按讲解词生成');
  expect(app.enabled('label:创建任务')).toBe(false);
+ await app.press('label:上传讲解词（TXT / Markdown）');
+ await app.waitUntil(()=>!app.enabled('label:取消'));
+ expect(app.enabled('label:关闭')).toBe(false);
+ scriptStatus='canceled';
+ await app.waitUntil(()=>app.enabled('label:取消'));
+ expect(app.enabled('label:创建任务')).toBe(false);
+ scriptStatus='selected';
  await app.press('label:上传讲解词（TXT / Markdown）');
  await app.waitFor('text:圆.md · 2 页正文，交互页另计。');
  await app.press('label:讲解词第 2 页');

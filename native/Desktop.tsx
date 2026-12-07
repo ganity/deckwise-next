@@ -1,3 +1,4 @@
+import {leafName} from '../renderer/vendor/apps/desktop/src/lib/chat-links';
 import {handlePluginResult,PluginWindow,type PluginPanelEvent} from './PluginLauncher';
 import {compareSessions,groupSessionsByTime,sortSidebarProjects} from './session-order';
 import {Text,Input,fieldSurface} from './Typography';
@@ -33,6 +34,7 @@ import { Extensions } from './Extensions';
 import { PluginLauncher } from './PluginLauncher';
 import { Search } from './Search';
 import { Workbench } from './Workbench';
+import { CreativeWorkspace } from './Canvas';
 import {assignTaskToTeam, createTeamDirectory, TeamSidebar} from './Team';
 import {TeamOnlineEditor} from './TeamOnlineEditor';
 import type {CoursewareGroup,CoursewareTeamProject} from '../renderer/vendor/packages/shared/src/courseware-contract';
@@ -47,7 +49,7 @@ export const settingsNavigation: [string,string,string][] = [
 ];
 const translate=(key:string):string=>key.split('.').reduce((value:any,part)=>value?.[part],labels as any)??key;
 const navIcons:Record<string,OriginalGlyph>={'settings-general':'IconSliders','settings-ai':'IconSparkles','settings-shortcuts':'IconKeyboard','settings-agent':'IconBot','settings-import':'IconDownload','settings-projects':'IconArchive','settings-account':'IconUser','settings-about':'IconInfo',plugins:'IconPlug',skills:'IconBookOpen',mcp:'IconServer',subagents:'IconBot','skill-market':'IconDownload','mcp-market':'IconServer',launcher:'IconPlug','plugin-market':'IconPlug'};
-export const navigation:[string,string,string][]=[['home','首页','工作区'],['projects','项目','工作区'],['pulls','Pull Requests','工作区'],['scheduled','定时任务','工作区'],...settingsNavigation];
+export const navigation:[string,string,string][]=[['home','首页','工作区'],['creative','创作','工作区'],['projects','项目','工作区'],['pulls','Pull Requests','工作区'],['scheduled','定时任务','工作区'],...settingsNavigation];
 export type PanelTabCloseScope='others'|'right'|'all';
 export type PanelContext={open:boolean;tabs:string[];active:string;workspaceView:string;maximized:boolean;filesTabSeen?:boolean};
 function conversationTitle(title?:string) {
@@ -63,6 +65,41 @@ function createStore(onBootstrap:(value:any)=>boolean) {
   const teamIdentity=computed(()=>{
     const auth=boot().auth;
     return auth?.status==='authenticated'?`${auth.profile?.tenantId}:${auth.profile?.userId}`:'';
+  });
+  const billingBalance=signal<{balancePoints:number;asOf:string;stale:boolean}|null>(null);
+  const billingBalanceUnavailable=signal(false);
+  let refreshBillingBalance=()=>{};
+  effect(()=>{
+    const identity=teamIdentity();
+    billingBalance.set(null);
+    billingBalanceUnavailable.set(false);
+    if(!identity)return;
+    let active=true,pending=false;
+    const refresh=async()=>{
+      if(!active||pending)return;
+      pending=true;
+      try{
+        const balance=await request('/api/billing/balance');
+        if(active){
+          billingBalance.set({...balance,stale:false});
+          billingBalanceUnavailable.set(false);
+        }
+      }catch{
+        if(active){
+          const last=billingBalance();
+          if(last)billingBalance.set({...last,stale:true});
+          billingBalanceUnavailable.set(true);
+        }
+      }finally{pending=false;}
+    };
+    refreshBillingBalance=refresh;
+    void refresh();
+    const timer=setInterval(refresh,45000);
+    return ()=>{
+      active=false;
+      refreshBillingBalance=()=>{};
+      clearInterval(timer);
+    };
   });
   const teams=createTeamDirectory(teamIdentity);
   const teamProject=signal<CoursewareTeamProject|null>(null);
@@ -92,6 +129,12 @@ function createStore(onBootstrap:(value:any)=>boolean) {
   const saveWorkPanelWidth=()=>{const width=Math.max(1,Math.round(workPanelWidth()));widthWrites=widthWrites.catch(()=>{}).then(()=>request('/api/work-panel/width',{width})).catch(cause=>{error.set(cause instanceof Error?cause.message:String(cause));});};
   const searchOpen=signal(false),sidebarOpen=signal(true),panels=signal<Record<string,PanelContext>>({}),drafts=new Map<string,ComposerDraft>(),transcriptPositions=new Map<string,TranscriptPosition>(),compactions=signal<Record<string,number>>({});
   const draftClearers=new Map<string,(text:string)=>void>();
+  const draftImporters=new Map<string,(files:any[])=>void>();
+  const importDraftFiles=(id:string,files:any[])=>{
+    const attach=draftImporters.get(id);
+    if(attach)attach(files);
+    else drafts.set(id,insertComposerAttachments(drafts.get(id)??{text:'',attachments:[]},files));
+  };
   const clearCompletedDraft=(id:string,text:string)=>{const clear=draftClearers.get(id);if(clear){clear(text);return;}const saved=drafts.get(id);if(saved?.text.trim()===text)drafts.set(id,{...saved,text:''});};
   const setCompaction=(id:string,taskId:number)=>{const next={...compactions()};if(taskId)next[id]=taskId;else delete next[id];compactions.set(next);};
   const directoryDrops=signal<Record<string,string[]>>({}),selectedProject=signal('');
@@ -103,10 +146,17 @@ function createStore(onBootstrap:(value:any)=>boolean) {
   const runningSessions=signal<Record<string,boolean>>({}),permissionSessions=signal<Record<string,boolean>>({}),sessionOutcomes=signal<Record<string,any>>({});
   const teachingRefresh=signal<Record<string,string>>({});
   const importingCourseware=signal('');
-  const importCourseware=async(id:string)=>{
+  const importCourseware=async(id:string,portable=false)=>{
     if(importingCourseware()||sessionId()!==id||runningSessions()[id])return;
     importingCourseware.set(id);
     try{
+      if(portable){
+        const result=await request('/api/import/portable',{sessionId:id});
+        if(result.canceled)return;
+        teachingRefresh.set({...teachingRefresh(),[id]:`import:${result.jobId}`});
+        if(sessionId()===id)notice.set(`已恢复 ${result.pages} 页课件`);
+        return;
+      }
       const selected=await request('/api/composer/pick',{});
       if(selected.canceled||!selected.token||sessionId()!==id||runningSessions()[id])return;
       const {files}=await request('/api/composer/import',{sessionId:id,token:selected.token});
@@ -431,7 +481,7 @@ function createStore(onBootstrap:(value:any)=>boolean) {
       showPage(value);
     }));
   };
-  return {logout,setLanguage,teams,teamProject,teamIdentity,openTeamProject,pluginWindow,pluginTabs,openedPresentationRequests,openedBrowserRequests,openedWorkflowReviews,jumpTarget,go,boot,page,sessionId,placeholderIndex,error,notice,toasts,showToast,dismissToast,pauseToast,resumeToast,connected,modal,reload,run,stopSession,edit,select,remove,newProject,projectDialog,createProject,newSession,reusableSession,newTask,prepareQuit,setBeforeLeave,searchOpen,sidebarOpen,panel,panelVisible,compactPanel,panelExpanded,panelLayout,updatePanel,openPanel,closePanel,openAttachment,openChatFileRef,filePreviews,openBrowser,browserUrls,back,navigateHistory,drafts,transcriptPositions,draftClearers,clearCompletedDraft,compactions,setCompaction,editor,openEditor,hasOpenEditor,editorStatus,runningSessions,permissionSessions,sessionOutcomes,teachingRefresh,importingCourseware,importCourseware,candidateTarget,resolvedCandidates,setComposer,focusComposer,renameTask,deleteTask,setSessionSidebar,taskDialog,createTask,sessionSort,workPanelWidth,saveWorkPanelWidth,toggleSidebar,homeDraft,homeConfiguration,directoryDrops,setDirectoryDrop,openProject,selectedProject,archiveProject,shortcutRecording};
+  return {logout,setLanguage,billingBalance,billingBalanceUnavailable,refreshBillingBalance:()=>refreshBillingBalance(),teams,teamProject,teamIdentity,openTeamProject,pluginWindow,pluginTabs,openedPresentationRequests,openedBrowserRequests,openedWorkflowReviews,jumpTarget,go,boot,page,sessionId,placeholderIndex,error,notice,toasts,showToast,dismissToast,pauseToast,resumeToast,connected,modal,reload,run,stopSession,edit,select,remove,newProject,projectDialog,createProject,newSession,reusableSession,newTask,prepareQuit,setBeforeLeave,searchOpen,sidebarOpen,panel,panelVisible,compactPanel,panelExpanded,panelLayout,updatePanel,openPanel,closePanel,openAttachment,openChatFileRef,filePreviews,openBrowser,browserUrls,back,navigateHistory,drafts,transcriptPositions,draftClearers,draftImporters,importDraftFiles,clearCompletedDraft,compactions,setCompaction,editor,openEditor,hasOpenEditor,editorStatus,runningSessions,permissionSessions,sessionOutcomes,teachingRefresh,importingCourseware,importCourseware,candidateTarget,resolvedCandidates,setComposer,focusComposer,renameTask,deleteTask,setSessionSidebar,taskDialog,createTask,sessionSort,workPanelWidth,saveWorkPanelWidth,toggleSidebar,homeDraft,homeConfiguration,directoryDrops,setDirectoryDrop,openProject,selectedProject,archiveProject,shortcutRecording};
 }
 export type Store=ReturnType<typeof createStore>;
 
@@ -552,7 +602,7 @@ export function NativeDesktop(props:{initial:any;onBootstrap:(value:any)=>boolea
       <View testID="project-navigation" class="w-[275px] shrink-0 bg-[#f3f3f3] dark:bg-[#000000]">
         <View desktop={{windowDrag:desktopAvailable}} class="h-[46px] flex-row items-center gap-2 px-4" style={{paddingLeft:16+titleBar().left}}><Button accessibilityLabel={labels.nav.home} onPress={()=>s.go('home')} class="shrink-0 flex-row items-center gap-2"><Image src={colorScheme()==='dark'?logoDark:logoLight} class="w-5 h-5"/><Text class="text-base font-semibold text-foreground">DeckWise</Text></Button><View class="flex-1"/><IconAction label="收起导航" icon="sidebar" onPress={s.toggleSidebar}/></View>
         <View class="px-3 pt-3 pb-1 h-10 flex-row items-center gap-1"><Text class="text-sm text-muted-foreground flex-1">{labels.nav.projects}</Text><IconAction label="排序任务" original="IconArrowUpDown" onPress={()=>void s.run(async()=>{let chosen='';await Menu.popup([['recent','最近更新'],['oldest','最早创建'],['name','名称'],['created','创建日期']].map(([key,label])=>({label,onSelect:()=>{chosen=key;}})).concat([{label:s.boot().sessionSidebar?.showArchived?'隐藏已归档':'显示已归档',onSelect:()=>{chosen='archive';}}]));if(chosen==='archive'){await s.setSessionSidebar('showArchived',!s.boot().sessionSidebar?.showArchived);}else if(chosen){await request('/api/session/sort',{sort:chosen});s.sessionSort.set(chosen);}})}/><IconAction label="新建项目" original="IconNewProject" onPress={()=>s.newProject()}/></View>
-        <Scroll testID="desktop-navigation" class="flex-1 min-h-0"><View class="px-3 pb-4 gap-3"><TeamSidebar s={s}/><PinnedSessions s={s}/><For each={sidebarProjects(s.boot(),s.sessionSort())}>{project=><ProjectSessions s={s} project={project}/>}</For><If when={!s.boot().projects.length}><Nav label="创建第一个项目" onPress={()=>s.newProject()}/></If></View></Scroll>
+        <Scroll testID="desktop-navigation" class="flex-1 min-h-0"><View class="px-3 pb-4 gap-3"><Nav label="创作" icon="IconImage" selected={s.page()==='creative'} onPress={()=>s.go('creative')}/><TeamSidebar s={s}/><PinnedSessions s={s}/><For each={sidebarProjects(s.boot(),s.sessionSort())}>{project=><ProjectSessions s={s} project={project}/>}</For><If when={!s.boot().projects.length}><Nav label="创建第一个项目" onPress={()=>s.newProject()}/></If></View></Scroll>
         <View class="px-3 h-12 flex-row items-center gap-1"><IconAction label={labels.nav.settings} original="IconSettings" onPress={()=>s.go('settings-general')}/><IconAction label={labels.nav.plugins} original="IconPlug" onPress={()=>s.go('plugins')}/><IconAction label="管理项目" original="IconFolder" onPress={()=>s.go('projects')}/><IconAction label="Pull Requests" original="IconPullRequest" onPress={()=>s.go('pulls')}/><IconAction label="定时任务" original="IconClock" onPress={()=>s.go('scheduled')}/><View class="flex-1"/><Button accessibilityLabel="版本信息" onPress={()=>s.go('settings-about')} class="h-7 px-1"><Text class="text-xs text-muted-foreground">v0.1.0</Text></Button></View>
       </View>
     </If>
@@ -562,8 +612,8 @@ export function NativeDesktop(props:{initial:any;onBootstrap:(value:any)=>boolea
       <If when={!!s.notice()}><Text class="px-6 py-2 text-xs text-muted-foreground" style={{paddingRight:24+(inSettings()?0:windowCaptionRight()),paddingLeft:24+(!inSettings()&&!s.sidebarOpen()?titleBar().left:0)}}>{s.notice()}</Text></If>
       <View class="flex-1 min-h-0 flex-row" style={{display:inSettings()?"none":"flex"}}>
         <If when={!inSettings()}><View testID="main-pane" style={{display:s.panelVisible()&&s.panelExpanded()?'none':'flex',flexDirection:'column'}} class="flex-1 min-w-0 min-h-0">
-          <View testID="conversation-topbar" desktop={{windowDrag:desktopAvailable}} class="h-[46px] flex-row items-center px-4 gap-2 border-b border-border" style={{paddingLeft:16+(s.sidebarOpen()?0:titleBar().left),paddingRight:16+conversationCaptionInset()}}><If when={!s.sidebarOpen()}><IconAction label="展开导航" icon="sidebar" onPress={s.toggleSidebar}/></If><Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{s.page()==='home'?'新建任务':s.page()==='conversation'?conversationTitle(s.boot().sessions.find((item:any)=>item.id===s.sessionId())?.title):navigation.find(([key])=>key===s.page())?.[1]??'DeckWise'}</Text><Button accessibilityLabel="＋ 新建任务" disabled={!s.connected()} onPress={()=>s.newTask()} class="h-8 shrink-0 flex-row items-center gap-1.5 rounded-md px-2 hover:bg-secondary"><OriginalIcon name="IconNewSession" size={15}/><Text class="text-xs font-medium text-foreground">新建任务</Text></Button><IconAction label="搜索" original="IconSearch" onPress={()=>s.go('search')}/><If when={s.page()!=='conversation'||!s.panel().open}><IconAction label="展开工作面板" icon="panel" disabled={!s.sessionId()||s.page()!=='conversation'} onPress={()=>void s.run(()=>s.openPanel(s.panel().active||'workspace'))}/></If></View>
-          <If when={s.page()==='home'}><Home s={s}/></If><If when={s.page()==='projects'}><Projects s={s}/></If>
+          <View testID="conversation-topbar" desktop={{windowDrag:desktopAvailable}} class="h-[46px] flex-row items-center px-4 gap-2 border-b border-border" style={{paddingLeft:16+(s.sidebarOpen()?0:titleBar().left),paddingRight:16+conversationCaptionInset()}}><If when={!s.sidebarOpen()}><IconAction label="展开导航" icon="sidebar" onPress={s.toggleSidebar}/></If><Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{s.page()==='home'?'新建任务':s.page()==='conversation'?conversationTitle(s.boot().sessions.find((item:any)=>item.id===s.sessionId())?.title):navigation.find(([key])=>key===s.page())?.[1]??'DeckWise'}</Text><Button accessibilityLabel="＋ 新建任务" disabled={!s.connected()} onPress={()=>s.newTask()} class="h-8 shrink-0 flex-row items-center gap-1.5 rounded-md px-2 hover:bg-secondary"><OriginalIcon name="IconNewSession" size={15}/><Text class="text-xs font-medium text-foreground">新建任务</Text></Button><If when={s.page()==='conversation'&&s.boot().sessions.some((item:any)=>item.id===s.sessionId()&&item.projectPath&&!item.scheduledRun)}><Action label="打开画布" onPress={()=>void s.run(()=>s.openPanel('canvas'))}/></If><IconAction label="搜索" original="IconSearch" onPress={()=>s.go('search')}/><If when={s.page()!=='conversation'||!s.panel().open}><IconAction label="展开工作面板" icon="panel" disabled={!s.sessionId()||s.page()!=='conversation'} onPress={()=>void s.run(()=>s.openPanel(s.panel().active||'workspace'))}/></If></View>
+          <If when={s.page()==='home'}><Home s={s}/></If><If when={s.page()==='creative'}><CreativeWorkspace s={s}/></If><If when={s.page()==='projects'}><Projects s={s}/></If>
           <If when={s.page()==='conversation'}><For each={s.sessionId()?[s.sessionId()]:[]}>{id=><NativeChat s={s} sessionId={id} enterToSend={s.boot().settings.enterToSend}/>}</For></If>
           <If when={s.page()==='pulls'||s.page()==='scheduled'}><For each={[s.page()]}>{page=><Workbench s={s} page={page}/>}</For></If>
         </View></If>
@@ -619,7 +669,7 @@ function SessionRow(props:{s:Store;session:any;global?:boolean}) {
     if(chosen==='delete')await props.s.remove('删除此任务？',()=>props.s.deleteTask(props.session.id));
   };
   const meta=()=>props.s.boot().sessionSidebar?.sessions?.[props.session.id]??{};
-  const projectName=()=>props.s.boot().projects.find((project:any)=>project.path===props.session.projectPath)?.name??props.session.projectPath?.split('/').pop()??'';
+  const projectName=()=>props.s.boot().projects.find((project:any)=>project.path===props.session.projectPath)?.name??leafName(props.session.projectPath??'');
   return <View onMouseEnter={()=>hovered.set(true)} onMouseLeave={()=>hovered.set(false)} onContextMenu={event=>void props.s.run(()=>menu(event.pagePosition))} style={{opacity:meta().archived?0.68:1}} class={`h-8 flex-row items-center rounded-lg ${props.s.page()==='conversation'&&props.s.sessionId()===props.session.id?'bg-secondary':''} hover:bg-secondary/50`}>
     <Button accessibilityLabel={title()}
       tooltip={<View style={{width:Math.max(1,Math.min(320,windowSize().width-24))}} class="rounded-md bg-foreground px-2 py-1"><Text style={{numberOfLines:0}} class="text-xs text-background">{title()}</Text></View>}
@@ -634,7 +684,7 @@ function PinnedSessions(props:{s:Store}) {
   return <If when={sessions().length>0}><View class="gap-1"><Text class="px-2 text-xs text-muted-foreground">置顶任务</Text><For each={sessions()}>{(session:any)=><SessionRow s={props.s} session={session} global/>}</For></View></If>;
 }
 function ProjectSessions(props:{s:Store;project:any}) {
-  const showAll=signal(false);const expanded=()=>!props.s.boot().sessionSidebar?.projects?.[props.project.path]?.collapsed;const name=()=>props.project.name??props.project.path.split('/').pop();
+  const showAll=signal(false);const expanded=()=>!props.s.boot().sessionSidebar?.projects?.[props.project.path]?.collapsed;const name=()=>props.project.name??leafName(props.project.path);
   const saveProject=async(key:string,value:boolean|string)=>{const sessionSidebar=await request('/api/session/sidebar',{projectPath:props.project.path,key,value});const projects=props.s.boot().projects.map((project:any)=>project.path===props.project.path&&key==='name'?{...project,name:sessionSidebar.projects[project.path].name}:project);props.s.boot.set({...props.s.boot(),projects,sessionSidebar});};
   let menuAnchor:ViewRef|undefined;
   const menu=async(at?:{x:number;y:number})=>{const projectMeta=props.s.boot().sessionSidebar?.projects?.[props.project.path]??{},pinned=!!projectMeta.pinned;let selected='';await Menu.popup([{label:'编辑项目',onSelect:()=>{selected='edit';}},{label:pinned?'取消置顶项目':'置顶项目',onSelect:()=>{selected='pin';}},{label:projectMeta.archived?'恢复项目':'归档项目',onSelect:()=>{selected='archive';}}],at);if(selected==='pin')await saveProject('pinned',!pinned);if(selected==='archive')await props.s.archiveProject(props.project.path,!projectMeta.archived);if(selected==='edit')props.s.edit('编辑项目',[{id:'name',label:'项目名称',value:name(),required:true}],async value=>saveProject('name',value.name));};

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -6,12 +7,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { createOffice } from "../office.mjs";
 
-const root = new URL("../", import.meta.url).pathname.replace(/\/$/, "");
+const root = fileURLToPath(new URL("../", import.meta.url));
 const native = JSON.parse(await readFile(resolve(root, ".tools/results/real-courseware-integration.json"), "utf8"));
 const origin = JSON.parse(await readFile(resolve(root, "fixtures/real-courseware/origin.json"), "utf8"));
 const directory = resolve(native.runDir, "previews");
 await mkdir(directory, { recursive: true });
-process.env.TMPDIR = resolve(root, ".tools/tmp");
 const office = createOffice({ rootDir: root, dataDir: native.runDir, readOnly: true });
 const sendJson = (response, code, data) => { response.writeHead(code, { "content-type": "application/json" }); response.end(JSON.stringify(data)); return true; };
 const errors = [];
@@ -25,7 +25,7 @@ const server = createServer(async (request, response) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 let browser;
 try {
-  browser = await chromium.launch({ executablePath: process.env.CHROME_BIN ?? "/usr/bin/google-chrome", headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  browser = await chromium.launch({ channel: "chrome", executablePath: process.env.CHROME_BIN, headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.route("**/*", (route) => new URL(route.request().url()).hostname === "127.0.0.1" ? route.continue() : route.abort());
   await page.goto(`http://127.0.0.1:${server.address().port}/module.html?deckwise=1`);

@@ -55,7 +55,7 @@
 | mcp-editor | Extensions MCP 弹窗 | 真实 MCP 配置读写 |
 | subagent-editor | Extensions 子 Agent 弹窗 | 真实子 Agent 指令和工具白名单 |
 | search | Search 原生全局搜索 | Host 全文索引、分页、打开匹配对话；Pi Durable 最终消息幂等同步索引 |
-| project-edit | Desktop 编辑项目弹窗 | 原 project.group.update，多目录限本项目内 |
+| project-edit | Desktop 编辑项目弹窗 | 原 project.group.update，支持通过系统选择器授权的外部项目目录 |
 | project-delete | 原生确认弹窗 | 移除项目记录，未实施递归删除项目目录 |
 | memory | Desktop 项目记忆弹窗 | 原记忆条目读写，后续 Agent 输入读取 |
 | instructions | Desktop 项目指令弹窗 | 原项目指令读写，后续 Agent 输入读取 |

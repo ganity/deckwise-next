@@ -189,7 +189,7 @@ export class CoursewareTeachingCoordinator {
     return { view, text: saved.text };
   }
 
-  async copyProject(sessionId: unknown): Promise<{ path: string; mediaCount: number }> {
+  async copyProject(sessionId: unknown, exportId?: string): Promise<{ path: string; mediaCount: number }> {
     const previous = this.pin, review = this.review, narrationReview = this.narrationReview;
     const baseline = previous ?? narrationReview?.pin ?? (review && { ...review, view: review.publicView });
     let cleanupFailed = false;
@@ -201,7 +201,7 @@ export class CoursewareTeachingCoordinator {
         await this.assertCurrent(snapshot, context, currentSessionId, host);
         this.assertCandidateOwner(currentSessionId);
         const result = await host.call<{ path: string; mediaCount: number; sourceSha256: string; teachingRevision: string }>("courseware.project.copy", {
-          sessionId: currentSessionId, jobId, expectedSourceRevision: project.source.revision,
+          sessionId: currentSessionId, jobId, ...(exportId ? { exportId } : {}), expectedSourceRevision: project.source.revision,
           expectedTeachingRevision: project.teachingRevision,
         });
         await this.assertCurrent(snapshot, context, currentSessionId, host);

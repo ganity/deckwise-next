@@ -66,7 +66,7 @@ export class CoursewareNativeMedia {
     if (!intent?.asset || !intent.taskRef) throw invalid();
     // Reuse needs current service permission, but never creates or downloads media.
     const task = await this.auth.coursewareMedia.video.get(intent.taskRef);
-    if (task.kind !== "video" || task.state !== "ready" || task.feeState !== "settled" || task.model !== intent.model ||
+    if (task.kind !== "video" || task.state !== "ready" || task.model !== intent.model ||
       task.taskId !== intent.taskRef.taskId || task.requestHash !== intent.taskRef.requestHash || task.idempotencyKey !== intent.taskRef.idempotencyKey ||
       task.assetRef?.sha256 !== intent.asset.sha256 || task.assetRef.mime !== "video/mp4" || task.assetRef.byteLength !== intent.asset.byteLength) throw invalid();
     await c.check();

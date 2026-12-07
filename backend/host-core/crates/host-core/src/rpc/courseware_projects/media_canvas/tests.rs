@@ -220,7 +220,7 @@ async fn media_canvas_rejects_ignored_storage_unknown_patch_missing_revision_and
 }
 
 #[tokio::test]
-async fn media_canvas_supports_pre_pptx_tasks_and_rejects_missing_task_plan_mode_and_wrong_owner() {
+async fn media_canvas_supports_free_and_pre_pptx_tasks_and_rejects_plan_writes_and_wrong_owner() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = AppState::open(dir.path()).unwrap();
     app.handshook = true;
@@ -235,11 +235,10 @@ async fn media_canvas_supports_pre_pptx_tasks_and_rejects_missing_task_plan_mode
     .unwrap();
     let state = Arc::new(Mutex::new(app));
     let scope = json!({ "sessionId": session.id, "projectId": format!("canvas:{}", session.id) });
-    assert!(
-        handle(state.clone(), "courseware.mediaCanvas.get", scope.clone())
-            .await
-            .is_err()
-    );
+    let free = handle(state.clone(), "courseware.mediaCanvas.get", scope.clone())
+        .await
+        .unwrap();
+    assert!(free["document"].is_null());
     state
         .lock()
         .await
@@ -276,4 +275,55 @@ async fn media_canvas_supports_pre_pptx_tasks_and_rejects_missing_task_plan_mode
     assert!(handle(state, "courseware.mediaCanvas.get", wrong)
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn canvas_chat_keeps_its_child_and_draft_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = AppState::open(dir.path()).unwrap();
+    app.handshook = true;
+    let parent = sessions::create_session(
+        &app.db,
+        None,
+        None,
+        None,
+        None,
+        Some(dir.path().to_string_lossy().into()),
+    )
+    .unwrap();
+    let scope = json!({"sessionId": parent.id});
+    let first = chat(&app, "courseware.mediaCanvas.chat.open", scope.clone()).unwrap();
+    assert_ne!(first["id"], parent.id);
+    let id = first["id"].as_str().unwrap();
+    assert!(sessions::session_summary(&app.db, id)
+        .unwrap()
+        .unwrap()
+        .project_path
+        .is_none());
+    chat(
+        &app,
+        "courseware.mediaCanvas.chat.draft",
+        json!({"sessionId": parent.id, "draft": "画一片星空"}),
+    )
+    .unwrap();
+    assert!(chat(
+        &app,
+        "courseware.mediaCanvas.chat.open",
+        json!({"sessionId": id})
+    )
+    .is_err());
+    drop(app);
+
+    let app = AppState::open(dir.path()).unwrap();
+    let reopened = chat(&app, "courseware.mediaCanvas.chat.open", scope).unwrap();
+    assert_eq!(reopened, json!({"id": id, "draft": "画一片星空"}));
+    assert_eq!(
+        chat(
+            &app,
+            "courseware.mediaCanvas.chat.owner",
+            json!({"sessionId": id})
+        )
+        .unwrap()["parentId"],
+        parent.id
+    );
 }

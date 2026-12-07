@@ -18,3 +18,8 @@ test('project sorting follows session dates, names, pins and archive visibility'
  assert.deepEqual(order('recent',{...sidebar,showArchived:true}),['/d','/b','/a','/c']);
  assert.deepEqual(order('name',{...sidebar,projects:{'/b':{name:'Aardvark'}}}),['/b','/a','/c','/d']);
 });
+
+test('unnamed Windows projects sort by their folder name across drives',()=>{
+ const projects=[{path:'C:\\课程\\Zulu'},{path:'D:\\课件\\Alpha'}];
+ assert.deepEqual(sortSidebarProjects(projects,[],{},'name'),[projects[1],projects[0]]);
+});

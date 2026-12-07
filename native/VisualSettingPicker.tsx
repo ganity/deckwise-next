@@ -1,5 +1,6 @@
 import { cleanup, effect, Image, Scroll, signal, View, windowSize, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
+import type { JSX } from 'nsh/jsx-runtime';
 import { Text } from './Typography';
 import { Action, Choose, For, DesktopDialog } from './ui';
 import { request } from './api';
@@ -10,12 +11,13 @@ type Library = { id: number; name: string; revision: number };
 type Pick = { itemId: number; imageId: number };
 type Item = { id: number; name: string; description?: string; images: { id: number; name: string }[] };
 const key = (pick: Pick) => `${pick.itemId}/${pick.imageId}`;
-const maxSelection = 20;
 
 export function createVisualSettingPicker(props: {
   sessionId?: string;
   createSession?: () => Promise<string>;
   disabled?: boolean;
+  maxSelection?: number;
+  renderTrigger?: (open: () => void, disabled: boolean) => JSX.Element;
   shortcut: PasteSelection | null;
   shortcutWidth: number;
   onShortcutClose: () => void;
@@ -134,6 +136,7 @@ export function createVisualSettingPicker(props: {
     }
   };
   const toggle = (pick: Pick) => {
+    const maxSelection = props.maxSelection ?? 20;
     const picks = selected();
     const other = picks.filter(row => key(row) !== key(pick));
     if (other.length !== picks.length) selected.set(other);
@@ -200,10 +203,13 @@ export function createVisualSettingPicker(props: {
     </Scroll>
   </>;
 
+  const showDialog = () => { props.onShortcutClose(); captured=props.captureSelection(); open.set(true); void load(false); };
   const dialog = () => <>
-    <Button tooltip={<Text class="rounded-md bg-foreground text-background px-2 py-1 text-xs">视觉设定库</Text>}
-      accessibilityLabel="视觉设定库" disabled={disabled()} onPress={() => { props.onShortcutClose(); captured=props.captureSelection(); open.set(true); void load(false); }}
-      class="h-7 w-7 items-center justify-center rounded-full hover:bg-secondary"><OriginalIcon name="IconImage" size={16}/></Button>
+    <If when={props.renderTrigger} else={<Button tooltip={<Text class="rounded-md bg-foreground text-background px-2 py-1 text-xs">视觉设定库</Text>}
+      accessibilityLabel="视觉设定库" disabled={disabled()} onPress={showDialog}
+      class="h-7 w-7 items-center justify-center rounded-full hover:bg-secondary"><OriginalIcon name="IconImage" size={16}/></Button>}>
+      {props.renderTrigger?.(showDialog, Boolean(disabled()))}
+    </If>
     <If when={open()}><DesktopDialog id="visual-settings" title="视觉设定库" busy={attaching()} onDismiss={()=>close(false)} width={620} height={580} class="rounded-xl border border-border bg-popover p-4 gap-3" backdropClass="bg-black/40">
       <View class="flex-row items-center justify-between"><Text class="text-base font-semibold text-foreground">视觉设定库</Text>
         <Action label="关闭" disabled={attaching()} onPress={()=>close(false)}/></View>

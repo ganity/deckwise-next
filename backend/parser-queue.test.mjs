@@ -29,8 +29,8 @@ test('real host enforces platform support and serializes supported PPT parses',{
  const post=async(path,input)=>{const response=await fetch(app.url+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});const body=await response.json();assert.equal(response.status,200,JSON.stringify(body));return body;};
  const {project}=await post('/api/project/create',{name:'并发解析'});const {session}=await post('/api/session/create',{projectPath:project.path,taskType:'import'});
  const path=join(project.path,'sample.pptx');await copyFile(join(root,'fixtures/demo.pptx'),path);
- if(process.platform!=='linux'||process.arch!=='x64'){
-  await assert.rejects(app.core.call('courseware.parseStart',{sessionId:session.id,path}),/PPTX worker is currently verified only on Linux x64/);
+ if(!['darwin','win32'].includes(process.platform)&&(process.platform!=='linux'||process.arch!=='x64')){
+  await assert.rejects(app.core.call('courseware.parseStart',{sessionId:session.id,path}),/PPTX worker.*(platform|supported)/i);
   assert.equal(app.core.parserQueue.busy,false);
   return;
  }

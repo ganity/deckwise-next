@@ -136,6 +136,8 @@ pub(super) struct ImageRequest {
     pub(super) input: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reference_image: Option<ReferenceImage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) reference_images: Vec<ReferenceImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) parameters: Option<Value>,
 }
@@ -227,6 +229,14 @@ impl ImageRequest {
         }
     }
 
+    pub(super) fn references(&self) -> &[ReferenceImage] {
+        if self.reference_images.is_empty() {
+            self.reference_image.as_slice()
+        } else {
+            &self.reference_images
+        }
+    }
+
     pub(super) fn hash(&self) -> String {
         let plain = Request {
             kind: self.kind.clone(),
@@ -234,30 +244,28 @@ impl ImageRequest {
             input: self.input.clone(),
             voice: None,
         };
-        if self.reference_image.is_none() && self.parameters.is_none() {
+        if self.references().is_empty() && self.parameters.is_none() {
             return request_hash(&plain);
         }
         let mut canonical = "courseware-media-v1".to_owned();
         let mut fields = vec![
-            Some(self.kind.as_str()),
-            Some(self.model.as_str()),
-            Some(self.input.as_str()),
+            Some(self.kind.clone()),
+            Some(self.model.clone()),
+            Some(self.input.clone()),
             None,
         ];
-        let length = self
-            .reference_image
-            .as_ref()
-            .map(|r| r.byte_length.to_string());
-        if let Some(reference) = &self.reference_image {
+        if !self.reference_images.is_empty() {
+            fields.push(Some("references-v1".into()));
+        }
+        for reference in self.references() {
             fields.extend([
-                Some(reference.sha256.as_str()),
-                Some(reference.mime_type.as_str()),
-                length.as_deref(),
+                Some(reference.sha256.clone()),
+                Some(reference.mime_type.clone()),
+                Some(reference.byte_length.to_string()),
             ]);
         }
-        let parameters = self.parameters.as_ref().map(Value::to_string);
-        if let Some(parameters) = &parameters {
-            fields.push(Some(parameters.as_str()));
+        if let Some(parameters) = &self.parameters {
+            fields.push(Some(parameters.to_string()));
         }
         for field in fields {
             match field {
@@ -303,6 +311,7 @@ impl Intent {
                     || s.encode_utf16().count() > 4000
                     || !matches!(self.target, Target::VisualMaster {})
             })
+            || !self.request.reference_images.is_empty()
             || self
                 .request
                 .reference_image
@@ -725,6 +734,7 @@ pub(super) async fn handle(
             model: p.model,
             input: prompt,
             parameters: Some(ImageRequest::default_parameters(p.decomposition)),
+            reference_images: Vec::new(),
             reference_image: if let Some(id) = &p.reference_intent_id {
                 let reference_page = if matches!(p.target, Target::VisualMaster {}) {
                     &first_visual_page

@@ -11,6 +11,7 @@ import { captureCoursewareSceneImages, checkPng } from "./courseware-scene-conte
 const MAX_LAYER_BYTES = 44 * 1024 * 1024;
 const MAX_LAYER_JSON_BYTES = 60 * 1024 * 1024;
 const MAX_SUPPLIER_IMAGE_BYTES = 32 * 1024 * 1024;
+export const MAX_DIRECT_IMAGE_BYTES = 16 * 1024 * 1024;
 
 const invalid = () => new Error("COURSEWARE_SCENE_IMAGE_INVALID_ASSET");
 
@@ -75,6 +76,25 @@ function webpSize(bytes: Buffer): [number, number] {
   if (offset !== bytes.length || !size) throw invalid();
   return size;
 }
+export function directSceneImageMetadata(bytes: Buffer, mimeType: unknown) {
+  if (bytes.length < 12 || bytes.length > MAX_DIRECT_IMAGE_BYTES ||
+      (mimeType !== "image/png" && mimeType !== "image/jpeg" && mimeType !== "image/webp")) throw invalid();
+  if (mimeType === "image/png" && (bytes.length < 33 || bytes.toString("hex", 0, 8) !== "89504e470d0a1a0a" ||
+      bytes.readUInt32BE(8) !== 13 || bytes.toString("ascii", 12, 16) !== "IHDR")) throw invalid();
+  if (mimeType !== "image/png" && !hasImageSignature(bytes, mimeType)) throw invalid();
+  const [width, height] = mimeType === "image/png" ? [bytes.readUInt32BE(16), bytes.readUInt32BE(20)]
+    : mimeType === "image/jpeg" ? jpegSize(bytes) : webpSize(bytes);
+  const asset = { mimeType, byteLength: bytes.length, width, height, sha256: createHash("sha256").update(bytes).digest("hex") };
+  if (!isSceneImageAsset(asset)) throw invalid();
+  return asset;
+}
+
+function hasImageSignature(bytes: Buffer, mimeType: "image/jpeg" | "image/webp") {
+  return mimeType === "image/jpeg"
+    ? bytes.length >= 5 && bytes.toString("hex", 0, 3) === "ffd8ff" && bytes.subarray(-2).toString("hex") === "ffd9"
+    : bytes.length >= 20 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP" && bytes.readUInt32LE(4) + 8 === bytes.length;
+}
+
 export function isSceneImageAsset(value: unknown): value is CoursewareSceneImageAsset {
   if (!value || typeof value !== "object") return false;
   const v = value as CoursewareSceneImageAsset;
@@ -215,10 +235,7 @@ export async function verifySceneImageAsset(bytes: Buffer, asset: CoursewareScen
   if (asset.mimeType === "image/png") {
     await captureCoursewareSceneImages([{ assetIds: ["scene-reference"], ...asset, bytes }]);
   } else {
-    const signature = asset.mimeType === "image/jpeg"
-      ? bytes.length >= 5 && bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255])) && bytes.subarray(-2).equals(Buffer.from([255, 217]))
-      : bytes.length >= 20 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP" && bytes.readUInt32LE(4) + 8 === bytes.length;
-    if (!signature) throw invalid();
+    if (!hasImageSignature(bytes, asset.mimeType)) throw invalid();
     // Check encoded dimensions before asking the native decoder to allocate pixels.
     const [width, height] = asset.mimeType === "image/jpeg" ? jpegSize(bytes) : webpSize(bytes);
     if (width !== asset.width || height !== asset.height) throw invalid();

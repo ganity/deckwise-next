@@ -14,6 +14,39 @@ import {root} from './core.mjs';
 import {projectChat} from './chat-projection.mjs';
 async function until(read,predicate){for(let n=0;n<400;n++){const result=await read();if(predicate(result))return result;await delay(25);}throw Error('Timed out waiting for durable state');}
 
+test('canvas chat keeps its draft and messages across restart without joining the courseware chat',async t=>{
+ const directory=await mkdtemp(join(root,'.tools/results/canvas-chat-'));
+ const original=process.env.DECKWISE_NEXT_MODEL_MODE;
+ process.env.DECKWISE_NEXT_MODEL_MODE='faux';
+ let app;
+ t.after(async()=>{
+  await app?.close();
+  if(original===undefined)delete process.env.DECKWISE_NEXT_MODEL_MODE;
+  else process.env.DECKWISE_NEXT_MODEL_MODE=original;
+ });
+ app=await startServer({port:0,directory});
+ const post=async(path,input)=>{
+  const response=await fetch(app.url+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});
+  const body=await response.json();
+  assert.equal(response.status,200,JSON.stringify(body));
+  return body;
+ };
+ const {project}=await post('/api/project/create',{name:'画布对话'});
+ const {session}=await post('/api/session/create',{projectPath:project.path,conversationOnly:true,mode:'agent'});
+ const canvas=(action,args={})=>post('/api/canvas/chat',{sessionId:session.id,action,...args});
+ const opened=await canvas('open');
+ assert.notEqual(opened.id,session.id);
+ await canvas('draft',{draft:'下次把影子改短'});
+ await canvas('send',{text:'画布消息：画一棵树',requestId:'canvas-message'});
+ await until(()=>canvas('state'),state=>!state.busy&&state.entries.some(entry=>entry.role==='user'));
+ assert.equal((await app.agents.state(session.id)).entries.length,0);
+ assert.equal((await app.core.call('session.list')).sessions.some(item=>item.id===opened.id),false);
+ await app.close();
+ app=await startServer({port:0,directory});
+ assert.deepEqual(await canvas('open'),{...opened,draft:'下次把影子改短'});
+ assert.equal((await canvas('state')).entries.find(entry=>entry.role==='user').text,'画布消息：画一棵树');
+});
+
 test('queue ordering/edit/remove are atomic in SQLite and survive harness reopen',async t=>{
  const directory=await mkdtemp(join(root,'.tools/results/durable-queue-')),path=join(directory,'queue.sqlite');
  const models=createModels(),faux=fauxProvider({models:[{id:'test'}]});models.setProvider(faux.provider);faux.setResponses([fauxAssistantMessage('answer one'),fauxAssistantMessage('answer two'),fauxAssistantMessage('answer three')]);

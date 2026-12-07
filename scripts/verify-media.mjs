@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
@@ -6,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { createMediaProbe } from "../media-probe.mjs";
 import { openWorkflowProbe, makeProbePlan } from "../workflow-probe.mjs";
 
-const results = new URL("../.tools/results/", import.meta.url).pathname;
+const results = fileURLToPath(new URL("../.tools/results/", import.meta.url));
 await mkdir(results, { recursive: true });
 const directory = await mkdtemp(resolve(results, "real-media-"));
 const probe = await openWorkflowProbe(resolve(directory, "workflow.sqlite"), createMediaProbe({ directory, live: true }));

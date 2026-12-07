@@ -216,7 +216,7 @@ export function CoursewareCanvasImages({ sessionId, revision, document, disabled
         const value = await api.coursewareCanvasImageStatus(sessionId, row.intentId); if (current()) put(value);
       })}>{t("panel.canvasImages.status")}</button>
       {(row.asset || row.phase === "submitted") && <button type="button" className="ppt-master-action"
-        disabled={busy || !row.asset && (row.task?.state !== "ready" || row.task.feeState !== "settled")}
+        disabled={busy || !row.asset && row.task?.state !== "ready"}
         onClick={() => void showPreview(row)}>{t(row.asset ? "panel.canvasImages.preview" : "panel.canvasImages.archive")}</button>}
       {row.asset && <button type="button" className="ppt-master-action" disabled={busy}
         onClick={() => void run(async current => {

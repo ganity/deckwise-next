@@ -512,14 +512,26 @@ const RPC_TOOL_BUDGET_GRACE_MS: u64 = 90_000;
 /// so the cap matches that order.
 const RPC_PERMISSION_WAIT_CAP_MS: u64 = 120_000;
 
-/// Budget for one request. `configSync.syncNow` has no aggregate wall-clock
-/// deadline because the Host owns a multi-step cloud operation. `tools.execute`
+/// The cloud sync and desktop-managed portable jobs can outlive a single
+/// client request. Neither has an aggregate wall-clock deadline. `tools.execute`
 /// follows its own effective tool timeout (plus permission cap and grace); all
 /// other methods use the fixed budget.
 fn request_budget_ms(method: &str, params: &Value) -> Option<u64> {
     if method == "configSync.syncNow" {
         // One sync may contain arbitrarily many individually bounded S3
         // requests. Keep the Host-owned workflow alive across renderer routes.
+        return None;
+    }
+    let job_field = match method {
+        "courseware.project.copy" => Some("exportId"),
+        "courseware.project.prepareOpen" => Some("backupPath"),
+        "courseware.project.restore" => Some("backupCommitId"),
+        _ => None,
+    };
+    if job_field
+        .and_then(|field| params.get(field)?.as_str())
+        .is_some()
+    {
         return None;
     }
     if !matches!(method, "tools.execute" | "tools.workspaceExecute") {
@@ -1592,9 +1604,7 @@ async fn execute_plugin_tool(
             }
         } => None,
     };
-    if !matches!(&outcome, Some(Ok(Ok(_))))
-        && (tools::is_ppt_editor_tool(&p.tool_name))
-    {
+    if !matches!(&outcome, Some(Ok(Ok(_)))) && (tools::is_ppt_editor_tool(&p.tool_name)) {
         emit_notification(
             tx,
             "ppt.cancelExecution",
@@ -1966,6 +1976,10 @@ async fn handle_request(
         | "courseware.mediaCanvas.get"
         | "courseware.mediaCanvas.set"
         | "courseware.mediaCanvas.editDraft"
+        | "courseware.mediaCanvas.creative.bind"
+        | "courseware.mediaCanvas.chat.open"
+        | "courseware.mediaCanvas.chat.draft"
+        | "courseware.mediaCanvas.chat.owner"
         | "courseware.mediaCanvas.music.prepare"
         | "courseware.mediaCanvas.music.export.prepare"
         | "courseware.mediaCanvas.music.list"
@@ -1985,10 +1999,13 @@ async fn handle_request(
         | "courseware.mediaCanvas.image.begin"
         | "courseware.mediaCanvas.image.bind"
         | "courseware.mediaCanvas.image.reject"
+        | "courseware.mediaCanvas.image.reference.import"
         | "courseware.mediaCanvas.image.reference"
         | "courseware.mediaCanvas.image.asset.stage"
         | "courseware.mediaCanvas.image.asset.restore"
         | "courseware.mediaCanvas.image.asset.get"
+        | "courseware.project.discardImport"
+        | "courseware.project.prepareOpen"
         | "courseware.project.copy"
         | "courseware.project.restore"
         | "courseware.project.attach"
@@ -2745,15 +2762,23 @@ async fn handle_request(
             let sessions = sessions
                 .into_iter()
                 .map(|summary| {
+                    if st
+                        .db
+                        .kv_get("canvasChat.parent", &summary.id)
+                        .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+                        .is_some()
+                    {
+                        return Ok(None);
+                    }
                     let task_type = task_types.get(&summary.id);
                     let mut session = remote_tools::session_value(&st.db, summary)?;
                     if let Some(task_type) = task_type {
                         session["taskType"] = json!(task_type);
                     }
-                    Ok(session)
+                    Ok(Some(session))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(json!({ "sessions": sessions }))
+            Ok(json!({ "sessions": sessions.into_iter().flatten().collect::<Vec<_>>() }))
         }
         "session.create" => {
             let thinking_level = thinking_level_param(&params)?;
@@ -5690,6 +5715,21 @@ mod tests {
             request_budget_ms("providers.list", &json!({})),
             Some(RPC_REQUEST_BUDGET_MS)
         );
+    }
+
+    #[test]
+    fn portable_job_budget_only_exempts_managed_jobs() {
+        for (method, field) in [
+            ("courseware.project.copy", "exportId"),
+            ("courseware.project.prepareOpen", "backupPath"),
+            ("courseware.project.restore", "backupCommitId"),
+        ] {
+            assert_eq!(request_budget_ms(method, &json!({ (field): "job" })), None);
+            assert_eq!(
+                request_budget_ms(method, &json!({})),
+                Some(RPC_REQUEST_BUDGET_MS)
+            );
+        }
     }
 
     #[test]

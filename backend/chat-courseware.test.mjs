@@ -199,7 +199,7 @@ test('a Skill PPTX uses the original chat, a project copy and one import task',a
     body:JSON.stringify({projectPath:directory,conversationOnly:true,mode:'agent',permissionMode:'auto'})});
   assert.equal(response.status,200);
   const {session}=await response.json();
-  if(process.platform!=='linux'||process.arch!=='x64'){t.skip('PPTX parser requires Linux x64');return;}
+  if(!['darwin','win32'].includes(process.platform)&&(process.platform!=='linux'||process.arch!=='x64')){t.skip('Unsupported PPTX parser platform');return;}
   const state=await app.agents.get(session.id);
   const ref='skill-runs/run/files/影子.pptx',file=join(directory,'scratch',session.id,ref);
   await mkdir(join(file,'..'),{recursive:true});

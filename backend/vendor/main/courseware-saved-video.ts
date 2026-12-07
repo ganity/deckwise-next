@@ -85,7 +85,7 @@ export async function savedVideo(input: Record<string, unknown>, saved: SavedCou
     state: task.state, errorCode: task.errorCode };
   if (!intent.asset) {
     const { task: ready, bytes } = await client.download(taskRef); await check();
-    if (!ready.assetRef || ready.feeState !== "settled") throw new Error("Video is not settled and archived");
+    if (!ready.assetRef) throw new Error("Video is not archived");
     const metadata = await decodeVideo(bytes); await check();
     intent = (await saved.host.call<{ intent: SavedVideoIntent }>("courseware.video.stage", { ...params, taskRef,
       asset: { sha256: ready.assetRef.sha256, byteLength: bytes.length, ...metadata }, bytesBase64: bytes.toString("base64") })).intent;

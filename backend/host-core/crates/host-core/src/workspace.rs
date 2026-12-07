@@ -9,19 +9,21 @@ use std::path::{Component, Path, PathBuf};
 /// compares a resolved path against a root must canonicalize that root the
 /// same way — std `Path::canonicalize` keeps the `\\?\` prefix on Windows and
 /// would never match.
-pub(crate) fn simple_canonicalize(path: &Path) -> std::io::Result<PathBuf> {
-    let canonical = path.canonicalize()?;
+pub(crate) fn simple_canonicalize(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    let path = path.as_ref().canonicalize()?;
     #[cfg(windows)]
-    {
-        let s = canonical.to_string_lossy();
-        // Strip `\\?\X:\...` → `X:\...` but keep true UNC paths like `\\?\UNC\...`
-        if let Some(rest) = s.strip_prefix(r"\\?\") {
-            if rest.len() >= 3 && rest.as_bytes()[1] == b':' && rest.as_bytes()[2] == b'\\' {
-                return Ok(PathBuf::from(rest));
-            }
-        }
+    if let Some(simple) = path.to_str().and_then(simple_drive_path) {
+        return Ok(PathBuf::from(simple));
     }
-    Ok(canonical)
+    Ok(path)
+}
+
+#[cfg(windows)]
+pub(crate) fn simple_drive_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    let bytes = rest.as_bytes();
+    (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\')
+        .then_some(rest)
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

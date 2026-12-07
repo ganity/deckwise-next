@@ -16,6 +16,7 @@ import { resolveBundledPython } from "./python-runtime";
 /** Bundled skill teaching the plugin-development loop. */
 export const PLUGIN_DEV_SKILL_FILE = "plugin-development.md";
 export const PLUGIN_DEV_SKILL_ID = "pi-desktop/plugin-development";
+const DECKWISE_SKILLS = ["ppt-edit", "ppt-import", "scene-courseware", "canvas-media"] as const;
 
 /** DeckWise's PPT generation workflow is a host-owned skill, not a worker. */
 export const PPT_MASTER_SKILL_ID = "deckwise/ppt-master";
@@ -218,7 +219,7 @@ export type BuiltinSkillInput = {
  */
 export function builtinSkills(input: BuiltinSkillInput): PluginSkillDef[] {
   const skills: PluginSkillDef[] = [];
-  for (const name of ["ppt-edit", "ppt-import", "scene-courseware"] as const) {
+  for (const name of DECKWISE_SKILLS) {
     const raw = readBuiltinSkill(`${name}/SKILL.md`);
     if (!raw) continue;
     const parsed = parseSkillFrontmatter(raw);
@@ -268,8 +269,8 @@ export function loadBuiltinSkillBody(
       body: withPptMasterRuntimeContext(parsed.body, skill.root),
     };
   }
-  if (["deckwise/ppt-edit", "deckwise/ppt-import", "deckwise/scene-courseware"].includes(id)) {
-    const name = id.slice("deckwise/".length);
+  const name = DECKWISE_SKILLS.find(name => id === `deckwise/${name}`);
+  if (name) {
     const raw = readBuiltinSkill(`${name}/SKILL.md`);
     if (!raw) return null;
     const parsed = parseSkillFrontmatter(raw);

@@ -11,26 +11,10 @@ struct Prepare {
     effect_bindings: Vec<Value>,
 }
 
-pub(super) fn verify_live_path(
-    root: &str,
-    path: &str,
-    seed: &crate::courseware::SavedProjectSeed,
-    portable_path: Option<&Path>,
-) -> anyhow::Result<String> {
+pub(super) fn document_id(root: &Path, resolved: &Path) -> anyhow::Result<String> {
     use sha2::{Digest, Sha256};
-    let root = Path::new(root).canonicalize()?;
-    let resolved =
-        crate::workspace::resolve_in_workspace(&root, path).map_err(anyhow::Error::msg)?;
-    anyhow::ensure!(
-        resolved == Path::new(path)
-            && resolved
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("pptx")),
-        "COURSEWARE_INVALID: live PPTX path must be canonical and in workspace"
-    );
     let relative = resolved
-        .strip_prefix(&root)?
+        .strip_prefix(root)?
         .to_string_lossy()
         .replace('\\', "/");
     let stem = resolved
@@ -52,9 +36,30 @@ pub(super) fn verify_live_path(
         &name[..name.len().min(40)]
     };
     let digest = hex::encode(Sha256::digest(relative.as_bytes()));
+    Ok(format!("{name}-{}", &digest[..12]))
+}
+
+pub(super) fn verify_live_path(
+    root: &str,
+    path: &str,
+    seed: &crate::courseware::SavedProjectSeed,
+    portable_path: Option<&Path>,
+) -> anyhow::Result<String> {
+    let root = crate::workspace::simple_canonicalize(Path::new(root))?;
+    let resolved =
+        crate::workspace::resolve_in_workspace(&root, path).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        resolved == Path::new(path)
+            && resolved
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pptx")),
+        "COURSEWARE_INVALID: live PPTX path must be canonical and in workspace"
+    );
+    let document = document_id(&root, &resolved)?;
     let matches_project = match portable_path {
         Some(attached) => seed.project_id.starts_with("portable-") && attached == resolved,
-        None => seed.project_id == format!("office-{name}-{}", &digest[..12]),
+        None => seed.project_id == format!("office-{document}"),
     };
     anyhow::ensure!(
         matches_project,
@@ -267,28 +272,24 @@ mod tests {
         seed.project_id = "portable-b219f446-0cbc-4d35-97cb-fb8bb1a3e365".into();
         assert!(verify_live_path(root, path.to_str().unwrap(), &seed, None).is_err());
         assert!(verify_live_path(root, path.to_str().unwrap(), &seed, Some(&path)).is_ok());
-        assert!(
-            verify_live_path(
-                root,
-                path.to_str().unwrap(),
-                &seed,
-                Some(&dir.path().join("other.pptx"))
-            )
-            .is_err()
-        );
+        assert!(verify_live_path(
+            root,
+            path.to_str().unwrap(),
+            &seed,
+            Some(&dir.path().join("other.pptx"))
+        )
+        .is_err());
         seed.project_id = format!("office-lesson-{}", &digest[..12]);
         std::fs::write(&path, b"external edit").unwrap();
         assert!(verify_live_path(root, path.to_str().unwrap(), &seed, None).is_err());
         let outside = tempfile::tempdir().unwrap();
-        assert!(
-            verify_live_path(
-                outside.path().to_str().unwrap(),
-                path.to_str().unwrap(),
-                &seed,
-                None
-            )
-            .is_err()
-        );
+        assert!(verify_live_path(
+            outside.path().to_str().unwrap(),
+            path.to_str().unwrap(),
+            &seed,
+            None
+        )
+        .is_err());
     }
 
     #[test]
@@ -305,14 +306,12 @@ mod tests {
             pages: 1,
             identity: None,
         };
-        assert!(
-            verify_live_path(
-                dir.path().to_str().unwrap(),
-                path.to_str().unwrap(),
-                &seed,
-                None,
-            )
-            .is_ok()
-        );
+        assert!(verify_live_path(
+            dir.path().to_str().unwrap(),
+            path.to_str().unwrap(),
+            &seed,
+            None,
+        )
+        .is_ok());
     }
 }

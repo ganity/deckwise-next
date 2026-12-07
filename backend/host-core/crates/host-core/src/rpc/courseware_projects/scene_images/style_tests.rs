@@ -596,6 +596,7 @@ fn reference_request_hash_matches_desktop_and_java_fixture_without_changing_lega
         kind: "image".into(),
         model: "scene-image".into(),
         input: "A bright classroom. 小朋友😀".into(),
+        reference_images: Vec::new(),
         reference_image: None,
     };
     assert_eq!(

@@ -79,9 +79,7 @@ pub(super) async fn handle(
     if path != Path::new(&p.source_path) || !p.source_path.to_ascii_lowercase().ends_with(".pptx") {
         return Err(invalid());
     }
-    let task = state
-        .db
-        .kv_get(TASK_NAMESPACE, &p.session_id)
+    let task = read_task(&state.db, &p.session_id)
         .map_err(error)?
         .ok_or_else(invalid)?;
     if task

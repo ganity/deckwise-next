@@ -7,7 +7,7 @@ import { parseMaicClassroom } from "@pi-desktop/courseware-runtime/node";
 import { coursewareAuthoringUrl } from "./courseware-runtime";
 import { readNativeTeachingPackage } from "./courseware-native-package";
 import { resolveRealOpenablePath, resolveRealPathForCreateWithinRoot } from "./fs-panel";
-import { jobIdFor, listRevisions, publishRevision } from "./ppt-editor-files";
+import { jobIdFor, listRevisions, publishNewFile, publishRevision } from "./ppt-editor-files";
 import type { SceneTeachingCorrection } from "./courseware-visual-master";
 
 export type NativeGenerationPage = { pageId: string; title?: string; narration?: string; teaching?: CoursewareSceneTeaching; quiz?: CoursewarePlannedQuiz };
@@ -105,7 +105,7 @@ export async function publishNativeGeneratedCourse(input: {
   try {
     await fs.writeFile(temporaryPath, bytes, { flag: "wx", mode: 0o600, flush: true });
     // Publish complete bytes without replacing an existing content-addressed source.
-    try { await fs.link(temporaryPath, path); }
+    try { await publishNewFile(temporaryPath, path); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       const file = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

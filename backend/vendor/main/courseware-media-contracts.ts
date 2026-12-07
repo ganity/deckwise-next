@@ -11,12 +11,12 @@ type ImageAsset = { assetId: string; sha256: string; mime: "image/png" | "image/
   downloadPath: string; width: number; height: number };
 type TaskBase = CoursewareTaskRef & { version: "courseware-media-v1"; model: string;
   state: "queued" | "submitting" | "submission_unknown" | "submitted" | "archiving" | "archive_failed" | "ready" | "failed" | "cancelled";
-  feeState: "reserved" | "settled" | "released"; reservedPoints: number; actualPoints: number | null;
+  feeState: "pending" | "reserved" | "settled" | "released"; reservedPoints: number; maxPoints?: number; actualPoints: number | null;
   receiptId: string | null; errorCode: string | null; upstreamResponse?: CoursewareUpstreamResponse };
 export type MediaTasks = {
   video: TaskBase & { kind: "video"; assetRef: { assetId: string; sha256: string; mime: "video/mp4"; byteLength: number; downloadPath: string; durationMs?: number } | null };
   tts: TaskBase & { kind: "tts"; assetRef: AudioAsset | null };
-  image: TaskBase & { kind: "image"; assetRef: ImageAsset | null };
+  image: TaskBase & { kind: "image"; assetRef: ImageAsset | null; imageUrl?: string };
   "image-layers": TaskBase & { kind: "image-layers"; assetRef: {
     assetId: string; sha256: string; mime: "application/vnd.trainwise.image-layers+json"; byteLength: number; downloadPath: string;
   } | null };
@@ -24,6 +24,9 @@ export type MediaTasks = {
   "music-export": TaskBase & { kind: "music-export"; assetRef: (AudioAsset & { mime: "audio/mpeg" }) | null };
 };
 export type MediaTaskExpectation = Pick<CoursewareTaskRef, "idempotencyKey" | "requestHash"> & { taskId?: string; model?: string };
+export const mediaModelDisplayHeaders = { "X-Courseware-Model-Display-Names": "1" };
+export const validMediaModelDisplayName = (value: unknown) => value === undefined ||
+  (typeof value === "string" && Boolean(value.trim()) && [...value].length <= 100 && !/\p{Cc}/u.test(value));
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const exact = (v: unknown, required: string[], optional: string[] = []): v is Record<string, unknown> =>
   record(v) && required.every(key => Object.hasOwn(v, key)) && Object.keys(v).every(key => required.includes(key) || optional.includes(key));
@@ -50,15 +53,33 @@ export function taskRef(value: unknown): CoursewareTaskRef {
   return { taskId: value.taskId, idempotencyKey: value.idempotencyKey, requestHash: value.requestHash };
 }
 
+export function validMediaFee(value: Record<string, unknown>, allowDeferred: boolean, allowFree = false): boolean {
+  const { feeState, reservedPoints, maxPoints, actualPoints } = value;
+  if (!integer(reservedPoints, 1_000_000)) return false;
+  if (maxPoints !== undefined) {
+    if (!allowDeferred || !integer(maxPoints, 1_000_000) || !maxPoints || reservedPoints !== 0) return false;
+    return feeState === "pending" ? actualPoints === null :
+      (feeState === "settled" || feeState === "released") && integer(actualPoints, maxPoints);
+  }
+  return (allowFree || reservedPoints > 0) && ["reserved", "settled", "released"].includes(String(feeState)) &&
+    (actualPoints === null || integer(actualPoints, reservedPoints));
+}
+
+/** The ready asset may precede the ledger receipt for a deferred gateway order. */
+export function validReadyMediaFee(value: Record<string, unknown>): boolean {
+  if (value.feeState === "settled") return value.actualPoints !== null && value.receiptId !== null;
+  return value.feeState === "pending" && typeof value.taskId === "string" && value.taskId.startsWith("gw-") &&
+    value.maxPoints !== undefined && value.actualPoints === null && value.receiptId === null;
+}
+
 export function mediaTask<K extends MediaKind>(value: unknown, expected: MediaTaskExpectation, kind: K): MediaTasks[K] {
-  if (!exact(value, ["version", "taskId", "idempotencyKey", "requestHash", "kind", "model", "state", "feeState", "reservedPoints", "actualPoints", "receiptId", "errorCode", "assetRef"], ["upstreamResponse"]) ||
+  if (!exact(value, ["version", "taskId", "idempotencyKey", "requestHash", "kind", "model", "state", "feeState", "reservedPoints", "actualPoints", "receiptId", "errorCode", "assetRef"], ["upstreamResponse", "maxPoints", "imageUrl"]) ||
       value.version !== "courseware-media-v1" || value.kind !== kind || !id(value.model) ||
       !id(value.taskId) || !isCoursewareTaskRef({ taskId: value.taskId, idempotencyKey: value.idempotencyKey, requestHash: value.requestHash }) ||
       value.idempotencyKey !== expected.idempotencyKey || value.requestHash !== expected.requestHash ||
       (expected.taskId !== undefined && value.taskId !== expected.taskId) || (expected.model !== undefined && value.model !== expected.model) ||
       !["queued", "submitting", "submission_unknown", "submitted", "archiving", "archive_failed", "ready", "failed", "cancelled"].includes(String(value.state)) ||
-      !["reserved", "settled", "released"].includes(String(value.feeState)) || !integer(value.reservedPoints, 1_000_000) || (value.reservedPoints < 1 && kind !== "music-export") ||
-      (value.actualPoints !== null && !integer(value.actualPoints, value.reservedPoints)) ||
+      !validMediaFee(value, kind === "image" || kind === "image-layers" || kind === "video" || (kind === "tts" && value.taskId.startsWith("gw-")), kind === "music-export") ||
       (value.receiptId !== null && value.receiptId !== `courseware-media:${value.taskId}`) ||
       (value.errorCode !== null && (typeof value.errorCode !== "string" || !/^[A-Z0-9_]{1,128}$/u.test(value.errorCode)))) throw invalid();
   if (value.upstreamResponse !== undefined) {
@@ -71,9 +92,17 @@ export function mediaTask<K extends MediaKind>(value: unknown, expected: MediaTa
         !["utf-8", "base64"].includes(String(original.bodyEncoding)) || typeof original.truncated !== "boolean") throw invalid();
   }
   if (value.feeState === "settled" && (value.actualPoints === null || value.receiptId === null)) throw invalid();
+  if (value.imageUrl !== undefined) {
+    if (kind !== "image" || value.state !== "ready" || !validReadyMediaFee(value) || value.assetRef !== null ||
+        value.errorCode !== null || value.upstreamResponse !== undefined || !value.taskId.startsWith("gw-") ||
+        typeof value.imageUrl !== "string" || value.imageUrl.length > 8192) throw invalid();
+    const url = URL.parse(value.imageUrl);
+    if (!url || url.protocol !== "https:" || url.username || url.password || url.hash) throw invalid();
+    return value as MediaTasks[K];
+  }
   if (value.state === "ready") {
     const asset = value.assetRef;
-    if (value.feeState !== "settled" || value.errorCode !== null || value.upstreamResponse !== undefined) throw invalid();
+    if (!validReadyMediaFee(value) || value.errorCode !== null || value.upstreamResponse !== undefined) throw invalid();
     if (kind === "music") {
       if (asset !== null) throw invalid();
     } else {
@@ -93,31 +122,44 @@ export function mediaTask<K extends MediaKind>(value: unknown, expected: MediaTa
   return value as MediaTasks[K];
 }
 
+function imageReference(ref: unknown): CoursewareImageReference {
+  if (!exact(ref, ["sha256", "mimeType", "byteLength", "bytesBase64"]) || typeof ref.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/u.test(ref.sha256) || !["image/png", "image/jpeg"].includes(String(ref.mimeType)) ||
+      !integer(ref.byteLength, 8 * 1024 * 1024) || ref.byteLength < 1 || typeof ref.bytesBase64 !== "string" ||
+      ref.bytesBase64.length > Math.ceil(8 * 1024 * 1024 / 3) * 4) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
+  const bytes = Buffer.from(ref.bytesBase64, "base64");
+  if (bytes.toString("base64") !== ref.bytesBase64 || bytes.length !== ref.byteLength ||
+      createHash("sha256").update(bytes).digest("hex") !== ref.sha256 ||
+      (ref.mimeType === "image/png" ? !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) :
+        !(bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255])) && bytes.subarray(-2).equals(Buffer.from([255, 217])))))
+    throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
+  return { ...ref } as CoursewareImageReference;
+}
+
 export function imageRequest(input: unknown): CoursewareImageRequest {
-  if (!exact(input, ["kind", "model", "input"], ["referenceImage", "parameters"]) || !["image", "image-layers"].includes(String(input.kind)) || !id(input.model) ||
+  if (!exact(input, ["kind", "model", "input"], ["referenceImage", "referenceImages", "parameters"]) || !["image", "image-layers"].includes(String(input.kind)) || !id(input.model) ||
       typeof input.input !== "string" || !input.input.trim() || input.input.length > 4000 ||
       Buffer.from(input.input, "utf8").toString("utf8") !== input.input) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
   const ref = input.referenceImage;
-  if (ref !== undefined) {
-    if (!exact(ref, ["sha256", "mimeType", "byteLength", "bytesBase64"]) || typeof ref.sha256 !== "string" ||
-        !/^[a-f0-9]{64}$/u.test(ref.sha256) || !["image/png", "image/jpeg"].includes(String(ref.mimeType)) ||
-        !integer(ref.byteLength, 8 * 1024 * 1024) || ref.byteLength < 1 || typeof ref.bytesBase64 !== "string" ||
-        ref.bytesBase64.length > Math.ceil(8 * 1024 * 1024 / 3) * 4) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
-    const bytes = Buffer.from(ref.bytesBase64, "base64");
-    if (bytes.toString("base64") !== ref.bytesBase64 || bytes.length !== ref.byteLength ||
-        createHash("sha256").update(bytes).digest("hex") !== ref.sha256 ||
-        (ref.mimeType === "image/png" ? !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) :
-          !(bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255])) && bytes.subarray(-2).equals(Buffer.from([255, 217])))))
+  const refs = input.referenceImages;
+  let referenceImages: CoursewareImageReference[] | undefined;
+  if (refs !== undefined) {
+    if (ref !== undefined || input.kind !== "image" || !Array.isArray(refs) || refs.length < 2 || refs.length > 4)
+      throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
+    referenceImages = Array.from(refs, imageReference);
+    if (referenceImages.reduce((sum, reference) => sum + reference.byteLength, 0) > 12 * 1024 * 1024)
       throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
   }
   if (input.kind === "image-layers" && ref === undefined) throw new Error("COURSEWARE_MEDIA_REFERENCE_REQUIRED");
   const parameters = input.parameters;
   if (parameters !== undefined && (!record(parameters) || Object.keys(parameters).length < 1 ||
       Object.entries(parameters).some(([key, value]) => key === "watermark" ? typeof value !== "boolean" :
+        key === "complexity" ? value !== "low" && value !== "medium" && value !== "high" :
         !["quality", "image_size", "aspect_ratio", "resolution", "size", "output_format", "response_format"].includes(key) ||
         typeof value !== "string" || !value.length || value.length > 128 || /\p{Cc}/u.test(value))))
     throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
   return { kind: input.kind as CoursewareImageRequest["kind"], model: input.model, input: input.input,
-    ...(ref === undefined ? {} : { referenceImage: { ...ref } as CoursewareImageReference }),
+    ...(ref === undefined ? {} : { referenceImage: imageReference(ref) }),
+    ...(referenceImages ? { referenceImages } : {}),
     ...(parameters === undefined ? {} : { parameters: { ...parameters } }) };
 }

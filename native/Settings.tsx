@@ -165,6 +165,21 @@ function Account({s}:{s:Store}) {
       <Row title={copy.accountSchool}><Text class="text-sm text-foreground">{profile()?.tenantName||copy.accountUnknown}</Text></Row>
       <Row title={copy.accountRole}><Text class="text-sm text-foreground">{role()}</Text></Row>
       <Row title={copy.accountEdition}><Text class="text-sm text-foreground">{edition()}</Text></Row>
+      <Row title="积分余额">
+        <View class="items-end gap-1">
+          <Text class="text-sm text-foreground">{(()=>{
+            const balance=s.billingBalance();
+            if(balance)return new Intl.NumberFormat(undefined,{maximumFractionDigits:6}).format(balance.balancePoints)+' 积分';
+            return s.billingBalanceUnavailable()?'暂时无法查询':'正在查询';
+          })()}</Text>
+          <If when={!!s.billingBalance()}><Text class="text-xs text-muted-foreground">{(()=>{
+            const balance=s.billingBalance();
+            if(!balance)return '';
+            return (balance.stale?'查询失败 · 上次更新 ':'更新于 ')+new Date(balance.asOf).toLocaleTimeString();
+          })()}</Text></If>
+          <Action label="刷新余额" onPress={s.refreshBillingBalance}/>
+        </View>
+      </Row>
       <View class="items-start"><Action label={busy()?copy.accountLoggingOut:copy.accountLogout} disabled={busy()} onPress={()=>void logout()}/></View>
     </If>
     <If when={!!error()}><Text class="text-sm text-destructive" role="alert">{error()}</Text></If>

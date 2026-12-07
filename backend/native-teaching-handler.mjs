@@ -522,6 +522,7 @@ export function createTeachingHandler({domain,core,auth,agents,sessionId,workspa
     return {...result,saved:true,sourceSha256:receipt.sha256};
   };
   let reviewedCandidate;
+  dispatch.copyProject=async(exportId)=>{owned(sessionId);await snapshot.prepare();owned(sessionId);return teaching.copyProject(sessionId,exportId);};
   dispatch.openTeaching=async()=>{owned(sessionId);await snapshot.prepare();owned(sessionId);return teaching.open(sessionId);};
   dispatch.previewNotes=async()=>{owned(sessionId);await snapshot.prepare();return teaching.importCurrentPageNotes(sessionId);};
   dispatch.saveImportedNarration=async args=>{

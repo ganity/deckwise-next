@@ -355,6 +355,51 @@ fn portable_media_symlink_cannot_read_or_replace_an_outside_file() {
 }
 
 #[test]
+fn failed_copy_does_not_publish_a_partial_project_and_can_be_retried() {
+    let workspace = tempfile::tempdir().unwrap();
+    let source = source();
+    let id = uuid::Uuid::new_v4();
+    let (value, _, bytes) = with_media(id, &source);
+    let content =
+        Teaching::parse(&serde_json::to_vec(&value).unwrap(), id, &digest(&source)).unwrap();
+    assert!(ProjectCommitStore::create_copy(
+        workspace.path(),
+        &content,
+        &source,
+        |_| anyhow::bail!("media unavailable")
+    )
+    .is_err());
+    let root = workspace.path().join("courseware-copies");
+    assert!(!root
+        .join(format!("{}.deckwise", content.project_uuid))
+        .exists());
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1); // only the persistent writer lock
+    let interrupted = uuid::Uuid::new_v4();
+    let partial = root.join(format!(".{interrupted}.partial"));
+    std::fs::create_dir(&partial).unwrap();
+    std::fs::write(partial.join("unfinished"), b"partial").unwrap();
+    std::fs::write(
+        root.join(".export-stage.json"),
+        serde_json::to_vec(&interrupted).unwrap(),
+    )
+    .unwrap();
+    std::fs::create_dir(root.join("other.partial")).unwrap();
+    let path =
+        ProjectCommitStore::create_copy(workspace.path(), &content, &source, |_| Ok(bytes.clone()))
+            .unwrap();
+    assert!(!partial.exists());
+    assert!(!root.join(".export-stage.json").exists());
+    assert!(root.join("other.partial").is_dir());
+    assert_eq!(
+        ProjectCommitStore::open(&path)
+            .unwrap()
+            .read_media(&content.media[0])
+            .unwrap(),
+        bytes
+    );
+}
+
+#[test]
 fn project_copy_creates_a_new_directory_without_overwriting_existing_copies() {
     let workspace = tempfile::tempdir().unwrap();
     let source = source();

@@ -150,7 +150,7 @@ export async function resolveChatReference(directory,session,ref){
  return {path,name:path.split(/[\\/]/).pop()};
 }
 
-export async function previewAttachment(directory,session,input){
+export async function previewAttachment(directory,session,input,openViewer){
  if(typeof input.path!=='string'||!input.path.trim()||input.path.length>8192||!['image','file'].includes(input.action))throw Error('无效附件预览请求');
  if(input.mimeType!==undefined&&typeof input.mimeType!=='string')throw Error('无效附件类型');
  const roots=[...(session.projectRoots??[]).map(root=>root.path),join(directory,'scratch',session.id),join(directory,'attachments')];
@@ -158,6 +158,7 @@ export async function previewAttachment(directory,session,input){
  const target=await resolveAttachment(directory,session,input.path);
  const named=extname(typeof input.name==='string'?input.name:input.path).toLowerCase();
  const extension=/^\.(pdf|docx?|pptx?|xlsx?|odt|odp|ods)$/.test(named)?named:input.mimeType==='application/pdf'?'.pdf':undefined;
+ if(extension&&openViewer)return openViewer(target,extension);
  if(extension)return previewDocument(directory,target,input.page??1,extension);
  return domain.previewFile(target,input.path,input.mimeType);
 }

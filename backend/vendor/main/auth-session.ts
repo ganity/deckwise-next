@@ -222,6 +222,20 @@ export class DesktopAuthSession {
     return quizSettingReference(this.options.dataDir, principal.key, host, sessionId, target, ids, () => { principal.assertCurrent(); check(); });
   }
 
+  async billingBalance() {
+    const principal = this.getCoursewarePrincipal();
+    const token = await this.resolveAccessToken();
+    principal.assertCurrent();
+    const balance = await this.request<{ balancePoints: number; asOf: string }>("/billing/balance",
+      { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(8000) });
+    principal.assertCurrent();
+    if (typeof balance?.balancePoints !== "number" || !Number.isFinite(balance.balancePoints) ||
+        typeof balance.asOf !== "string" || !Number.isFinite(Date.parse(balance.asOf))) {
+      throw new Error("平台返回无效余额");
+    }
+    return balance;
+  }
+
   async visualSettings(libraryId?: number) {
     if (libraryId !== undefined && (!Number.isSafeInteger(libraryId) || libraryId <= 0)) throw new Error("Invalid visual setting library");
     const principal = this.getCoursewarePrincipal();
@@ -451,6 +465,27 @@ export class DesktopAuthSession {
     return { ...parsed, cleanupUrls: [...cleanupUrls] };
   }
 
+  async uploadGenerationReference(bytes: Buffer, mimeType: string) {
+    const principal = this.getCoursewarePrincipal(), token = await this.resolveAccessToken();
+    principal.assertCurrent();
+    const form = new FormData();
+    const extension = ({ "video/quicktime": "mov", "audio/mp3": "mp3", "audio/wav": "wav" } as Record<string, string>)[mimeType] ?? "mp4";
+    form.append("file", new Blob([new Uint8Array(bytes)], { type: mimeType }), `reference.${extension}`);
+    const result = await this.request<{ key: string; url: string }>("/courses/generation-reference", {
+      method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form, signal: AbortSignal.timeout(120_000),
+    });
+    principal.assertCurrent();
+    return result;
+  }
+
+  async removeGenerationReference(key: string) {
+    const principal = this.getCoursewarePrincipal(), token = await this.resolveAccessToken();
+    principal.assertCurrent();
+    await this.request(`/courses/generation-reference?${new URLSearchParams({ key })}`, {
+      method: "DELETE", headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000),
+    });
+  }
+
   async cleanupDocuments(fileUrls: string[]): Promise<void> {
     const urls = [...new Set(fileUrls.map((value) => text(value)).filter(Boolean))];
     if (urls.length === 0) return;
@@ -627,7 +662,7 @@ export class DesktopAuthSession {
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers);
-    if (init.body) headers.set("content-type", "application/json");
+    if (init.body && !(init.body instanceof FormData)) headers.set("content-type", "application/json");
     const response = await net.fetch(`${this.baseUrl}${path}`, {
       ...init,
       headers,

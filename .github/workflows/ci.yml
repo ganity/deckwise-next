@@ -51,6 +51,15 @@ jobs:
         with:
           source-token: ${{ github.event_name != 'pull_request' && secrets.COURSEWARE_SOURCE_TOKEN || github.token }}
           document-commit: ${{ inputs.document-commit }}
+      - name: Verify portable project copy and interrupted restore
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          DECKWISE_PPTX_NODE: ${{ github.workspace }}/node_modules/bun/bin/bun.exe
+          DECKWISE_PPTX_WORKER: ${{ github.workspace }}/.tools/business/pptx-worker/pptx-worker.mjs
+        run: |
+          cargo test --locked --manifest-path backend/host-core/Cargo.toml --target-dir .tools/host-core-build -p host-core courseware::project_commit::tests::
+          cargo test --locked --manifest-path backend/host-core/Cargo.toml --target-dir .tools/host-core-build -p host-core real_parser_copy_preserves_adopted_local_audio_without_original_profile -- --ignored
       - name: Check native UI types
         if: matrix.os == 'macos-15'
         run: npm run typecheck
@@ -58,12 +67,19 @@ jobs:
         if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
         run: cargo check --locked --manifest-path scripts/ci/windows-updater/Cargo.toml
       - name: Verify Host, editing and review
+        env:
+          DECKWISE_TEST_DESKTOP_SOURCE: ${{ github.workspace }}/.courseware-inputs/desktop
         shell: bash
         run: |
           mkdir -p .tools/results
           npm exec --offline -- bun test --isolate --timeout 60000 \
             ./native-chat-transcript.test.mjs ./backend/chat-history.test.mjs \
-            ./backend/courseware-progress.test.mjs ./backend/courseware-page-edit.test.mjs
+            ./backend/courseware-progress.test.mjs ./backend/portable-exports.test.mjs ./backend/courseware-page-edit.test.mjs \
+            ./backend/file-picker.test.mjs ./backend/import-assessment.test.mjs ./backend/plugin-browser.test.mjs ./backend/desktop-file-compat.test.mjs
+      - name: Open attachments with the bundled WiseOffice viewer
+        run: npm exec --offline -- bun test --timeout 120000 -t "bundled WiseOffice" ./backend/document-preview.test.mjs
+      - name: Import a Skill PPTX through chat on this platform
+        run: npm exec --offline -- bun test --timeout 90000 -t "a Skill PPTX uses the original chat" ./backend/chat-courseware.test.mjs
       - name: Verify the desktop Bun runtime
         run: npm run test:bun-runtime
       - name: Verify saved teaching corrections

@@ -23,8 +23,8 @@ export class BackgroundCourseware {
   worker;
   stopping = false;
 
-  constructor({ domain, core, directory, mount, visible, createHandler, readonlyOrigin }) {
-    Object.assign(this, { domain, core, directory, mount, visible, createHandler, readonlyOrigin });
+  constructor({ domain, core, directory, mount, visible, createHandler, readonlyOrigin, resolvePath=value=>localPath(value,directory) }) {
+    Object.assign(this, { domain, core, directory, mount, visible, createHandler, readonlyOrigin, resolvePath });
   }
 
   serial(operation, sessionId, concurrent = false) {
@@ -83,9 +83,18 @@ export class BackgroundCourseware {
     if (!task || task.canonicalProjectId) return;
     const path = task.importPath ?? task.generatedPath;
     if (typeof path !== 'string' || !path.toLowerCase().endsWith('.pptx')) return;
-    const source = await localPath(path,this.directory);
+    const source = await this.resolvePath(path);
     if (source !== path || !within(session.projectPath, source)) throw Error('课件不属于当前项目');
     return { sessionId, workspace: session.projectPath, source, imported: Boolean(task.importPath), scriptDriven: Boolean(task.scriptPages) };
+  }
+
+  async supportsEmbeddedMedia(target, bytes) {
+    const { domain } = this;
+    const data = await domain.readNativeTeachingPackage(bytes);
+    if (!domain.hasEmbeddedTeaching(data)) return false;
+    const projectId = `office-${domain.jobIdFor(target.workspace, target.source)}`;
+    const { project } = await this.core.call('courseware.project.get', {sessionId:target.sessionId, projectId});
+    return domain.hasEmbeddedTeaching(data, project?.source.sha256===domain.sourceHash(bytes)?project:undefined);
   }
 
   execute(sessionId, sourceSha256, canDispatch, operation, includeGenerated = false, allowEmpty = false) {
@@ -98,15 +107,9 @@ export class BackgroundCourseware {
       const { domain } = this;
       const bytes = await domain.readLiveSource(target.workspace, target.source);
       check();
-      const data = !allowEmpty && await domain.readNativeTeachingPackage(bytes);
-      if (!allowEmpty && !domain.hasEmbeddedTeaching(data)) return;
+      if (!allowEmpty && !await this.supportsEmbeddedMedia(target,bytes)) return;
+      check();
       const sha256 = domain.sourceHash(bytes);
-      const projectId = `office-${domain.jobIdFor(target.workspace, target.source)}`;
-      if (!allowEmpty) {
-        const {project}=await this.core.call('courseware.project.get',{sessionId,projectId});
-        check();
-        if(!domain.hasEmbeddedTeaching(data,project?.source.sha256===sha256?project:undefined))return;
-      }
       if (sourceSha256 !== undefined && sha256 !== sourceSha256) throw Error('课件文件已变化，请重新读取教学状态');
       const visible = this.visible();
       if (visible?.editor.status().sourcePath === target.source && visible.sessionId === sessionId) {

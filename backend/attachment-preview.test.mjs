@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,truncate,symlink} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,truncate,symlink,rm} from 'node:fs/promises';
 import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {root} from './core.mjs';
 import {previewAttachment,resolveAttachment,attachmentInput,composerPicker} from './composer.mjs';
 import {startServer,openSystemFile} from './server.mjs';
@@ -31,8 +32,8 @@ test('preview uses the original image/text caps and resolves imported drafts and
 });
 
 test('Host preview endpoint opens the current session attachment and reports missing files',async t=>{
- const directory=await mkdtemp(join(root,'.tools/results/attachment-preview-host-')),source=join(directory,'课堂说明.txt');await writeFile(source,'这是上传后保留的原始内容。');
- let opened;const app=await startServer({port:0,directory,pickFiles:async()=>[source],openFile:async path=>{opened=path;}});t.after(()=>app.close());
+ const directory=await mkdtemp(join(tmpdir(),'attachment-preview-host-')),source=join(directory,'课堂说明.txt');await writeFile(source,'这是上传后保留的原始内容。');
+ let opened;const app=await startServer({port:0,directory,pickFiles:async()=>[source],openFile:async path=>{opened=path;}});t.after(async()=>{await app.close();await rm(directory,{recursive:true,force:true});});
  const post=async(path,input,status=200)=>{const response=await fetch(app.url+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});const result=await response.json();assert.equal(response.status,status,JSON.stringify(result));return result;};
  const project=(await post('/api/project/create',{name:'预览'})).project,session=(await post('/api/session/create',{projectPath:project.path,conversationOnly:true})).session;
  await mkdir(join(project.path,'materials'),{recursive:true});await writeFile(join(project.path,'materials','教学说明.md'),'资料');
@@ -75,9 +76,10 @@ test('Host preview endpoint opens the current session attachment and reports mis
  await assert.rejects(fetch(groupHtml.previewUrl));
 });
 
-test('chat file references resolve shorthand within the session roots',async()=>{
+test('chat file references resolve shorthand within the session roots',async t=>{
  const {resolveChatReference}=await import('./composer.mjs');
- const directory=await mkdtemp(join(root,'.tools/results/chat-ref-')),projectPath=join(directory,'project');
+ const directory=await mkdtemp(join(tmpdir(),'chat-ref-')),projectPath=join(directory,'project');
+ t.after(()=>rm(directory,{recursive:true,force:true}));
  await mkdir(join(projectPath,'lessons'),{recursive:true});
  await mkdir(join(directory,'scratch','one','notes'),{recursive:true});
  await writeFile(join(projectPath,'lessons','计划.md'),'project');

@@ -2,6 +2,7 @@
   "name": "DeckWise Next",
   "id": "com.trainwise.deckwise.next",
   "version": "0.1.0",
+  "icon": "assets/app-icon.png",
   "singleInstance": true,
   "application": {
     "quitMode": "explicit"
@@ -29,6 +30,7 @@
     },
     "clipboard": true,
     "process": {
+      "env": ["DECKWISE_NEXT_PORT"],
       "execute": [
         "/usr/bin/bwrap"
       ]

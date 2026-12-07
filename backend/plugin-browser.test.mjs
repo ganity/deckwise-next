@@ -81,3 +81,13 @@ test('a plugin panel can read a real dropped file through its single-file grant'
   const denied=await view.evaluate(path=>window.pluginBridge.invoke('fs.registerDropped',{path}).then(()=>false,()=>true),source);
   assert.equal(denied,true);
 });
+
+test('browser discovery includes Windows Edge and per-user macOS Chrome installations',async()=>{
+  const {browserExecutables}=await import('./plugin-browser.mjs');
+  const windows=browserExecutables('win32',{'ProgramFiles(x86)':'C:\\Apps x86',LOCALAPPDATA:'D:\\用户'});
+  assert.ok(windows.includes('C:\\Apps x86\\Microsoft\\Edge\\Application\\msedge.exe'));
+  assert.ok(windows.includes('D:\\用户\\Google\\Chrome\\Application\\chrome.exe'));
+  const mac=browserExecutables('darwin',{},'/Users/老师');
+  assert.ok(mac.includes('/Users/老师/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'));
+  assert.ok(mac.includes('/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'));
+});

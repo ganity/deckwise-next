@@ -1,6 +1,8 @@
 Unicode true
 Name "DeckWise Next"
 OutFile "${OUTPUT}"
+Icon "${ICON}"
+UninstallIcon "${ICON}"
 InstallDir "$LOCALAPPDATA\Programs\DeckWise Next"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -53,8 +55,10 @@ publish:
   RMDir /r "$INSTDIR\app.old"
   SetOutPath "$INSTDIR\app"
   ClearErrors
-  CreateShortCut "$SMPROGRAMS\DeckWise Next.lnk" "$INSTDIR\app\DeckWise Next.exe" "" "$INSTDIR\app\desktop\DeckWise Next.exe"
+  CreateShortCut "$SMPROGRAMS\DeckWise Next.lnk" "$INSTDIR\app\DeckWise Next.exe"
+  CreateShortCut "$DESKTOP\DeckWise Next.lnk" "$INSTDIR\app\DeckWise Next.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "DeckWise Next"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\app\DeckWise Next.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
@@ -87,6 +91,7 @@ Section "Uninstall"
   IfFileExists "$INSTDIR\app.next\*.*" failed
   IfFileExists "$INSTDIR\app.old\*.*" failed
   Delete "$SMPROGRAMS\DeckWise Next.lnk"
+  Delete "$DESKTOP\DeckWise Next.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

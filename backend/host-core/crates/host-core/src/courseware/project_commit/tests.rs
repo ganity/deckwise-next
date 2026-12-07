@@ -1,10 +1,11 @@
 use super::*;
+use std::{fs::OpenOptions, io::Write};
 
 #[test]
 fn workspace_restore_walk_refuses_symlink_components_before_recovery_writes() {
     let workspace = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(outside.path(), workspace.path().join("link")).unwrap();
+    symlink(outside.path(), workspace.path().join("link")).unwrap();
     assert!(ProjectCommitStore::open_in_workspace(
         workspace.path(),
         &workspace.path().join("link")
@@ -14,7 +15,7 @@ fn workspace_restore_walk_refuses_symlink_components_before_recovery_writes() {
     assert!(ProjectCommitStore::open_in_workspace(workspace.path(), outside.path()).is_err());
     let folder = workspace.path().join("nested");
     std::fs::create_dir(&folder).unwrap();
-    std::os::unix::fs::symlink(outside.path(), folder.join("link")).unwrap();
+    symlink(outside.path(), folder.join("link")).unwrap();
     assert!(ProjectCommitStore::open_in_workspace(workspace.path(), &folder.join("link")).is_err());
     assert!(!outside.path().join(".deckwise").exists());
     assert!(
@@ -25,7 +26,28 @@ fn workspace_restore_walk_refuses_symlink_components_before_recovery_writes() {
             .is_none()
     );
 }
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, MetadataExt};
+#[cfg(windows)]
+fn symlink(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
+    if from.as_ref().is_dir() {
+        std::os::windows::fs::symlink_dir(from, to)
+    } else {
+        std::os::windows::fs::symlink_file(from, to)
+    }
+}
+fn file_id(path: &Path) -> u64 {
+    #[cfg(unix)]
+    {
+        std::fs::metadata(path).unwrap().ino()
+    }
+    #[cfg(windows)]
+    {
+        super::super::commit_directory::file_identity(&File::open(path).unwrap())
+            .unwrap()
+            .1
+    }
+}
 
 fn source() -> Vec<u8> {
     std::fs::read(
@@ -113,16 +135,9 @@ fn round_trip_teaching_only_commit_preserves_source_and_cas_rejects_stale_writes
     let mut store = ProjectCommitStore::open(directory.path()).unwrap();
     assert!(store.current().unwrap().is_none());
     let first = commit(&mut store, None, &source, "Hello").unwrap();
-    let inode = std::fs::metadata(directory.path().join(SOURCE))
-        .unwrap()
-        .ino();
+    let inode = file_id(&directory.path().join(SOURCE));
     let next = commit(&mut store, Some(&first), &source, "Goodbye").unwrap();
-    assert_eq!(
-        std::fs::metadata(directory.path().join(SOURCE))
-            .unwrap()
-            .ino(),
-        inode
-    );
+    assert_eq!(file_id(&directory.path().join(SOURCE)), inode);
     assert!(commit(&mut store, Some(&first), &source, "stale").is_err());
     assert!(commit(&mut store, None, &source, "not new").is_err());
     assert_current(&mut store, &next, &source, "Goodbye");
@@ -157,8 +172,20 @@ fn every_commit_boundary_recovers_an_entire_previous_or_next_pair_after_restart(
                 "boundary {stop}"
             );
             drop(store);
+            let journal = directory.path().join(".deckwise/pending.json");
+            let before = std::fs::read(&journal).ok();
+            let readonly =
+                ProjectCommitStore::open_backup(&directory.path().canonicalize().unwrap())
+                    .unwrap()
+                    .current()
+                    .unwrap();
+            assert_eq!(std::fs::read(&journal).ok(), before);
             let mut reopened = ProjectCommitStore::open(directory.path()).unwrap();
             let current = reopened.current().unwrap();
+            assert_eq!(
+                readonly.map(|f| f.revision),
+                current.as_ref().map(|f| f.revision.clone())
+            );
             if stop < 3 {
                 if let Some(previous) = previous {
                     assert_current(&mut reopened, &previous, &original, "old");
@@ -338,11 +365,11 @@ fn directory_copy_reopens_without_original_path_and_torn_unpublished_files_are_i
     let committed = commit(&mut store, None, &source, "portable").unwrap();
     store
         .objects
-        .create("abandoned.tmp", b"partial archive write")
+        .publish("abandoned.tmp", b"partial archive write")
         .unwrap();
     store
         .metadata
-        .create("abandoned.tmp", b"partial journal write")
+        .publish("abandoned.tmp", b"partial journal write")
         .unwrap();
     drop(store);
     let copied = tempfile::tempdir().unwrap();
@@ -507,7 +534,7 @@ fn an_external_save_into_the_capture_gap_is_preserved_and_never_replaced() {
     assert!(!directory.path().join(SOURCE).exists());
     store
         .root
-        .create(SOURCE, b"external save won the race")
+        .publish(SOURCE, b"external save won the race")
         .unwrap();
     assert!(store.root.publish(SOURCE, &changed).is_err());
     let journal: Pending = serde_json::from_slice(

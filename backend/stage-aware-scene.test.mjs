@@ -762,11 +762,43 @@ test('scene approval checks owning durable Chat and journals its reference sheet
   assert.deepEqual(await readFile(references[0].path), bytes);
 });
 
+test('desktop downloads a generated image with no ledger receipt yet', async () => {
+  const { DesktopAuthSession } = await import('./domain.mjs');
+  const bytes = image('blue');
+  const ref = { taskId: 'gw-deferred', idempotencyKey: 'deferred', requestHash: 'a'.repeat(64) };
+  const path = `/courseware/media/tasks/${ref.taskId}`;
+  const task = {
+    ...ref, version: 'courseware-media-v1', state: 'ready', kind: 'image', model: 'illustration',
+    reservedPoints: 0, maxPoints: 2, feeState: 'pending', actualPoints: null, receiptId: null, errorCode: null,
+    assetRef: { assetId: 'generated-image', mime: 'image/png', byteLength: bytes.length,
+      sha256: digest(bytes), width: 12, height: 12, downloadPath: path + '/asset' },
+  };
+  const auth = new DesktopAuthSession({ dataDir: root, log() {} });
+  const media = auth.coursewareMedia;
+  const principal = {};
+  Object.assign(media.options, {
+    getPrincipal: () => principal,
+    resolveAccessToken: async () => 'test-token',
+    fetch: async (url, init) => {
+      assert.equal(init.headers.get('x-courseware-asset-readiness'), 'independent');
+      if (url.endsWith(path + '/asset')) return new Response(bytes, { headers: { 'content-type': 'image/png' } });
+      assert.ok(url.endsWith(path));
+      return Response.json({ code: 200, data: task });
+    },
+  });
+  const result = await media.downloadImage(ref);
+  assert.equal(result.task.feeState, 'pending');
+  assert.equal(result.task.receiptId, null);
+  assert.deepEqual(result.bytes, bytes);
+  task.receiptId = `courseware-media:${ref.taskId}`;
+  await assert.rejects(media.getImage(ref), /COURSEWARE_MEDIA_INVALID_RESPONSE/);
+});
+
 test('editor image quotes submit at most once and remain bound to the original page', async () => {
   let submissions = 0, insertions = 0;
   const bytes = image('blue');
   let target = { documentId: 'deck', projectId: 'project', sessionId: 'editor', page: 1, editGeneration: 2, readOnly: false };
-  const task = { state: 'ready', taskId: 'task', idempotencyKey: 'intent', requestHash: 'b'.repeat(64), assetRef: { mime: 'image/png', byteLength: bytes.length } };
+  const task = { state: 'ready', taskId: 'gw-task', idempotencyKey: 'intent', requestHash: 'b'.repeat(64), assetRef: null, imageUrl: 'https://images.example.com/slide.png' };
   const handler = createEditorImageHandler({
     getCoursewarePrincipal: () => principal,
     coursewareMedia: {
@@ -774,7 +806,7 @@ test('editor image quotes submit at most once and remain bound to the original p
       getImageQuote: async () => ({ maxChars: 100, maxPoints: 2, expiresAt: new Date(Date.now() + 60000).toISOString() }),
       submitConfirmedImage: async () => { submissions++; return task; },
       getImage: async () => task,
-      downloadImage: async () => ({ task, bytes }),
+      downloadImage: async () => ({ task: { ...task, assetRef: { mime: 'image/png', byteLength: bytes.length } }, bytes }),
     },
   }, async () => target, () => 'active-chat');
   const { id } = await handler('editor-image:quote', { model: 'illustration', prompt: 'Blue bird', placement: 'replace' }, target);

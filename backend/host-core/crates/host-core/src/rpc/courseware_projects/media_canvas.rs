@@ -112,7 +112,9 @@ fn validate(document: &Document, project_id: &str) -> Result<(), JsonRpcError> {
         || !coordinate(document.viewport.y)
         || !document.viewport.zoom.is_finite()
         || !(0.2..=3.0).contains(&document.viewport.zoom)
-        || document.drafts.len() > 100
+        || document.drafts.iter().filter(|draft| !matches!((draft.id.as_str(), draft.kind.as_str()),
+            ("deckwise-generator-image", "image") | ("deckwise-generator-video", "video") | ("deckwise-generator-music", "music")
+        )).count() > 100
         || document.drafts.iter().any(|draft| {
             let mut references = std::collections::HashSet::new();
             !text(&draft.id, 160)
@@ -156,11 +158,110 @@ fn load(state: &AppState, key: &str, project_id: &str) -> Result<Option<Stored>,
     Ok(stored)
 }
 
+fn canvas_workspace(state: &AppState, session_id: &str) -> Result<String, JsonRpcError> {
+    let summary = crate::sessions::session_summary(&state.db, session_id)
+        .map_err(error)?
+        .ok_or_else(|| invalid("Select an existing project task"))?;
+    if summary.scheduled_run {
+        return Err(invalid("Scheduled runs do not own a media canvas"));
+    }
+    if let Some(task) = state.db.kv_get(TASK_NAMESPACE, session_id).map_err(error)? {
+        if !task["taskType"]
+            .as_str()
+            .is_some_and(|kind| ["plain", "scene", "import"].contains(&kind))
+        {
+            return Err(invalid("Unsupported media canvas task"));
+        }
+    }
+    project_workspace(state, session_id)
+}
+
+fn chat(state: &AppState, method: &str, params: Value) -> Result<Value, JsonRpcError> {
+    let id = params["sessionId"]
+        .as_str()
+        .ok_or_else(|| invalid("sessionId is required"))?;
+    let db = &state.db;
+    if method == "courseware.mediaCanvas.chat.owner" {
+        return Ok(json!({"parentId": db.kv_get("canvasChat.parent", id).map_err(error)?}));
+    }
+
+    canvas_workspace(state, id)?;
+    let mut child = db.kv_get("canvasChat.child", id).map_err(error)?;
+    if method == "courseware.mediaCanvas.chat.draft" {
+        if child.is_none() {
+            return Err(invalid("Open the canvas chat before editing its draft"));
+        }
+        let draft = params["draft"]
+            .as_str()
+            .filter(|text| text.len() <= 32_768)
+            .ok_or_else(|| invalid("Invalid canvas chat draft"))?;
+        db.kv_set("canvasChat.draft", id, &json!(draft))
+            .map_err(error)?;
+        return Ok(json!({"saved": true}));
+    }
+
+    let existing = child.as_ref().and_then(Value::as_str);
+    let exists = match existing {
+        Some(child_id) => crate::sessions::session_summary(db, child_id)
+            .map_err(error)?
+            .is_some(),
+        None => false,
+    };
+    if !exists {
+        let parent = crate::sessions::session_summary(db, id)
+            .map_err(error)?
+            .ok_or_else(|| invalid("Select an existing project task"))?;
+        let session = crate::sessions::create_session_with_options(
+            db,
+            crate::sessions::SessionCreateOptions {
+                title: Some("画布 Chat".into()),
+                mode: Some("chat".into()),
+                provider_id: parent.provider_id,
+                model_id: parent.model_id,
+                thinking_level: Some(parent.thinking_level),
+                ..Default::default()
+            },
+        )
+        .map_err(error)?;
+        db.kv_set("canvasChat.parent", &session.id, &json!(id))
+            .map_err(error)?;
+        let child_id = json!(session.id);
+        db.kv_set("canvasChat.child", id, &child_id)
+            .map_err(error)?;
+        child = Some(child_id);
+    }
+    Ok(
+        json!({"id": child, "draft": db.kv_get("canvasChat.draft", id).map_err(error)?.unwrap_or(json!(""))}),
+    )
+}
+
 pub(super) async fn handle(
     state: Arc<Mutex<AppState>>,
     method: &str,
     params: Value,
 ) -> Result<Value, JsonRpcError> {
+    if method == "courseware.mediaCanvas.creative.bind" {
+        let state = state.lock().await;
+        let scope: crate::db::courseware_projects::media_scope::SubmissionScope =
+            serde_json::from_value(params).map_err(|e| invalid(&e.to_string()))?;
+        if !scope.valid() || state.db.kv_get(TASK_NAMESPACE, &scope.session_id).map_err(error)?.is_some() {
+            return Err(invalid("Invalid creative session"));
+        }
+        canvas_workspace(&state, &scope.session_id)?;
+        let team = json!(scope.team_project_id);
+        if let Some(old) = state.db.kv_get("creativeMedia.scope", &scope.session_id).map_err(error)? {
+            if old != team {
+                return Err(conflict());
+            }
+        } else {
+            state.db.kv_set("creativeMedia.scope", &scope.session_id, &team).map_err(error)?;
+        }
+        return Ok(json!({"saved": true}));
+    }
+    if method.starts_with("courseware.mediaCanvas.chat.") {
+        let state = state.lock().await;
+        return chat(&state, method, params);
+    }
     if method.starts_with("courseware.mediaCanvas.music.") {
         return music::handle(state, method, params).await;
     }
@@ -217,20 +318,9 @@ pub(super) async fn handle(
         _ => return Err(invalid("Unsupported media canvas method")),
     };
     let state = state.lock().await;
-    let root = project_workspace(&state, &scope.session_id)?;
+    let root = canvas_workspace(&state, &scope.session_id)?;
     if scope.project_id != format!("canvas:{}", scope.session_id) {
         return Err(invalid("Canvas must belong to its courseware conversation"));
-    }
-    let task = state
-        .db
-        .kv_get(TASK_NAMESPACE, &scope.session_id)
-        .map_err(error)?;
-    if !task
-        .as_ref()
-        .and_then(|task| task["taskType"].as_str())
-        .is_some_and(|kind| ["plain", "scene", "import"].contains(&kind))
-    {
-        return Err(invalid("Select a courseware task before using the canvas"));
     }
     if expected.is_some()
         && crate::sessions::session_mode(&state.db, &scope.session_id)

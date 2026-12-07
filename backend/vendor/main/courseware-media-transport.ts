@@ -98,7 +98,10 @@ export class CoursewareMediaTransport {
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${token}`);
     headers.set("Accept", accept);
-    if (image) headers.set("X-Courseware-Upstream-Response", "1");
+    if (image) {
+      headers.set("X-Courseware-Upstream-Response", "1");
+      headers.set("X-Courseware-Asset-Readiness", "independent");
+    }
     if (typeof init.body === "string") headers.set("Content-Type", "application/json");
     let response: Response;
     try {

@@ -676,3 +676,49 @@ async fn canvas_asset_restore_rejects_unarchived_foreign_or_modified_originals_w
         assert_eq!(f.get().await["intent"], archived["intent"]);
     }
 }
+
+#[tokio::test]
+async fn imported_images_bind_ordered_original_bytes_to_the_owner_and_draft() {
+    let f = Fixture::new().await;
+    let session = &f.scope["sessionId"];
+    let principal = "a".repeat(64);
+    let bytes = STANDARD.decode(PNG).unwrap();
+    let second = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8UZnKwMDAxMDAwMDAAAAWxQHa17gv5wAAAABJRU5ErkJggg==";
+    let mut imported = Vec::new();
+    for (image, size) in [(PNG, 1), (second, 2)] {
+        imported.push(call(&f.state, "courseware.mediaCanvas.image.reference.import", json!({
+            "sessionId": session, "principalKey": principal, "bytesBase64": image,
+            "mimeType": "image/png", "width": size, "height": size
+        })).await.unwrap());
+    }
+    let patched = call(&f.state, "courseware.mediaCanvas.editDraft", json!({
+        "sessionId": session, "projectId": f.scope["projectId"], "expectedRevision": f.saved["revision"],
+        "draftId": "image-1", "expectedDraftRevision": 0,
+        "patch": {"references": imported.iter().map(|image| json!({
+            "assetId": image["assetId"], "revision": image["revision"], "label": "Role"
+        })).collect::<Vec<_>>()}
+    })).await.unwrap();
+    let mut prepare = json!({
+        "sessionId": session, "principalKey": "b".repeat(64), "intentId": "imported-reference",
+        "expectedRevision": patched["revision"], "draftId": "image-1", "expectedDraftRevision": 1, "model": "image-model"
+    });
+    assert!(call(&f.state, "courseware.mediaCanvas.image.prepare", prepare.clone()).await.is_err());
+    prepare["principalKey"] = json!(principal);
+    let prepared = call(&f.state, "courseware.mediaCanvas.image.prepare", prepare).await.unwrap();
+    assert_eq!(prepared["intent"]["request"]["referenceImages"][0]["sha256"], imported[0]["revision"]);
+    assert_eq!(prepared["intent"]["request"]["referenceImages"][1]["sha256"], imported[1]["revision"]);
+    let found = call(&f.state, "courseware.mediaCanvas.image.reference", json!({
+        "sessionId": session, "principalKey": principal, "intentId": "imported-reference"
+    })).await.unwrap();
+    assert_eq!(found["reference"]["sha256"], imported[0]["revision"]);
+    assert_eq!(std::fs::read(found["path"].as_str().unwrap()).unwrap(), bytes);
+    let scope = json!({
+        "sessionId": session, "principalKey": principal, "intentId": "imported-reference", "referenceIndex": 1
+    });
+    let found = call(&f.state, "courseware.mediaCanvas.image.reference", scope.clone()).await.unwrap();
+    assert_eq!(found["reference"]["sha256"], imported[1]["revision"]);
+    assert_eq!(std::fs::read(found["path"].as_str().unwrap()).unwrap(), STANDARD.decode(second).unwrap());
+    let mut invalid = scope;
+    invalid["referenceIndex"] = json!(2);
+    assert!(call(&f.state, "courseware.mediaCanvas.image.reference", invalid).await.is_err());
+}

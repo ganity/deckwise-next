@@ -1,3 +1,4 @@
+import {leafName} from '../renderer/vendor/apps/desktop/src/lib/chat-links';
 import {Presentation} from './Presentation';
 import {Files} from './Files';
 import {nativeWebviewSandboxAvailable} from './webview-sandbox';
@@ -234,9 +235,12 @@ export function Workflow({s,id,story,workflow,reloadWorkflow}:{s:Store;id:string
                 <Action label="打开对话" onPress={()=>s.go('conversation')}/>
               </View>
             }>
-              <View testID="import-courseware-picker">
+              <View testID="import-courseware-picker" class="gap-2 items-start">
                 <Action label="导入 PPTX" text={s.importingCourseware()===id?'正在导入…':undefined} primary
                   disabled={!!s.importingCourseware()||s.runningSessions()[id]} onPress={()=>void s.run(()=>s.importCourseware(id))}/>
+                <Action label="从备份文件夹恢复" disabled={!!s.importingCourseware()||s.runningSessions()[id]}
+                  onPress={()=>void s.run(()=>s.importCourseware(id,true))}/>
+                <Text class="text-xs text-muted-foreground">选择 .deckwise 备份文件夹，将课件、讲稿和已采纳媒体恢复到当前项目。聊天记录、教学修改历史和独立参考材料不包含在备份中。</Text>
               </View>
             </If>
           </Section>
@@ -320,11 +324,39 @@ function Office({s,id,workflow,reloadWorkflow,navigation}:{s:Store;id:string;wor
   const canShare=()=>!!url()&&!!workflow?.()?.task?.sourcePath&&!readOnly();
   const canImportNarration=()=>!!url()&&workflow?.()?.task?.taskType==='import'&&!readOnly();
   const narrationImportBlocked=()=>changing()||!s.editorStatus().ready||!!s.editorStatus().dirty||!!s.runningSessions()[id];
+  const copying=signal(false);
+  let pendingExportId:string|undefined;
+  const exportStatus=async(requestId?:string)=>request('/api/editor/copy-project/status',{sessionId:id,requestId});
+  const showExport=(state:any)=>{
+    if(state.status==='failed')throw Error(state.error);
+    s.notice.set(state.status==='done'?'已复制课件整包到 '+state.path:
+      state.status==='running'?'课件整包正在导出':'当前任务还没有导出记录');
+  };
+  const copyProject=()=>void s.run(async()=>{
+    if(copying())return;
+    copying.set(true);
+    try{
+      pendingExportId??=crypto.randomUUID();
+      let state=await request('/api/editor/copy-project/start',{sessionId:id,requestId:pendingExportId});
+      pendingExportId=state.requestId;
+      if(state.status==='running')showExport(state);
+      while(state.status==='running'){
+        await new Promise(resolve=>setTimeout(resolve,500));
+        state=await exportStatus(pendingExportId);
+      }
+      pendingExportId=undefined;
+      showExport(state);
+    }finally{copying.set(false);}
+  });
   let moreAnchor:ViewRef|undefined;
   const more=async()=>{
     const frame=await moreAnchor?.measure();
     await Menu.popup([
     {label:'检查',checked:inspectionOpen(),onSelect:()=>inspectionOpen()?closeInspection():inspectionOpen.set(true)},
+    ...(canShare()?[
+      {label:'复制课件整包',disabled:copying()||changing()||!s.editorStatus().ready||!!s.runningSessions()[id],onSelect:copyProject},
+      {label:'查看最近导出结果',onSelect:()=>void s.run(async()=>showExport(await exportStatus()))},
+    ]:[]),
     ...(hasSvg()?[{label:'页面预览',onSelect:()=>void s.run(()=>s.openPanel('workspace','presentation'))}]:[]),
     ...(canImportNarration()?[
       {label:'读取备注',disabled:narrationImportBlocked(),onSelect:()=>importNarration('notes')},
@@ -390,7 +422,7 @@ function Scheduled({s}:{s:Store}) {
     {id:'title',label:'名称',value:task?.title,required:true},{id:'prompt',label:'任务指令',value:task?.prompt,multiline:true,required:true},
     {id:'cadence',label:'周期',value:task?.cadence??'daily',options:[['daily','每天'],['weekly','每周']]},
     {id:'hour',label:'小时（本地时间 0–23）',value:task?.schedule?.hour??9},{id:'minute',label:'分钟（0–59）',value:task?.schedule?.minute??0},{id:'weekday',label:'星期',value:String(task?.schedule?.weekday??0),options:[['0','周一'],['1','周二'],['2','周三'],['3','周四'],['4','周五'],['5','周六'],['6','周日']]},
-    {id:'workspacePath',label:'项目',value:task?.workspacePath??s.boot().projects[0]?.path,options:s.boot().projects.map((project:any)=>[project.path,project.name??project.path.split('/').pop()])},
+    {id:'workspacePath',label:'项目',value:task?.workspacePath??s.boot().projects[0]?.path,options:s.boot().projects.map((project:any)=>[project.path,project.name??leafName(project.path)])},
   ],async v=>{await rpc(task?'scheduled.update':'scheduled.create',{title:v.title,prompt:v.prompt,cadence:v.cadence,workspacePath:v.workspacePath,schedule:{hour:Number(v.hour),minute:Number(v.minute),weekday:Number(v.weekday)},...(task?{id:task.id}:{}),enabled:task?.enabled??false,mode:'agent',permissionMode:'ask'});await load();});
   return <Scroll class="flex-1"><View class="w-full max-w-[900px] self-center px-8 py-6"><Section title="定时任务" description="配置保存到独立业务内核。"><View class="flex-row"><Action label="创建定时任务" primary onPress={()=>edit()}/></View><For each={tasks()}>{(task:any)=><Row title={task.title} description={task.prompt}><Toggle label={'启用 '+task.title} checked={task.enabled} onChange={enabled=>void s.run(async()=>{await rpc('scheduled.update',{id:task.id,enabled});await load();})}/><Action label="立即运行" onPress={()=>void s.run(async()=>{const run=await request('/api/scheduled/run',{id:task.id});await s.reload();await s.select(run.sessionId);})}/><Action label="运行记录" onPress={()=>void s.run(async()=>runs.set((await rpc('scheduled.listRuns',{taskId:task.id,limit:100})).runs??[]))}/><Action label="编辑任务" onPress={()=>edit(task)}/><Action label="删除定时任务" danger onPress={()=>void s.remove('删除此定时任务？',async()=>{await rpc('scheduled.delete',{id:task.id});await load();})}/></Row>}</For><For each={runs()}>{(run:any)=><Row title={run.status} description={run.errorCode??run.startedAt}><Action label="打开运行对话" onPress={()=>void s.run(()=>s.select(run.sessionId))}/></Row>}</For><If when={!tasks().length}><Empty title="没有定时任务"/></If></Section></View></Scroll>;
 }

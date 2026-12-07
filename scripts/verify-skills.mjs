@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -8,7 +9,7 @@ import { createAgentModels } from "../model.mjs";
 import { createSkillExtension } from "../skills.mjs";
 
 process.env.DECKWISE_NEXT_MODEL_MODE = "managed";
-const results = new URL("../.tools/results/", import.meta.url).pathname;
+const results = fileURLToPath(new URL("../.tools/results/", import.meta.url));
 await mkdir(results, { recursive: true });
 const dir = await mkdtemp(resolve(results, "skills-"));
 const extension = await createSkillExtension();

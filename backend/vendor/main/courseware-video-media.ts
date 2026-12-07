@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
 import type { CoursewareTaskRef } from "@pi-desktop/shared";
 import type { CoursewareImageReference } from "./courseware-media";
-import { mediaQuote, taskRef, type MediaQuote } from "./courseware-media-contracts";
+import { mediaQuote, validReadyMediaFee, validMediaFee, taskRef, mediaModelDisplayHeaders, validMediaModelDisplayName, type MediaQuote } from "./courseware-media-contracts";
 import { CoursewareMediaTransport } from "./courseware-media-transport";
 
-export type VideoRequest = { kind: "video"; model: string; input: string; referenceImage?: CoursewareImageReference; parameters?: Record<string, unknown> };
+type VideoReference = { kind: "image" | "audio"; asset: Omit<CoursewareImageReference, "mimeType"> & { mimeType: string } }
+  | { kind: "video" | "audioUrl"; sha256: string; durationMs: number; url?: string };
+export type VideoRequest = { kind: "video"; model: string; input: string; referenceImage?: CoursewareImageReference; references?: VideoReference[]; parameters?: Record<string, unknown> };
 type VideoAsset = { assetId: string; sha256: string; mime: "video/mp4"; byteLength: number };
 type VideoTask = CoursewareTaskRef & { version: "courseware-media-v1"; kind: "video"; model: string;
   state: "queued" | "submitting" | "submission_unknown" | "submitted" | "archiving" | "archive_failed" | "ready" | "failed" | "cancelled";
-  feeState: "reserved" | "settled" | "released"; reservedPoints: number; actualPoints: number | null;
+  feeState: "pending" | "reserved" | "settled" | "released"; reservedPoints: number; maxPoints?: number; actualPoints: number | null;
   receiptId: string | null; errorCode: string | null; assetRef: VideoAsset | null; videoUrl?: string; assetOrigin?: string };
 const invalid = () => new Error("COURSEWARE_MEDIA_INVALID_RESPONSE");
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -24,6 +26,23 @@ export function videoRequest(input: VideoRequest): VideoRequest {
         bytes.length !== ref.byteLength || bytes.length > 8 * 1024 * 1024 || bytes.toString("base64") !== ref.bytesBase64 ||
         createHash("sha256").update(bytes).digest("hex") !== ref.sha256) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
   }
+  if (input.references) {
+    if (input.referenceImage || !Array.isArray(input.references) || input.references.length < 1 || input.references.length > 8)
+      throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
+    for (const ref of input.references) {
+      if ("sha256" in ref) {
+        if (ref.kind !== "video" && ref.kind !== "audioUrl") throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
+        if (!/^[a-f0-9]{64}$/u.test(ref.sha256) || !Number.isInteger(ref.durationMs) || ref.durationMs < 2000 || ref.durationMs > 15000)
+          throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
+        continue;
+      }
+      const asset = ref.asset, bytes = Buffer.from(asset.bytesBase64, "base64");
+      if (!(ref.kind === "image" ? ["image/png", "image/jpeg"] : ref.kind === "audio" ? ["audio/mp3", "audio/wav"] : []).includes(asset.mimeType) ||
+          !bytes.length || bytes.length !== asset.byteLength || bytes.length > (ref.kind === "image" ? 8 : 4) * 1024 * 1024 ||
+          bytes.toString("base64") !== asset.bytesBase64 || createHash("sha256").update(bytes).digest("hex") !== asset.sha256)
+        throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
+    }
+  }
   if (input.parameters !== undefined && (!record(input.parameters) || Object.keys(input.parameters).length > 64 ||
       Object.keys(input.parameters).some(key => ["model", "content", "kind", "input", "referenceImage"].includes(key)) ||
       Buffer.byteLength(JSON.stringify(input.parameters) ?? "") > 64 * 1024)) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
@@ -33,22 +52,37 @@ export function videoRequestHash(input: VideoRequest): string {
   const body = videoRequest(input), fields: Array<string | null> = [body.kind, body.model, body.input, null];
   if (body.referenceImage) fields.push(body.referenceImage.sha256, body.referenceImage.mimeType, String(body.referenceImage.byteLength));
   if (body.parameters) fields.push(canonical(body.parameters));
+  if (body.references) {
+    fields.push("references-v1");
+    for (const ref of body.references) {
+      if ("sha256" in ref) fields.push(ref.kind, ref.sha256, String(ref.durationMs));
+      else fields.push(ref.kind, ref.asset.sha256, ref.asset.mimeType, String(ref.asset.byteLength));
+    }
+  }
   const preimage = "courseware-media-v1" + fields.map(field => field === null ? ":-1:" : `:${field.length}:${field}`).join("");
   return createHash("sha256").update(preimage).digest("hex");
 }
 function videoTask(value: unknown, expected: Pick<CoursewareTaskRef, "idempotencyKey" | "requestHash"> & { taskId?: string; model?: string }): VideoTask {
-  if (!record(value) || Object.keys(value).some(key => !["version","taskId","idempotencyKey","requestHash","kind","model","state","feeState","reservedPoints","actualPoints","receiptId","errorCode","assetRef","videoUrl","assetOrigin"].includes(key)) ||
+  if (!record(value) || Object.keys(value).some(key => !["version","taskId","idempotencyKey","requestHash","kind","model","state","feeState","reservedPoints","maxPoints","actualPoints","receiptId","errorCode","assetRef","videoUrl","assetOrigin"].includes(key)) ||
       value.version !== "courseware-media-v1" || value.kind !== "video" || typeof value.taskId !== "string" || !/^[\w.-]{1,128}$/u.test(value.taskId) ||
       value.idempotencyKey !== expected.idempotencyKey || value.requestHash !== expected.requestHash ||
       (expected.taskId !== undefined && value.taskId !== expected.taskId) || (expected.model !== undefined && value.model !== expected.model) ||
       typeof value.model !== "string" || !/^[\w.-]{1,128}$/u.test(value.model) ||
       !["queued","submitting","submission_unknown","submitted","archiving","archive_failed","ready","failed","cancelled"].includes(String(value.state)) ||
-      !["reserved","settled","released"].includes(String(value.feeState)) || !Number.isSafeInteger(value.reservedPoints) || Number(value.reservedPoints) < 1 ||
-      (value.actualPoints !== null && (!Number.isSafeInteger(value.actualPoints) || Number(value.actualPoints) < 0 || Number(value.actualPoints) > Number(value.reservedPoints))) ||
+      !validMediaFee(value, true) ||
       (value.receiptId !== null && value.receiptId !== `courseware-media:${value.taskId}`) ||
-      (value.errorCode !== null && (typeof value.errorCode !== "string" || !/^[A-Z0-9_]{1,128}$/u.test(value.errorCode))) || value.assetRef !== null ||
-      (value.state === "ready" && (value.feeState !== "settled" || typeof value.videoUrl !== "string" || typeof value.assetOrigin !== "string")) ||
-      (value.state !== "ready" && (value.videoUrl !== undefined || value.assetOrigin !== undefined))) throw invalid();
+      (value.errorCode !== null && (typeof value.errorCode !== "string" || !/^[A-Z0-9_]{1,128}$/u.test(value.errorCode))) ||
+      (value.state === "ready" && !validReadyMediaFee(value)) ||
+      (value.state !== "ready" && (value.assetRef !== null || value.videoUrl !== undefined || value.assetOrigin !== undefined))) throw invalid();
+  const asset = value.assetRef;
+  if (asset !== null) {
+    if (!record(asset) || asset.mime !== "video/mp4" || typeof asset.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(asset.sha256) ||
+        typeof asset.byteLength !== "number" || !Number.isSafeInteger(asset.byteLength) || asset.byteLength < 12 ||
+        asset.byteLength > 40 * 1024 * 1024 || asset.downloadPath !== `/courseware/media/tasks/${value.taskId}/asset` ||
+        value.videoUrl !== undefined || value.assetOrigin !== undefined) throw invalid();
+    return { ...value, assetRef: {assetId:`video-${asset.sha256}`,sha256:asset.sha256,mime:"video/mp4",byteLength:asset.byteLength} } as VideoTask;
+  }
+  if (value.state === "ready" && (typeof value.videoUrl !== "string" || typeof value.assetOrigin !== "string")) throw invalid();
   if (typeof value.videoUrl === "string") {
     let url: URL;
     try { url = new URL(value.videoUrl); } catch { throw invalid(); }
@@ -60,24 +94,38 @@ function videoTask(value: unknown, expected: Pick<CoursewareTaskRef, "idempotenc
 /** User-authenticated llm-ha video tasks; only the Host downloads the supplier URL. */
 export class CoursewareVideoMediaClient extends CoursewareMediaTransport {
   async models() {
-    const value = await this.gatewayJson("/courseware/media/models?kind=video", this.principal());
+    const value = await this.gatewayJson("/courseware/media/models?kind=video", this.principal(), undefined, {
+      headers: { ...mediaModelDisplayHeaders, "X-Courseware-Video-References": "multimodal", "X-Courseware-Video-Edit": "1" },
+    });
     if (!Array.isArray(value) || value.length > 100 || value.some(row => !record(row) ||
       !/^[\w.-]{1,128}$/u.test(String(row.model)) || !Array.isArray(row.voices) || row.voices.length || row.providerDefaultVoice !== false ||
-      typeof row.supportsReferenceImage !== "boolean" || Object.keys(row).sort().join(",") !== "model,providerDefaultVoice,supportsReferenceImage,voices") ||
+      typeof row.supportsReferenceImage !== "boolean" || Object.keys(row).some(key => !["model","displayName","providerDefaultVoice","supportsReferenceImage","supportsVideoReference","supportsVideoExtension","supportsVideoEdit","supportsMultimodalReference","supportsAudioOnlyReference","maxDurationSeconds","voices"].includes(key)) ||
+      !validMediaModelDisplayName(row.displayName) ||
+      (row.supportsVideoReference !== undefined && typeof row.supportsVideoReference !== "boolean") ||
+      (row.supportsVideoExtension !== undefined && typeof row.supportsVideoExtension !== "boolean") ||
+      (row.supportsVideoEdit !== undefined && typeof row.supportsVideoEdit !== "boolean") ||
+      (row.supportsAudioOnlyReference !== undefined && typeof row.supportsAudioOnlyReference !== "boolean") ||
+      (row.supportsMultimodalReference !== undefined && typeof row.supportsMultimodalReference !== "boolean") ||
+      (row.maxDurationSeconds !== undefined && row.maxDurationSeconds !== 15 && row.maxDurationSeconds !== 30)) ||
       new Set(value.map(row => row.model)).size !== value.length) throw invalid();
-    return value as Array<{ model: string; voices: string[]; providerDefaultVoice: false; supportsReferenceImage: boolean }>;
+    return value as Array<{ model: string; displayName?: string; voices: string[]; providerDefaultVoice: false; supportsReferenceImage: boolean; supportsVideoReference?: boolean; supportsVideoExtension?: boolean; supportsVideoEdit?: boolean; supportsMultimodalReference?: boolean; supportsAudioOnlyReference?: boolean; maxDurationSeconds?: number }>;
   }
-  async quote(model: string, durationSeconds = 5) {
+  async quote(model: string, durationSeconds = 5, referenceVideoSeconds = 0, measured = false, videoEdit = false) {
     if (!/^[\w.-]{1,128}$/u.test(model)) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
-    if (!Number.isInteger(durationSeconds) || durationSeconds < 4 || durationSeconds > 30) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
-    return mediaQuote(await this.gatewayJson(`/courseware/media/models/${model}/quote?kind=video&durationSeconds=${durationSeconds}`, this.principal()), model, "video");
+    if (!Number.isInteger(durationSeconds) || durationSeconds < 4 || durationSeconds > 30 || !Number.isInteger(referenceVideoSeconds) || referenceVideoSeconds < 0 || referenceVideoSeconds > 15 || durationSeconds + referenceVideoSeconds > 30) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
+    return mediaQuote(await this.gatewayJson(`/courseware/media/models/${model}/quote?kind=video&durationSeconds=${durationSeconds}${referenceVideoSeconds ? `&referenceVideoSeconds=${referenceVideoSeconds}` : ""}${measured ? "&measuredVideo=true" : ""}${videoEdit ? "&videoEdit=true" : ""}`, this.principal()), model, "video");
   }
-  async submit(key: string, input: VideoRequest, quote: MediaQuote<"video">, projectId?: string, check?: () => void | Promise<void>, admit?: () => Promise<string | undefined>, durationSeconds = 5) {
+  async submit(key: string, input: VideoRequest, quote: MediaQuote<"video">, projectId?: string, check?: () => void | Promise<void>, admit?: () => Promise<string | undefined>, durationSeconds = 5, canvasBilling = false) {
     const body = videoRequest(input), confirmed = mediaQuote(quote, body.model, "video"), principal = this.principal();
+    const chargeOnSuccess = canvasBilling || body.model.startsWith("mxapi-");
     if (!Number.isInteger(durationSeconds) || durationSeconds < 4 || durationSeconds > 30) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
     if (!/^[\w.-]{1,96}$/u.test(key) || body.input.length > confirmed.maxChars ||
         (projectId !== undefined && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(projectId))) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
     if (body.referenceImage && !(await this.models()).some(model => model.model === body.model && model.supportsReferenceImage))
+      throw new Error("COURSEWARE_MEDIA_REFERENCE_UNSUPPORTED");
+    if (body.references && (!(await this.models()).some(model => model.model === body.model &&
+        (model.supportsMultimodalReference || (model.supportsVideoReference && body.references?.length === 1 && body.references[0].kind === "video"))) ||
+        body.references.some(ref => "sha256" in ref && !ref.url?.startsWith("https://"))))
       throw new Error("COURSEWARE_MEDIA_REFERENCE_UNSUPPORTED");
     this.assertPrincipal(principal);
     const ref = { idempotencyKey: key, requestHash: videoRequestHash(body) };
@@ -86,10 +134,11 @@ export class CoursewareVideoMediaClient extends CoursewareMediaTransport {
       this.assertPrincipal(principal);
       const base = projectId === undefined ? "/courseware/media/video/tasks/confirmed" :
         `/courseware/team/projects/${projectId}/video/tasks/confirmed`;
-      const task = videoTask(await this.gatewayJson(base, principal, undefined, { method: "POST", headers: { "Idempotency-Key": key },
-        body: JSON.stringify({ request: body, confirmation: { priceVersion: confirmed.priceVersion, maxPoints: confirmed.maxPoints, quoteToken: confirmed.quoteToken, durationSeconds } }) }),
+      const task = videoTask(await this.gatewayJson(base, principal, undefined, { method: "POST", headers: { "Idempotency-Key": key,
+        ...(chargeOnSuccess ? { "X-Courseware-Client": "deckwise-canvas" } : {}) },
+        body: JSON.stringify({ request: body, confirmation: { priceVersion: confirmed.priceVersion, maxPoints: confirmed.maxPoints, quoteToken: confirmed.quoteToken, durationSeconds, ...(chargeOnSuccess ? { chargeOnSuccess: true } : {}) } }) }),
         { ...ref, model: body.model });
-      if (task.reservedPoints > confirmed.maxPoints) throw new Error("COURSEWARE_MEDIA_INVALID_RESPONSE");
+      if (task.reservedPoints > confirmed.maxPoints || (chargeOnSuccess && task.maxPoints !== confirmed.maxPoints)) throw invalid();
       return task;
     }, () => this.find(ref), undefined, async () => { await check?.(); mediaQuote(confirmed, body.model, "video"); });
   }
@@ -103,10 +152,16 @@ export class CoursewareVideoMediaClient extends CoursewareMediaTransport {
       requestHash: reference.requestHash }), this.principal()), reference); }
     catch (error) { if (error instanceof Error && error.message === "COURSEWARE_MEDIA_PLATFORM_46006") return null; throw error; }
   }
-  async download(reference: CoursewareTaskRef) {
+  async download(reference: CoursewareTaskRef, canvas = false) {
     const principal = this.principal(), task = await this.get(reference);
     this.assertPrincipal(principal);
-    if (task.state !== "ready" || !task.videoUrl || !task.assetOrigin) throw new Error("COURSEWARE_MEDIA_ASSET_NOT_READY");
+    if (task.state !== "ready") throw new Error("COURSEWARE_MEDIA_ASSET_NOT_READY");
+    if (task.assetRef || (canvas && !task.model.startsWith("mxapi-"))) {
+      const { bytes, mime } = await this.receive(`/courseware/media/tasks/${task.taskId}/asset`, principal, undefined,
+        40 * 1024 * 1024, {}, "video/mp4", 300_000, true);
+      return this.verifyDownload(task, bytes, mime);
+    }
+    if (!task.videoUrl || !task.assetOrigin) throw new Error("COURSEWARE_MEDIA_ASSET_NOT_READY");
     const url = new URL(task.videoUrl);
     if (url.protocol !== "https:" || url.origin !== task.assetOrigin || url.username || url.password) throw new Error("COURSEWARE_MEDIA_INVALID_RESPONSE");
     const cancellation = AbortSignal.timeout(300_000);
@@ -129,9 +184,14 @@ export class CoursewareVideoMediaClient extends CoursewareMediaTransport {
         chunks.push(Buffer.from(part.value));
       }
     } finally { try { await reader.cancel(); } catch {} reader.releaseLock(); }
-    const bytes = Buffer.concat(chunks, size);
+    return this.verifyDownload(task, Buffer.concat(chunks, size), mime);
+  }
+  private verifyDownload(task: VideoTask, bytes: Buffer, mime: string | null | undefined) {
+    if (mime !== "video/mp4") throw new Error("COURSEWARE_MEDIA_ASSET_INTEGRITY_ERROR");
     if (bytes.length < 12 || bytes.toString("ascii", 4, 8) !== "ftyp") throw new Error("COURSEWARE_MEDIA_ASSET_INTEGRITY_ERROR");
     const sha256 = createHash("sha256").update(bytes).digest("hex");
+    if (task.assetRef && (task.assetRef.sha256 !== sha256 || task.assetRef.byteLength !== bytes.length))
+      throw new Error("COURSEWARE_MEDIA_ASSET_INTEGRITY_ERROR");
     return { task: { ...task, assetRef: { assetId: `video-${sha256}`, sha256, mime: "video/mp4" as const, byteLength: bytes.length } }, bytes };
   }
 }

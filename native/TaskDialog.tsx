@@ -1,3 +1,4 @@
+import {leafName} from '../renderer/vendor/apps/desktop/src/lib/chat-links';
 import {Text,Input,fieldSurface} from './Typography';
 import {effect,Scroll,signal,View,windowSize} from 'nsh';
 import {Button} from 'nsh/base';
@@ -16,6 +17,7 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
  const stylePresets=(['cartoon3d','cartoon2d','vector','watercolor','papercut','realistic'] as const).map(key=>t[key]);
  const kind=signal(props.request.taskType),brief=signal(''),project=signal(props.request.projectPath),education=signal<Record<string,any>>({}),mode=signal<'direct'|'story'|'script'>('direct'),more=signal(false),advanced=signal(false),busy=signal(false),failure=signal('');
  const script=signal<{name:string;pages:CoursewareScriptPage[]}|null>(null), previewPage=signal(0),picking=signal(false);
+ const dialogBusy=()=>busy()||picking();
  const free=()=>kind()==='free';
  const skills=signal<{id:string;name:string}[]>([]),skillId=signal('');
  effect(()=>{
@@ -30,7 +32,7 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
  });
  const scriptMode=()=>!free()&&kind()!=='import'&&mode()==='script';
  const pickScript=async()=>{
-  if(picking())return;
+  if(dialogBusy())return;
   picking.set(true);failure.set('');
   try{
    const selected=await request('/api/courseware/script/pick',{});
@@ -47,8 +49,8 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
   if(next.schoolStage!=='kindergarten'||next.subject!=='english')delete next.fullEnglishTeaching;
   education.set(next);
  };
- const close=()=>{if(!busy())props.s.taskDialog.set(null);};
- const submit=async()=>{if(busy())return;busy.set(true);failure.set('');try{
+ const close=()=>{if(!dialogBusy())props.s.taskDialog.set(null);};
+ const submit=async()=>{if(dialogBusy())return;busy.set(true);failure.set('');try{
   if(!project())throw Error('请选择任务所属的项目');
   if(free()){
    await props.s.createTask({projectPath:project(),title:title().trim()||'自由创作',conversationOnly:true,mode:'agent',providerId:provider(),modelId:model()},[skillId()?'/'+skillId():'',brief().trim()||props.request.quickstart].filter(Boolean).join(' '));
@@ -78,8 +80,8 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
  }catch(error){failure.set(String(error instanceof Error?error.message:error));}finally{busy.set(false);}};
  const textField=(key:string,label:string,placeholder='选填')=><View style={{width:windowSize().width<=520?'100%':'48%'}} class="gap-2"><Text class="text-xs text-foreground">{label}</Text><Input disabled={busy()} accessibilityLabel={label} value={String(education()[key]??'')} placeholder={placeholder} maxLength={500} onChange={event=>set(key,event.value)} class={`h-9 rounded-xl px-3 text-sm text-foreground ${fieldSurface}`}/></View>;
  const selectField=(key:string,label:string,options:[string,string][])=><View style={{width:windowSize().width<=520?'100%':'48%'}} class="gap-2"><Text class="text-xs text-foreground">{label}</Text><Choose field disabled={busy()} label={label} value={education()[key]??''} options={options} onChange={value=>set(key,value)}/></View>;
- return <DesktopDialog id="new-task" title={t.title} busy={busy()} closeOnBackdropPress={!busy()} onDismiss={close} width={620} height={860} class="rounded-[18px] bg-popover border border-border" backdropClass="bg-black/55">
-  <View class="px-6 pt-6 pb-4 gap-2"><View class="flex-row items-center"><Text class="flex-1 text-lg font-semibold text-foreground">{t.title}</Text><Button accessibilityLabel="关闭" disabled={busy()} onPress={close} class="h-6 w-6 items-center justify-center rounded-md"><OriginalIcon name="IconX" size={16}/></Button></View><Text class="text-xs text-muted-foreground">{t.description}</Text></View>
+ return <DesktopDialog id="new-task" title={t.title} busy={dialogBusy()} closeOnBackdropPress={!dialogBusy()} onDismiss={close} width={620} height={860} class="rounded-[18px] bg-popover border border-border" backdropClass="bg-black/55">
+  <View class="px-6 pt-6 pb-4 gap-2"><View class="flex-row items-center"><Text class="flex-1 text-lg font-semibold text-foreground">{t.title}</Text><Button accessibilityLabel="关闭" disabled={dialogBusy()} onPress={close} class="h-6 w-6 items-center justify-center rounded-md"><OriginalIcon name="IconX" size={16}/></Button></View><Text class="text-xs text-muted-foreground">{t.description}</Text></View>
   <Scroll testID="task-dialog-body" class="flex-1 min-h-0"><View class="px-6 pb-6 gap-5">
    <View class="gap-2"><Text class="text-sm text-foreground">{t.type}</Text>{(['plain','scene','import','free'] as const).map(value=><Button accessibilityLabel={value==='free'?'自由创作':t[value]} disabled={busy()} selected={kind()===value} onPress={()=>kind.set(value)} class="min-h-[64px] flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 selected:bg-secondary selected:border-foreground"><Text class="text-base text-muted-foreground">{kind()===value?'◉':'○'}</Text><View class="flex-1 gap-1"><Text class="text-sm font-medium text-foreground">{value==='free'?'自由创作':t[value]}</Text><Text class="text-xs text-muted-foreground">{value==='free'?'先在聊天里写稿、试做素材，或输入 / 选择 Skill。准备好后再决定课件形式。':t[(value+'Hint') as 'plainHint'|'sceneHint'|'importHint']}</Text></View></Button>)}</View>
    <If when={!free()&&kind()!=='import'}>
@@ -125,7 +127,7 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
      <Text class="text-xs text-muted-foreground">{t.styleScope}</Text>
     </View>
    </If>
-   <View class="gap-2"><Text class="text-xs text-foreground">项目</Text><Choose disabled={busy()} label="项目" value={project()} options={props.s.boot().projects.filter((item:any)=>item.path===project()||!props.s.boot().sessionSidebar?.projects?.[item.path]?.archived).map((item:any)=>[item.path,item.name??item.path.split('/').pop()])} onChange={value=>project.set(value)}/></View>
+   <View class="gap-2"><Text class="text-xs text-foreground">项目</Text><Choose disabled={busy()} label="项目" value={project()} options={props.s.boot().projects.filter((item:any)=>item.path===project()||!props.s.boot().sessionSidebar?.projects?.[item.path]?.archived).map((item:any)=>[item.path,item.name??leafName(item.path)])} onChange={value=>project.set(value)}/></View>
    <Action disabled={busy()} label="任务与模型设置" onPress={()=>advanced.set(!advanced())}/><If when={advanced()}><View class="gap-3">
     <Text class="text-xs text-foreground">任务名称</Text><Input disabled={busy()} accessibilityLabel="任务名称" value={title()} onChange={event=>title.set(event.value)} class={`h-9 rounded-xl px-3 text-sm text-foreground ${fieldSurface}`}/>
     <Choose disabled={busy()} label="模型服务商" value={provider()} options={[
@@ -135,6 +137,6 @@ export function TaskDialog(props:{s:Store;request:TaskRequest}) {
     <If when={provider()!=='default'}><Choose disabled={busy()} label="模型" value={model()} options={providerModels().map(item=>[item.id,item.alias||item.id])} onChange={value=>model.set(value)}/></If>
    </View></If>
    <If when={!!failure()}><Text class="text-xs text-destructive">{failure()}</Text></If>
-  </View></Scroll><View class="px-6 py-4 flex-row justify-end gap-2 border-t border-border"><Action label="取消" disabled={busy()} onPress={close}/><Action label={busy()?t.creating:t.create} primary disabled={busy()||!project()||(scriptMode()&&(picking()||!script()))} onPress={()=>void submit()}/></View>
+  </View></Scroll><View class="px-6 py-4 flex-row justify-end gap-2 border-t border-border"><Action label="取消" disabled={dialogBusy()} onPress={close}/><Action label={busy()?t.creating:t.create} primary disabled={dialogBusy()||!project()||(scriptMode()&&!script())} onPress={()=>void submit()}/></View>
  </DesktopDialog>;
 }

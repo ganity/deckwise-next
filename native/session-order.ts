@@ -1,3 +1,4 @@
+import {leafName} from '../renderer/vendor/apps/desktop/src/lib/chat-links';
 // Adapted from Sidebar.tsx compareSessions/compareOptionalDate. Missing dates
 // stay last in both directions; equal values use the durable session id.
 type Session={id:string;title?:string;createdAt?:string;updatedAt?:string};
@@ -26,7 +27,7 @@ export function sortSidebarProjects<T extends Project>(projects:T[],sessions:Pro
  return projects.filter(project=>showArchived||!meta[project.path]?.archived).sort((a,b)=>{
   const priority=Number(!!meta[a.path]?.archived)-Number(!!meta[b.path]?.archived)||Number(!!meta[b.path]?.pinned)-Number(!!meta[a.path]?.pinned);
   if(priority)return priority;
-  if(sort==='name'){const byName=(meta[a.path]?.name??a.name??a.path.split('/').pop()??'').localeCompare(meta[b.path]?.name??b.name??b.path.split('/').pop()??'',undefined,{sensitivity:'base'});if(byName)return byName;}
+  if(sort==='name'){const byName=(meta[a.path]?.name??a.name??leafName(a.path)).localeCompare(meta[b.path]?.name??b.name??leafName(b.path),undefined,{sensitivity:'base'});if(byName)return byName;}
   else {const first=dates.get(a.path),second=dates.get(b.path);if(first===undefined&&second!==undefined)return 1;if(second===undefined&&first!==undefined)return -1;if(first!==undefined&&second!==undefined&&first!==second)return sort==='oldest'?first-second:second-first;}
   return a.path.localeCompare(b.path);
  });

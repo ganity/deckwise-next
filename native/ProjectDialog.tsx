@@ -31,7 +31,7 @@ export function ProjectDialog(props:{source?:Source; close:()=>void; create:(inp
     picking.set(true);
     error.set('');
     try {
-      const result = await request('/api/project/pick-folders',{multiple});
+      const result = await request('/api/project/pick-folders',{multiple,...(!multiple?{cloneParent:true}:{})});
       if (!result.folders.length) return;
       if (multiple) folders.set([...new Set([...folders(),...result.folders])].slice(0,20));
       else parent.set(result.folders[0]);

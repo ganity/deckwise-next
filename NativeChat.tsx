@@ -7,7 +7,7 @@ import { ChatMessage, type ChatEntry } from "./ChatMessage";
 import { Action, For } from "./native/ui";
 import {Button} from 'nsh/base';
 import {OriginalIcon} from './DeckWiseIcon';
-import { request, rpc } from "./native/api";
+import { host, request, rpc } from "./native/api";
 
 import {QueuedPrompts,type QueuedPrompt} from './native/QueuedPrompts';
 import {Composer,modeCommand,replacePastedSelection,insertComposerAttachments,type Attachment,type PasteSelection} from './native/Composer';
@@ -110,6 +110,7 @@ export function NativeChat(props: { sessionId: string; s?:Store; enterToSend?: b
     const next=insertComposerAttachments(current,files,selection);
     draft.set(next.text);attachments.set(next.attachments);
   };
+  props.s?.draftImporters.set(props.sessionId,attachAtCaret);
   const entries = signal<ChatEntry[]>([]),queued=signal<QueuedPrompt[]>([]),runId=signal<number|null>(null),queuePending=signal(false),editingMessage=signal('');
   const disclosures=new Map<string,{thinking:boolean;result:boolean;calls:string[]}>();
   const turnDisclosures=new Map<string,TurnDisclosure>();
@@ -381,7 +382,7 @@ export function NativeChat(props: { sessionId: string; s?:Store; enterToSend?: b
     const startedAt = revision;
     const version=initialized?entriesVersion:undefined;
     try {
-      const response = await fetch(`http://127.0.0.1:8795/api/chat/state?id=${props.sessionId}${version?'&entriesVersion='+encodeURIComponent(version):''}`, { signal: controller.signal });
+      const response = await fetch(`${host}/api/chat/state?id=${props.sessionId}${version?'&entriesVersion='+encodeURIComponent(version):''}`, { signal: controller.signal });
       if (!response.ok) {const failure=await response.json();throw new Error(failure.error??`Host returned ${response.status}`);}
       const state = (await response.json()) as HostState;
       if (stopped || startedAt !== revision || queuePending() || (editingMessage()&&initialized&&state.revisions?.active!==undefined&&branches().active!==state.revisions.active)) return;
@@ -489,7 +490,7 @@ export function NativeChat(props: { sessionId: string; s?:Store; enterToSend?: b
     sending.set(true);
     error.set("");
     try {
-      const response = await fetch("http://127.0.0.1:8795/api/chat/input", {
+      const response = await fetch(host+'/api/chat/input', {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ ...pending, sessionId: props.sessionId }),
@@ -564,6 +565,7 @@ export function NativeChat(props: { sessionId: string; s?:Store; enterToSend?: b
     unbindSearch();
     unbindStop?.();
     props.s?.setComposer();
+    if(props.s?.draftImporters.get(props.sessionId)===attachAtCaret)props.s.draftImporters.delete(props.sessionId);
     if(props.s?.draftClearers.get(props.sessionId)===clearCompletedDraft)props.s.draftClearers.delete(props.sessionId);
     props.s?.drafts.set(props.sessionId,{text:draft(),attachments:[...attachments()],webSearchEnabled:webSearch()});
     if(initialized&&entries().length&&!pendingPosition){

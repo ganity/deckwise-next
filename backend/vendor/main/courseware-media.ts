@@ -1,18 +1,21 @@
-import { imageRequest, mediaQuote, mediaTask as task, taskRef, type MediaQuote, type MediaTasks } from "./courseware-media-contracts";
+import { imageRequest, mediaQuote, mediaTask as task, taskRef, mediaModelDisplayHeaders, validMediaModelDisplayName, type MediaQuote, type MediaTasks } from "./courseware-media-contracts";
 import { CoursewareMediaTransport, mediaEnvelope as envelope, mediaSubmissionPath as submissionPath, type CoursewareMediaOptions } from "./courseware-media-transport";
 import { createHash } from "node:crypto";
 import { CoursewareLocalMedia } from "./courseware-local-media";
 import { CoursewareMusicMediaClient } from "./courseware-music-media";
 import { CoursewareVideoMediaClient } from "./courseware-video-media";
 import { CoursewareMagicLayersMedia } from "./courseware-magic-layers-media";
+import { session } from "electron";
+import { createPublicHttpsClient } from "./public-https-fetch";
+import { directSceneImageMetadata, MAX_DIRECT_IMAGE_BYTES } from "./courseware-scene-image-assets";
 import { COURSEWARE_MAX_MEDIA_ASSET_BYTES, isCoursewareTeamAssetRef, isCoursewareTeamMember, isCoursewareTeamProject, type CoursewareTaskRef, type CoursewareTeamAssetRef, type CoursewareTeamMember, type CoursewareTeamProject } from "@pi-desktop/shared";
 
 export type CoursewareTtsRequest = { kind: "tts"; model: string; input: string; voice?: string | null };
 export type CoursewareTtsQuote = MediaQuote<"tts">;
 export type CoursewareImageQuote = MediaQuote<"image" | "image-layers">;
 export type CoursewareImageReference = { sha256: string; mimeType: "image/png" | "image/jpeg"; byteLength: number; bytesBase64: string };
-export type CoursewareImageParameters = Partial<Record<"quality" | "image_size" | "aspect_ratio" | "resolution" | "size" | "output_format" | "response_format", string>> & { watermark?: boolean };
-export type CoursewareImageRequest = { kind: "image" | "image-layers"; model: string; input: string; referenceImage?: CoursewareImageReference; parameters?: CoursewareImageParameters };
+export type CoursewareImageParameters = Partial<Record<"quality" | "image_size" | "aspect_ratio" | "resolution" | "size" | "output_format" | "response_format", string>> & { watermark?: boolean; complexity?: "low" | "medium" | "high" };
+export type CoursewareImageRequest = { kind: "image" | "image-layers"; model: string; input: string; referenceImage?: CoursewareImageReference; referenceImages?: CoursewareImageReference[]; parameters?: CoursewareImageParameters };
 export type CoursewareTeamFixedFile = { path: string; sha256: string; mimeType: string; byteLength: number };
 export type CoursewareTeamFixedPlayback = {
   pointer: { projectId: string; channel: string; buildId: string; snapshotId: string; packageSha256: string; version: number };
@@ -97,10 +100,20 @@ function request(input: unknown): CoursewareTtsRequest {
 }
 
 
-export function requestHash(input: CoursewareTtsRequest | CoursewareImageRequest): string {
+export type CoursewareImageReferenceMetadata = Omit<CoursewareImageReference, "bytesBase64">;
+export type CoursewareImageRequestMetadata = Omit<CoursewareImageRequest, "referenceImage" | "referenceImages"> & {
+  referenceImage?: CoursewareImageReferenceMetadata;
+  referenceImages?: CoursewareImageReferenceMetadata[];
+};
+
+export function requestHash(input: CoursewareTtsRequest | CoursewareImageRequestMetadata): string {
   const fields = [input.kind, input.model, input.input, input.kind === "tts" ? input.voice ?? null : null];
-  if ((input.kind === "image" || input.kind === "image-layers") && input.referenceImage) fields.push(input.referenceImage.sha256, input.referenceImage.mimeType, String(input.referenceImage.byteLength));
-  if (input.kind !== "tts" && input.parameters) fields.push(JSON.stringify(input.parameters, Object.keys(input.parameters).sort()));
+  if (input.kind !== "tts") {
+    if (input.referenceImages) fields.push("references-v1");
+    const references = input.referenceImages ?? (input.referenceImage ? [input.referenceImage] : []);
+    for (const reference of references) fields.push(reference.sha256, reference.mimeType, String(reference.byteLength));
+    if (input.parameters) fields.push(JSON.stringify(input.parameters, Object.keys(input.parameters).sort()));
+  }
   const canonical = fields.reduce<string>((text, field) => `${text}:${field === null ? -1 : field.length}:${field ?? ""}`, "courseware-media-v1");
   return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
@@ -118,12 +131,23 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
   /** Read-only offer; callers still need server-verified price binding before enabling submission. */
   async getTtsQuote(model: string, signal?: AbortSignal): Promise<CoursewareTtsQuote> {
     if (!id(model)) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
-    const value = await this.json(`/courseware/media/models/${model}/quote?kind=tts`, this.principal(), signal);
+    const path = `/courseware/media/models/${model}/quote?kind=tts`;
+    const value = await (this.options.imageBaseUrl && model.startsWith("tts-doubao-")
+      ? this.gatewayJson(path, this.principal(), signal) : this.json(path, this.principal(), signal));
     return mediaQuote(value, model, "tts");
   }
 
   async getTtsModels(signal?: AbortSignal): Promise<{ model: string; voices: string[]; providerDefaultVoice: boolean }[]> {
-    return this.models("tts", signal);
+    if (!this.options.imageBaseUrl) return this.models("tts", signal);
+    const principal = this.principal();
+    const [legacy, direct] = await Promise.allSettled([this.models("tts", signal), this.models("tts", signal, true)]);
+    this.assertPrincipal(principal);
+    signal?.throwIfAborted();
+    if (direct.status === "rejected" && legacy.status === "rejected") throw direct.reason;
+    const supported = direct.status === "fulfilled" ? direct.value : [];
+    const old = legacy.status === "fulfilled" ? legacy.value : [];
+    if (!supported.length && legacy.status === "rejected") throw legacy.reason;
+    return [...old.filter(entry => !entry.model.startsWith("tts-doubao-")), ...supported];
   }
 
   async getImageQuote(model: string, signal?: AbortSignal, kind: CoursewareImageRequest["kind"] = "image"): Promise<CoursewareImageQuote> {
@@ -132,7 +156,7 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
     return mediaQuote(value, model, kind);
   }
 
-  async getImageModels(signal?: AbortSignal): Promise<{ model: string; voices: string[]; providerDefaultVoice: boolean; supportsReferenceImage?: boolean }[]> {
+  async getImageModels(signal?: AbortSignal) {
     return this.models("image", signal);
   }
 
@@ -140,13 +164,17 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
     return this.models("image-layers", signal);
   }
 
-  private async models(kind: "tts" | "image" | "image-layers", signal?: AbortSignal): Promise<{ model: string; voices: string[]; providerDefaultVoice: boolean; supportsReferenceImage?: boolean }[]> {
-    const value = await (kind === "tts" ? this.json(`/courseware/media/models?kind=${kind}`, this.principal(), signal)
-      : this.imageJson(`/courseware/media/models?kind=${kind}`, this.principal(), signal));
+  private async models(kind: "tts" | "image" | "image-layers", signal?: AbortSignal, directTts = false): Promise<{ model: string; voices: string[]; providerDefaultVoice: boolean; supportsReferenceImage?: boolean; displayName?: string }[]> {
+    const path = `/courseware/media/models?kind=${kind}`;
+    const principal = this.principal();
+    const value = await (directTts ? this.gatewayJson(path, principal, signal)
+      : kind === "tts" ? this.json(path, principal, signal) : this.imageJson(path, principal, signal, { headers: mediaModelDisplayHeaders }));
     if (!Array.isArray(value) || value.length > 100 || value.some((entry) =>
-      !exact(entry, ["model", "voices", "providerDefaultVoice"], kind !== "tts" ? ["supportsReferenceImage"] : []) || !id(entry.model) ||
+      !exact(entry, ["model", "voices", "providerDefaultVoice"], kind !== "tts" ? ["supportsReferenceImage", "displayName"] : []) || !id(entry.model) ||
+      !validMediaModelDisplayName(entry.displayName) ||
       (entry.supportsReferenceImage !== undefined && typeof entry.supportsReferenceImage !== "boolean") ||
       typeof entry.providerDefaultVoice !== "boolean" || !Array.isArray(entry.voices) || entry.voices.length > 100 ||
+      (directTts && !entry.model.startsWith("tts-doubao-")) ||
       entry.voices.some((voice: unknown) => typeof voice !== "string" || !/^[A-Za-z0-9_-]{1,64}$/u.test(voice)) ||
       new Set(entry.voices).size !== entry.voices.length ||
       (kind !== "tts" && (entry.voices.length !== 0 || entry.providerDefaultVoice))) ||
@@ -158,10 +186,12 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
     if (typeof key !== "string" || !/^[A-Za-z0-9._-]{1,96}$/u.test(key)) throw new Error("COURSEWARE_MEDIA_INVALID_KEY");
     const body = request(input);
     const confirmed = mediaQuote(quote, body.model, "tts");
+    const direct = Boolean(this.options.imageBaseUrl && body.model.startsWith("tts-doubao-"));
+    if (direct && !confirmed.priceVersion.startsWith("gateway-tts-micro-")) throw invalid();
     if (body.input.length > confirmed.maxChars) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
     const principal = this.principal(), ref = { idempotencyKey: key, requestHash: requestHash(body) };
     submissionPath(projectId, true);
-    if (this.local) {
+    if (this.local && !direct) {
       const previous = await this.local.find(ref, body.kind, { projectId });
       this.assertPrincipal(principal);
       signal?.throwIfAborted();
@@ -176,20 +206,23 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
       if (admit) projectId = await admit();
       this.assertPrincipal(principal);
       const path = submissionPath(projectId, true);
-      if (this.local) return this.local.submit(key, body, ref.requestHash, confirmed, signal, projectId);
-      const result = await this.json(path, principal, signal,
-        { method: "POST", headers: { "Idempotency-Key": key }, body: JSON.stringify({ request: body,
-          confirmation: { priceVersion: confirmed.priceVersion, maxPoints: confirmed.maxPoints, quoteToken: confirmed.quoteToken } }) });
-      const saved = task(result, { idempotencyKey: key, requestHash: requestHash(body), model: body.model }, "tts");
-      if (saved.reservedPoints > confirmed.maxPoints) throw invalid();
+      if (this.local && !direct) return this.local.submit(key, body, ref.requestHash, confirmed, signal, projectId);
+      const init = { method: "POST", headers: { "Idempotency-Key": key, ...(direct ? { "X-Courseware-Client": "deckwise-canvas" } : {}) },
+        body: JSON.stringify({ request: body, confirmation: { priceVersion: confirmed.priceVersion, maxPoints: confirmed.maxPoints,
+          quoteToken: confirmed.quoteToken, ...(direct ? { chargeOnSuccess: true } : {}) } }) };
+      const result = await (direct ? this.gatewayJson(path, principal, signal, init) : this.json(path, principal, signal, init));
+      const saved = task(result, { ...ref, model: body.model }, "tts");
+      if (saved.reservedPoints > confirmed.maxPoints ||
+          (direct && (!saved.taskId.startsWith("gw-") || saved.maxPoints !== confirmed.maxPoints))) throw invalid();
       return saved;
-    }, () => this.findTts(ref), signal, async () => { await check?.(); mediaQuote(confirmed, body.model, "tts"); });
+    }, () => direct ? this.findTask(ref, "tts", undefined, true) : this.findTts(ref, undefined, body.model),
+    signal, async () => { await check?.(); mediaQuote(confirmed, body.model, "tts"); });
   }
 
   async submitTts(key: string, input: CoursewareTtsRequest, signal?: AbortSignal, projectId?: string, check?: () => void | Promise<void>, admit?: () => Promise<string | undefined>): Promise<CoursewareTtsTask> {
     if (typeof key !== "string" || !/^[A-Za-z0-9._-]{1,96}$/u.test(key)) throw new Error("COURSEWARE_MEDIA_INVALID_KEY");
     const body = request(input);
-    if (this.local) throw new Error("COURSEWARE_MEDIA_QUOTE_REQUIRED");
+    if (this.local || (this.options.imageBaseUrl && body.model.startsWith("tts-doubao-"))) throw new Error("COURSEWARE_MEDIA_QUOTE_REQUIRED");
     // Match Java UTF-16 lengths and UTF-8 bytes, including bilingual text and emoji.
     const hash = requestHash(body);
     const principal = this.principal();
@@ -202,15 +235,17 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
       const result = await this.json(path, principal, signal,
         { method: "POST", headers: { "Idempotency-Key": key }, body: JSON.stringify(body) });
       return task(result, { idempotencyKey: key, requestHash: hash, model: body.model }, "tts");
-    }, () => this.findTts({ idempotencyKey: key, requestHash: hash }), signal, check);
+    }, () => this.findTts({ idempotencyKey: key, requestHash: hash }, undefined, body.model), signal, check);
   }
 
-  /** Explicit recovery only: the local relay always journals before its first paid POST. */
+  /** The local relay and gateway both journal before their first paid POST. */
   async resumeUnstartedTts(key: string, input: CoursewareTtsRequest, projectId?: string,
     check?: () => void | Promise<void>): Promise<CoursewareTtsTask | null> {
-    if (!this.local) return null;
     const body = request(input), principal = this.principal();
-    const previous = await this.local.find({ idempotencyKey: key, requestHash: requestHash(body) }, "tts", { projectId });
+    const direct = Boolean(this.options.imageBaseUrl && body.model.startsWith("tts-doubao-"));
+    if (!this.local && !direct) return null;
+    const ref = { idempotencyKey: key, requestHash: requestHash(body) };
+    const previous = direct ? await this.findTask(ref, "tts", undefined, true) : await this.local?.find(ref, "tts", { projectId });
     await check?.();
     this.assertPrincipal(principal);
     if (previous) return previous;
@@ -224,7 +259,7 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
     if (this.options.imageBaseUrl) throw new Error("COURSEWARE_MEDIA_QUOTE_REQUIRED");
     if (typeof key !== "string" || !/^[A-Za-z0-9._-]{1,96}$/u.test(key)) throw new Error("COURSEWARE_MEDIA_INVALID_KEY");
     const body = imageRequest(input);
-    if (body.referenceImage) throw new Error("COURSEWARE_MEDIA_REFERENCE_CONFIRMATION_REQUIRED");
+    if (body.referenceImage || body.referenceImages) throw new Error("COURSEWARE_MEDIA_REFERENCE_CONFIRMATION_REQUIRED");
     const principal = this.principal(), ref = { idempotencyKey: key, requestHash: requestHash(body) };
     submissionPath(projectId);
     return this.generate(body.kind, principal, async () => {
@@ -237,13 +272,14 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
     }, () => this.findImage(ref), signal, check);
   }
 
-  async submitConfirmedImage(key: string, input: CoursewareImageRequest, quote: CoursewareImageQuote, signal?: AbortSignal, projectId?: string, check?: () => void | Promise<void>, admit?: () => Promise<string | undefined>): Promise<CoursewareImageTask> {
+  async submitConfirmedImage(key: string, input: CoursewareImageRequest, quote: CoursewareImageQuote, signal?: AbortSignal, projectId?: string, check?: () => void | Promise<void>, admit?: () => Promise<string | undefined>, canvasBilling = false): Promise<CoursewareImageTask> {
     if (typeof key !== "string" || !/^[A-Za-z0-9._-]{1,96}$/u.test(key)) throw new Error("COURSEWARE_MEDIA_INVALID_KEY");
     const body = imageRequest(input);
     const confirmed = mediaQuote(quote, body.model, body.kind);
+    const chargeOnSuccess = canvasBilling || Boolean(this.options.imageBaseUrl);
     if (body.input.length > confirmed.maxChars) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
     const principal = this.principal();
-    if (body.referenceImage && !(await (body.kind === "image-layers" ? this.getLayerModels(signal) : this.getImageModels(signal))).some(entry => entry.model === body.model && entry.supportsReferenceImage === true))
+    if ((body.referenceImage || body.referenceImages) && !(await (body.kind === "image-layers" ? this.getLayerModels(signal) : this.getImageModels(signal))).some(entry => entry.model === body.model && entry.supportsReferenceImage === true))
       throw new Error("COURSEWARE_MEDIA_REFERENCE_UNSUPPORTED");
     const ref = { idempotencyKey: key, requestHash: requestHash(body) };
     submissionPath(projectId, true);
@@ -251,34 +287,53 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
       if (admit) projectId = await admit();
       this.assertPrincipal(principal);
       const path = submissionPath(projectId, true);
-      const result = await this.imageJson(path, principal, signal,
-        { method: "POST", headers: { "Idempotency-Key": key }, body: JSON.stringify({ request: body,
-          confirmation: { priceVersion: confirmed.priceVersion, maxPoints: confirmed.maxPoints, quoteToken: confirmed.quoteToken } }) });
+      const init: RequestInit = { method: "POST", headers: { "Idempotency-Key": key, ...(chargeOnSuccess ? { "X-Courseware-Client": "deckwise-canvas",
+        ...(body.kind === "image" ? { "X-Courseware-Asset-Transfer": "direct" } : {}) } : {}) }, body: JSON.stringify({ request: body,
+          confirmation: { priceVersion: confirmed.priceVersion, maxPoints: confirmed.maxPoints, quoteToken: confirmed.quoteToken,
+            ...(chargeOnSuccess ? { chargeOnSuccess: true } : {}) } }) };
+      const result = chargeOnSuccess ? await this.confirmedCanvasImage(path, principal, signal, init) :
+        await this.imageJson(path, principal, signal, init);
       const saved = task(result, { idempotencyKey: key, requestHash: requestHash(body), model: body.model }, body.kind);
       if (this.options.imageBaseUrl && !saved.taskId.startsWith("gw-")) throw invalid();
-      if (saved.reservedPoints > confirmed.maxPoints) throw invalid();
+      if (saved.reservedPoints > confirmed.maxPoints || (saved.maxPoints !== undefined && saved.maxPoints !== confirmed.maxPoints)) throw invalid();
       return saved;
     }, () => this.findImage(ref, undefined, body.kind), signal, async () => { await check?.(); mediaQuote(confirmed, body.model, body.kind); });
   }
 
-  async get(reference: CoursewareTaskRef, signal?: AbortSignal): Promise<CoursewareTtsTask> {
-    const ref = taskRef(reference);
-    if (this.local) return this.local.get(ref, "tts", signal);
-    return task(await this.json(`/courseware/media/tasks/${ref.taskId}`, this.principal(), signal), ref, "tts");
+  private async confirmedCanvasImage(path: string, principal: object, signal: AbortSignal | undefined, init: RequestInit) {
+    const response = await this.receive(path, principal, signal, 64 * 1024, init, "application/json, audio/wav, audio/mpeg", 30_000, true, true);
+    if (response.status === 422 && response.mime === "text/plain" &&
+        response.bytes.toString("utf8").startsWith("Failed to deserialize the JSON body into the target type: confirmation.chargeOnSuccess: unknown field `chargeOnSuccess`,"))
+      throw new Error("COURSEWARE_MEDIA_SUCCESS_BILLING_UNAVAILABLE");
+    if (response.status < 200 || response.status >= 300) throw new Error(`COURSEWARE_MEDIA_HTTP_${response.status}`);
+    if (response.mime !== "application/json") throw invalid();
+    return envelope(response.bytes);
   }
 
-  async findTts(reference: Pick<CoursewareTaskRef, "idempotencyKey" | "requestHash">, signal?: AbortSignal): Promise<CoursewareTtsTask | null> {
-    if (this.local) return this.local.find(reference, "tts");
-    return this.findTask(reference, "tts", signal);
+  async get(reference: CoursewareTaskRef, signal?: AbortSignal): Promise<CoursewareTtsTask> {
+    const ref = taskRef(reference);
+    const path = `/courseware/media/tasks/${ref.taskId}`;
+    if (this.options.imageBaseUrl && ref.taskId.startsWith("gw-")) return task(await this.gatewayJson(path, this.principal(), signal), ref, "tts");
+    if (this.local) return this.local.get(ref, "tts", signal);
+    return task(await this.json(path, this.principal(), signal), ref, "tts");
+  }
+
+  async findTts(reference: Pick<CoursewareTaskRef, "idempotencyKey" | "requestHash">, signal?: AbortSignal, model?: string): Promise<CoursewareTtsTask | null> {
+    const principal = this.principal();
+    if (this.options.imageBaseUrl && model?.startsWith("tts-doubao-")) return this.findTask(reference, "tts", signal, true);
+    const existing = this.local ? await this.local.find(reference, "tts") : await this.findTask(reference, "tts", signal);
+    this.assertPrincipal(principal);
+    if (existing || !this.options.imageBaseUrl || model) return existing;
+    return this.findTask(reference, "tts", signal, true);
   }
 
   async findImage(reference: Pick<CoursewareTaskRef, "idempotencyKey" | "requestHash">, signal?: AbortSignal, kind: CoursewareImageRequest["kind"] = "image"): Promise<CoursewareImageTask | null> {
     return this.findTask(reference, kind, signal);
   }
 
-  private findTask(reference: Pick<CoursewareTaskRef, "idempotencyKey" | "requestHash">, kind: "tts", signal?: AbortSignal): Promise<CoursewareTtsTask | null>;
+  private findTask(reference: Pick<CoursewareTaskRef, "idempotencyKey" | "requestHash">, kind: "tts", signal?: AbortSignal, directTts?: boolean): Promise<CoursewareTtsTask | null>;
   private findTask(reference: Pick<CoursewareTaskRef, "idempotencyKey" | "requestHash">, kind: "image" | "image-layers", signal?: AbortSignal): Promise<CoursewareImageTask | null>;
-  private async findTask(reference: Pick<CoursewareTaskRef, "idempotencyKey" | "requestHash">, kind: "tts" | "image" | "image-layers", signal?: AbortSignal): Promise<CoursewareTtsTask | CoursewareImageTask | null> {
+  private async findTask(reference: Pick<CoursewareTaskRef, "idempotencyKey" | "requestHash">, kind: "tts" | "image" | "image-layers", signal?: AbortSignal, directTts = false): Promise<CoursewareTtsTask | CoursewareImageTask | null> {
     if (!exact(reference, ["idempotencyKey", "requestHash"]) || typeof reference.idempotencyKey !== "string" ||
         !/^[A-Za-z0-9._-]{1,96}$/u.test(reference.idempotencyKey) || typeof reference.requestHash !== "string" ||
         !/^[a-f0-9]{64}$/u.test(reference.requestHash)) throw new Error("COURSEWARE_MEDIA_INVALID_TASK_REF");
@@ -288,7 +343,8 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
     let gatewayResult = false;
     try {
       const path = "/courseware/media/tasks/by-idempotency?" + new URLSearchParams({ key: expected.idempotencyKey, requestHash: expected.requestHash });
-      if (kind === "tts") result = await this.json(path, principal, signal);
+      if (directTts) { result = await this.gatewayJson(path, principal, signal); gatewayResult = true; }
+      else if (kind === "tts") result = await this.json(path, principal, signal);
       else { result = await this.imageJson(path, principal, signal); gatewayResult = !!this.options.imageBaseUrl; }
     } catch (error) {
       this.assertPrincipal(principal);
@@ -311,13 +367,16 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
   }
 
   async download(reference: CoursewareTaskRef, signal?: AbortSignal): Promise<{ task: CoursewareTtsTask; bytes: Buffer }> {
-    if (this.local) return this.local.download(taskRef(reference), "tts", signal);
+    const ref = taskRef(reference);
+    const direct = Boolean(this.options.imageBaseUrl && ref.taskId.startsWith("gw-"));
+    if (this.local && !direct) return this.local.download(ref, "tts", signal);
     const principal = this.principal();
-    const current = await this.get(reference, signal);
+    const current = await this.get(ref, signal);
     this.assertPrincipal(principal);
     if (current.state !== "ready" || !current.assetRef) throw new Error("COURSEWARE_MEDIA_ASSET_NOT_READY");
     const asset = current.assetRef;
-    const result = await this.receive(`/courseware/media/tasks/${current.taskId}/asset`, principal, signal, MAX_AUDIO_BYTES);
+    const result = await this.receive(`/courseware/media/tasks/${current.taskId}/asset`, principal, signal, MAX_AUDIO_BYTES,
+      {}, "application/json, audio/wav, audio/mpeg", 30_000, direct);
     if (result.mime === "application/json") { envelope(result.bytes); throw invalid(); }
     if (result.mime !== asset.mime || result.bytes.length !== asset.byteLength ||
         createHash("sha256").update(result.bytes).digest("hex") !== asset.sha256) throw new Error("COURSEWARE_MEDIA_ASSET_INTEGRITY_ERROR");
@@ -328,6 +387,47 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
     const principal = this.principal();
     const current = await this.getImage(reference, signal, kind);
     this.assertPrincipal(principal);
+    if (current.kind === "image" && current.imageUrl) {
+      const controller = AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]);
+      const policy = createPublicHttpsClient({
+        fetchImpl: (url, init) => this.options.fetch(url, init),
+        lookupImpl: async host => (await session.defaultSession.resolveHost(host)).endpoints,
+        routeImpl: url => session.defaultSession.resolveProxy(url),
+      });
+      const { imageUrl, ...result } = current;
+      await policy.assertPublicUrl(imageUrl);
+      this.assertPrincipal(principal);
+      controller.throwIfAborted();
+      const response = await this.options.fetch(imageUrl, { method: "GET", credentials: "omit", redirect: "error",
+        cache: "no-store", signal: controller, headers: { Accept: "image/png, image/jpeg, image/webp" } });
+      const reader = response.body?.getReader();
+      if (!reader) throw invalid();
+      const chunks: Buffer[] = [];
+      let size = 0;
+      try {
+        if (!response.ok) throw new Error("COURSEWARE_MEDIA_IMAGE_DOWNLOAD_FAILED");
+        const length = response.headers.get("content-length");
+        if (length !== null && (!/^\d+$/u.test(length) || Number(length) > MAX_DIRECT_IMAGE_BYTES)) throw invalid();
+        while (true) {
+          const next = await reader.read();
+          this.assertPrincipal(principal);
+          controller.throwIfAborted();
+          if (next.done) break;
+          size += next.value.length;
+          if (size > MAX_DIRECT_IMAGE_BYTES) throw new Error("COURSEWARE_MEDIA_RESPONSE_TOO_LARGE");
+          chunks.push(Buffer.from(next.value));
+        }
+      } finally {
+        try { await reader.cancel(); } catch { /* Keep the original transport result. */ }
+        finally { reader.releaseLock(); }
+      }
+      const bytes = Buffer.concat(chunks, size);
+      const mime = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+      const { mimeType, ...metadata } = directSceneImageMetadata(bytes, mime);
+      this.assertPrincipal(principal);
+      return { task: { ...result, assetRef: { ...metadata, mime: mimeType, assetId: `gw-asset-${current.taskId}`,
+        downloadPath: `/courseware/media/tasks/${current.taskId}/asset` } }, bytes };
+    }
     if (current.state !== "ready" || !current.assetRef) throw new Error("COURSEWARE_MEDIA_ASSET_NOT_READY");
     const asset = current.assetRef;
     const result = await this.receive(`/courseware/media/tasks/${current.taskId}/asset`, principal, signal, MAX_AUDIO_BYTES,

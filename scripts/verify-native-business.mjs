@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,writeFile,mkdir} from 'node:fs/promises';
+import {mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -39,8 +39,7 @@ try{
    report.checks.push('narration edits preserve other actions and reject stale revisions');
  }
  const editor=await post('/api/editor/open',{sessionId:session.id});
- await mkdir(join(root,'.tools/tmp'),{recursive:true});process.env.TMPDIR=join(root,'.tools/tmp');
- browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ browser=await chromium.launch({channel:'chrome',executablePath:process.env.CHROME_BIN,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
  const page=await browser.newPage({viewport:{width:1440,height:960}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const teachingRequests=new Map(),teachingReplies=[];
  if(process.env.DECKWISE_TEST_NATIVE_TEACHING==='1'||process.env.DECKWISE_TEST_PAGE_NARRATION==='1'||process.env.DECKWISE_TEST_DIRECT_FADE==='1'){

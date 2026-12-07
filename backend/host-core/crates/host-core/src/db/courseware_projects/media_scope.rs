@@ -29,6 +29,14 @@ impl SubmissionScope {
 impl Database {
     // The caller holds the same Host state lock as task binding until begin is durable.
     pub fn courseware_media_submission_scope(&self, session_id: &str) -> Result<SubmissionScope> {
+        if let Some(team) = self.kv_get("creativeMedia.scope", session_id)? {
+            let scope = SubmissionScope {
+                session_id: session_id.into(),
+                team_project_id: serde_json::from_value(team)?,
+            };
+            anyhow::ensure!(scope.valid(), "COURSEWARE_INVALID: invalid creative media scope");
+            return Ok(scope);
+        }
         let task = self.kv_get("coursewareTask.v1", session_id)?;
         anyhow::ensure!(
             task.as_ref().is_none_or(Value::is_object),
