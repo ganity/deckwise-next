@@ -71,7 +71,7 @@ export function ProjectDialog(props:{source?:Source; close:()=>void; create:(inp
       <View class="gap-2">
         <Text class="text-sm font-medium text-foreground">项目来源</Text>
         <View class="flex-row flex-wrap gap-2">
-          <For each={sources}>{([value,label,icon])=><Button accessibilityLabel={label} selected={source()===value} disabled={busy()||picking()} onPress={()=>changeSource(value)} class="flex-1 min-w-[100px] h-10 rounded-md flex-row justify-center items-center gap-2 bg-secondary hover:bg-muted selected:border selected:border-foreground"><OriginalIcon name={icon} size={15}/><Text class="text-sm text-foreground">{label}</Text></Button>}</For>
+          <For each={sources}>{([value,label,icon])=><Button accessibilityLabel={label} selected={source()===value} disabled={busy()||picking()} onPress={()=>changeSource(value)} class="flex-1 min-w-[100px] h-10 rounded-md flex-row justify-center items-center gap-2 bg-secondary hover:bg-muted selected:border selected:border-foreground/25"><OriginalIcon name={icon} size={15}/><Text class="text-sm text-foreground">{label}</Text></Button>}</For>
         </View>
       </View>
       <If when={source()==='local'}><View class="gap-2">

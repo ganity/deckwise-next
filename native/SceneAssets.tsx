@@ -219,7 +219,7 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
             <View class="gap-1 p-1.5">
               <For each={props.plan.pages}>{(item:any,index:number)=><Button
                 accessibilityLabel={`${index+1}. ${item.title}`} selected={focusedPage()===item.pageId}
-                onPress={()=>focus(item.pageId)} class="min-w-0 gap-1 rounded-md border border-transparent p-1.5 selected:border-primary selected:bg-background">
+                onPress={()=>focus(item.pageId)} class="min-w-0 gap-1 rounded-md border border-transparent p-1.5 selected:border-foreground/25 selected:bg-background">
                 <View class="h-12 w-full items-center justify-center overflow-hidden rounded border border-border bg-background">
                   <If when={!!thumbnails()[thumbnailKey(master(item.pageId))]} else={<Text class="text-sm text-muted-foreground">{index+1}</Text>}>
                     <Image src={thumbnails()[thumbnailKey(master(item.pageId))]} class="h-full w-full" style={{objectFit:'contain'}}/>
@@ -286,7 +286,7 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
               <If when={!!panelError()}><Text class="text-xs text-destructive">{panelError()}</Text></If>
               <For each={pageRows()}>{row=><View class="gap-1">
                 <Button accessibilityLabel={target(row)} selected={focused()?.intentId===row.intentId}
-                  onPress={()=>focus(page().pageId,row.intentId)} class="items-start gap-1 rounded-md border border-border bg-background p-2 selected:border-primary">
+                  onPress={()=>focus(page().pageId,row.intentId)} class="items-start gap-1 rounded-md border border-border bg-background p-2 selected:border-foreground/25">
                   <Text class="text-xs font-medium text-foreground">{target(row)}</Text>
                   <Text class="text-xs text-muted-foreground">{status(row)}</Text>
                 </Button>

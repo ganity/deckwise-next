@@ -47,7 +47,7 @@ const imageReason = (job:ImageJobStatus|undefined) => {
 };
 const muted = 'text-muted-foreground';
 const ink = 'text-foreground';
-const pill = 'h-8 px-3 flex-row items-center justify-center gap-1.5 rounded-lg bg-secondary hover:bg-accent disabled:opacity-40';
+const pill = 'h-8 px-3 flex-row items-center justify-center gap-1.5 rounded-lg bg-foreground/5 hover:bg-foreground/10 disabled:opacity-40';
 const toolButton = 'min-h-9 flex-row items-center justify-center gap-1.5 rounded-lg px-2.5 hover:bg-secondary focus-visible:bg-secondary disabled:opacity-40';
 const frameLabels = {first_frame:'首帧',last_frame:'尾帧'};
 const automatic = (value:string) => value==='adaptive'?'自适应':value;
@@ -83,7 +83,7 @@ function ParameterChoices(props:{label:string; values:readonly string[]; value:s
 }
 
 function Control(props: { label: string; text?: string; disabled?: boolean; selected?: boolean; onPress: () => void }) {
-  return <Button accessibilityLabel={props.label} disabled={props.disabled} selected={props.selected} onPress={props.onPress} class={pill + ' selected:bg-accent'}>
+  return <Button accessibilityLabel={props.label} disabled={props.disabled} selected={props.selected} onPress={props.onPress} class={pill + ' selected:bg-foreground/10'}>
     <Text class={'text-xs ' + ink}>{props.text ?? props.label}</Text>
   </Button>;
 }
@@ -98,7 +98,7 @@ function ReferenceSource(props: { label:string; text:string; icon:OriginalGlyph;
 function Setting(props: { label: string; value: string; options: [string,string][]; onChange: (value: string) => void; disabled?: boolean }) {
   return <Select accessibilityLabel={props.label} value={props.value} disabled={props.disabled}
     items={props.options.map(([value,title])=>({value,title}))} onChange={event=>{if(event.value!==null)props.onChange(event.value);}}
-    trigger={<View class={pill}><Text class={'text-xs ' + ink}>{props.options.find(([value])=>value===props.value)?.[1]??props.label}</Text><Text class={'text-xs '+muted}>⌄</Text></View>}
+    trigger={<View class={pill}><Text class={'text-xs ' + ink}>{props.options.find(([value])=>value===props.value)?.[1]??props.label}</Text><OriginalIcon name="IconChevronDown" size={12}/></View>}
     popupClass="rounded-lg border border-border bg-popover p-1" itemClass="h-8 px-3 rounded-md text-foreground focus:bg-secondary selected:bg-secondary"/>;
 }
 
@@ -111,7 +111,7 @@ function CanvasPicker(props: {label:string; value:string; options:readonly Canva
     popupStyle={{width:Math.min(props.width,windowSize().width-24),maxHeight:400}}
     popupClass="rounded-xl border border-border bg-popover p-1.5"
     trigger={<Button accessibilityLabel={props.label} disabled={props.disabled}
-      class="max-w-full min-h-9 flex-row items-center gap-2 rounded-lg bg-secondary px-2.5 py-1.5 hover:bg-accent focus-visible:bg-accent disabled:opacity-40">
+      class="max-w-full min-h-9 flex-row items-center gap-2 rounded-lg bg-foreground/5 px-2.5 py-1.5 hover:bg-foreground/10 focus-visible:bg-foreground/10 disabled:opacity-40">
       <OriginalIcon name={selected()?.[2]??props.icon} size={15}/>
       <Text class="min-w-0 shrink text-sm font-medium text-foreground">{selected()?.[1]??props.label}</Text>
       <OriginalIcon name="IconChevronDown" size={12}/>
@@ -825,8 +825,8 @@ export function MediaCanvas(props:{s:Store;id:string;creative?:boolean}) {
   </View>;
 
   const composer=()=> <View class={'gap-4 '+(creative?'w-full max-w-[920px] self-center px-4 pb-4':'')}>
-      <If when={!creative}><Text class="text-[29px] text-center font-semibold text-foreground">今天想创作什么？</Text></If>
-      <View testID="creative-composer" class="rounded-[20px] border border-border bg-card px-3.5 pt-3.5 pb-2.5 gap-2.5"
+      <If when={!creative}><Text class="text-[29px] text-center font-medium text-foreground">今天想创作什么？</Text></If>
+      <View testID="creative-composer" class="rounded-[20px] border border-foreground/10 bg-background dark:bg-card px-3.5 pt-3.5 pb-2.5 gap-2.5"
         onFileDrop={event=>{
           if(lock()||readOnly()||editing()||extending()||mode()==='music')return;
           const files=async()=>(await request('/api/composer/drop',{sessionId:id,uris:event.uris})).files;
@@ -867,7 +867,7 @@ export function MediaCanvas(props:{s:Store;id:string;creative?:boolean}) {
         <If when={mode()!=='music'&&!editing()&&!extending()&&!frameMode()}>
           <Button accessibilityLabel={mode()==='image'?'上传参考图':'上传参考素材'}
             disabled={lock()||readOnly()||(mode()==='image'&&pictureCount()>=4)} onPress={pick}
-            class="h-[76px] w-[60px] items-center justify-center gap-1 rounded-lg border border-border bg-secondary hover:bg-accent disabled:opacity-40">
+            class="h-[76px] w-[60px] items-center justify-center gap-1 rounded-lg border border-foreground/10 bg-foreground/5 hover:bg-foreground/10 disabled:opacity-40">
             <OriginalIcon name="IconPlus" size={19}/><Text class="text-[11px] text-muted-foreground">{mode()==='image'?'参考图':'素材'}</Text>
           </Button>
         </If>
@@ -1293,7 +1293,7 @@ function SelectableText(props:{text:string;class:string}) {
 }
 
 function Result(props:{title:string;status:string;pending?:boolean;reason?:string;children?:any}) {
-  return <View class="min-h-[53px] flex-row flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3 py-2">
+  return <View class="min-h-[53px] flex-row flex-wrap items-center gap-2 rounded-xl border border-foreground/10 bg-background dark:bg-card px-3 py-2">
     <View class="flex-1 min-w-0 gap-0.5"><Text class={'text-sm '+ink}>{props.title}</Text>
       <View class="flex-row items-center gap-1.5">
         <If when={props.pending}><View testID="image-generation-activity"

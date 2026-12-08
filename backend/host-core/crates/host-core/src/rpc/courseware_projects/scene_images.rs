@@ -37,8 +37,16 @@ struct Prepare {
     decomposition: bool,
     #[serde(default)]
     planning_required: bool,
+    master_size: Option<MasterSize>,
     planned_prompt: Option<PlannedPrompt>,
     reference_input: Option<ReferenceInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum MasterSize {
+    Size,
+    ProviderDefault,
 }
 
 #[derive(Deserialize)]
@@ -662,6 +670,7 @@ pub(super) async fn handle(
             .map(|index| format!("scene-{:03}", index + 1))
             .ok_or_else(|| invalid("This plan has no visual teaching pages"))?;
         if !p.target.valid()
+            || (p.master_size.is_some() && !matches!(p.target, Target::VisualMaster {}))
             || (p.manual_selection && !matches!(p.target, Target::VisualMaster {}))
             || (p.planning_required && !matches!(p.target, Target::VisualMaster {}))
             || (p.decomposition
@@ -733,7 +742,11 @@ pub(super) async fn handle(
             .into(),
             model: p.model,
             input: prompt,
-            parameters: Some(ImageRequest::default_parameters(p.decomposition)),
+            parameters: match p.master_size {
+                Some(MasterSize::Size) => Some(json!({"size":"1280x800"})),
+                Some(MasterSize::ProviderDefault) => None,
+                None => Some(ImageRequest::default_parameters(p.decomposition)),
+            },
             reference_images: Vec::new(),
             reference_image: if let Some(id) = &p.reference_intent_id {
                 let reference_page = if matches!(p.target, Target::VisualMaster {}) {
