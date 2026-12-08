@@ -1349,7 +1349,7 @@ export class Agents {
           if(!source||source.seq>=turn.seq)throw Error('找不到先前的作品选项');
           return output(await this.creative.choose(canvasParentId,clarification,number));
         }}),
-      defineTool({name:'creative_generate',description:'仅响应老师明确要求的生成、改图、转视频或再做一版。用 creative_context 找到来源后传 source。返回真实订单，不保证已出片。',
+      defineTool({name:'creative_generate',description:'仅响应老师明确要求的生成、改图、转视频或再做一版。用 creative_context 找到来源后传 source。返回真实订单，不保证已出片。若工具报错，按回执简短说明失败和可用操作，本轮停止重复提交。',
         parameters:arg({kind:{enum:['image','video','music']},prompt:string,source:string,candidateId:string,imageCount:{type:'integer',minimum:1},
           action:{enum:['new','edit','repeat','extend']},durationSeconds:{type:'integer'},page:{type:'integer'},pageName:string,ratio:{type:'string',description:'画面比例，如 16:9、1:1 或 adaptive。'},
           resolution:{type:'string',description:'图片用 1K、1.5K、2K、4K 等。视频用 480p、720p、1080p、4K 等。仅填写用户明确指定的选项。'}},['kind','prompt','action']),

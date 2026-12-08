@@ -14,8 +14,13 @@ const imageErrors={
   COURSEWARE_MEDIA_PLATFORM_46010:'图片网关或计费服务暂不可用。如果本轮已经提交，可查询原订单。',
   COURSEWARE_MEDIA_PLATFORM_46016:'图片网关尚未启用画布计费。请管理员在 LLM-HA 的「计费」页启用后重试。',
 };
+const canvasErrors={
+  'Media canvas workspace or mode changed':'创作会话校验未通过，订单未提交。请重新打开这条创作，再点「重试生成」。',
+  'Media canvas workspace changed':'创作工作区已变化或无法访问，订单未提交。请重新打开这条创作，再点「重试生成」。',
+  'Media canvas session is read-only':'当前创作会话无法保存生成草稿，订单未提交。',
+};
 const creativeError=(error,kind)=>error===incompatibleBilling?'图片网关尚未升级到成功后扣费，这轮没有下单。升级后可重新生成。':
-  kind==='image'&&Object.hasOwn(imageErrors,error)?imageErrors[error]:error;
+  Object.hasOwn(canvasErrors,error)?canvasErrors[error]:kind==='image'&&Object.hasOwn(imageErrors,error)?imageErrors[error]:error;
 function candidateId(song){
   const id=song.result?.custom_id??song.result?.customId;
   return typeof id==='string'||Number.isSafeInteger(id)?String(id):undefined;
