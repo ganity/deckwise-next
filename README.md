@@ -7,7 +7,7 @@ DeckWise Next 是一款面向教师的 AI 课件桌面应用。你可以在聊�
 | 系统 | 安装方式 |
 | --- | --- |
 | macOS（Apple Silicon、Intel） | 打开对应架构的 DMG，将 DeckWise Next 拖入「应用程序」。 |
-| Windows x64 | 运行安装 EXE，从开始菜单打开。内嵌编辑器和浏览器使用 WebView2 Runtime。 |
+| Windows x64 | 运行安装 EXE，从开始菜单打开。缺少 WebView2 Runtime 时，首次启动会从 TrainWise OSS 下载并安装课件编辑组件。 |
 | Linux x64 | 解压后运行 `DeckWise Next.sh`。需要 GTK 4、WebKitGTK 6 和图形会话。 |
 
 安装包自带 Bun、Python、PPTX 转换工具和用于读取音视频信息的 `ffprobe`。下载位置、签名状态和更新方式见 [安装包与发布](docs/github-actions.md)。

@@ -6,6 +6,34 @@ use std::{
 };
 
 #[cfg(windows)]
+#[path = "windows-install-lock.rs"]
+mod windows_install_lock;
+
+#[cfg(windows)]
+fn update_in_progress() -> io::Result<bool> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_install_lock::UPDATE_LOCK;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenMutexW(access: u32, inherit: i32, name: *const u16) -> *mut ();
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    let name: Vec<u16> = UPDATE_LOCK.encode_utf16().chain([0]).collect();
+    let handle = unsafe { OpenMutexW(SYNCHRONIZE, 0, name.as_ptr()) };
+    if handle.is_null() {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) {
+            Ok(false)
+        } else {
+            Err(error)
+        };
+    }
+    drop(unsafe { OwnedHandle::from_raw_handle(handle.cast()) });
+    Ok(true)
+}
+
+#[cfg(windows)]
 fn reopen_desktop() -> bool {
     use std::ptr;
 
@@ -98,31 +126,34 @@ fn launch() -> io::Result<i32> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        use std::time::{Duration, Instant};
+        use windows_install_lock::{try_lock, DESKTOP_LOCK};
 
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn CreateMutexW(attributes: *const (), owned: i32, name: *const u16) -> *mut ();
-            fn GetLastError() -> u32;
-        }
-
-        // Keep the mutex until the launcher exits so NSIS cannot replace files in use.
-        let name: Vec<u16> = "Local\\DeckWiseNextDesktop"
-            .encode_utf16()
-            .chain([0])
-            .collect();
-        unsafe {
-            if CreateMutexW(std::ptr::null(), 0, name.as_ptr()).is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            if GetLastError() == 183 {
-                if env::args_os().len() == 1 && reopen_desktop() {
-                    return Ok(0);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let _desktop = loop {
+            // A shortcut opened immediately after quitting must let the updater go first.
+            if !update_in_progress()? {
+                let lock = try_lock(DESKTOP_LOCK)?;
+                if !update_in_progress()? {
+                    break lock;
                 }
+            }
+            if Instant::now() >= deadline {
                 return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "DeckWise Next is already running or being installed",
+                    io::ErrorKind::TimedOut,
+                    "DeckWise Next is still updating",
                 ));
             }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        if _desktop.is_none() {
+            if env::args_os().len() == 1 && reopen_desktop() {
+                return Ok(0);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "DeckWise Next is already running or being installed",
+            ));
         }
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         Ok(command

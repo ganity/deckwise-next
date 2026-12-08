@@ -1,7 +1,8 @@
 use nsh_updater::{Config, Download, install::Installation};
 use reqwest::blocking::Client;
 #[cfg(windows)]
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+#[path = "../../windows-install-lock.rs"]
+mod windows_install_lock;
 use std::{
     env,
     error::Error,
@@ -10,6 +11,8 @@ use std::{
     path::Path,
     time::Duration,
 };
+#[cfg(windows)]
+use windows_install_lock::{DESKTOP_LOCK, UPDATE_LOCK, try_lock};
 
 fn metadata(client: &Client, url: &str, limit: u64) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut bytes = Vec::new();
@@ -67,6 +70,7 @@ fn update(root: &Path, work: &Path, version: &str) -> Result<(), Box<dyn Error>>
             println!("progress {percent}");
         }
     }
+    println!("preparing");
     download.finish()?;
     output.sync_all()?;
     drop(output);
@@ -78,42 +82,30 @@ fn update(root: &Path, work: &Path, version: &str) -> Result<(), Box<dyn Error>>
     io::stdout().flush()?;
     let mut command = String::new();
     if io::stdin().read_line(&mut command)? > 0 && command.trim_end() == "install" {
-        let _lock = installer_lock()?;
-        staged.finish()?;
+        install(staged)?;
     }
     Ok(())
 }
 
 #[cfg(windows)]
-fn installer_lock() -> Result<OwnedHandle, Box<dyn Error>> {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateMutexW(attributes: *const (), owned: i32, name: *const u16) -> *mut ();
-        fn GetLastError() -> u32;
-    }
-    // The normal launcher and NSIS both hold this named handle until they exit.
-    let name: Vec<u16> = "Local\\DeckWiseNextDesktop"
-        .encode_utf16()
-        .chain([0])
-        .collect();
+fn install(staged: nsh_updater::install::Staged) -> Result<(), Box<dyn Error>> {
+    let _update = try_lock(UPDATE_LOCK)?.ok_or("another DeckWise update is being installed")?;
+    println!("installing");
+    io::stdout().flush()?;
+    // The old launcher exits after seeing the acknowledgement.
     for _ in 0..120 {
-        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-        let error = unsafe { GetLastError() };
-        if handle.is_null() {
-            return Err(io::Error::from_raw_os_error(error as i32).into());
+        if let Some(_desktop) = try_lock(DESKTOP_LOCK)? {
+            staged.finish()?;
+            eprintln!("DeckWise Next update installed successfully");
+            return Ok(());
         }
-        let lock = unsafe { OwnedHandle::from_raw_handle(handle.cast()) };
-        if error != 183 {
-            return Ok(lock);
-        }
-        drop(lock);
         std::thread::sleep(Duration::from_millis(250));
     }
     Err("DeckWise did not exit before the updater timed out".into())
 }
 
 #[cfg(not(windows))]
-fn installer_lock() -> Result<File, Box<dyn Error>> {
+fn install(_: nsh_updater::install::Staged) -> Result<(), Box<dyn Error>> {
     Err("the DeckWise update helper runs only on Windows".into())
 }
 

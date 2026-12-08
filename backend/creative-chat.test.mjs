@@ -129,7 +129,7 @@ test('creative conversation edits the archived originals, uses the first version
   const tool=(name,args)=>fauxAssistantMessage(fauxToolCall(name,args,{id:randomUUID()}),{stopReason:'toolUse'});
   faux.setResponses([
     tool('creative_generate',{kind:'image',action:'new',prompt:'一张小花海报',page:2,resolution:'2K'}),
-    fauxAssistantMessage('第一版正在生成'),
+    fauxAssistantMessage('已收到创作要求'),
     tool('creative_context',{}),
     tool('creative_generate',{kind:'image',action:'edit',prompt:'换蓝背景、红花，加“春天来了”',source:first}),
     fauxAssistantMessage('已在第一版上修改'),
@@ -147,6 +147,14 @@ test('creative conversation edits the archived originals, uses the first version
     fauxAssistantMessage('第 2 页使用了清晰的配色'),
   ]);
   childState.model.models.setProvider(faux.provider);
+  const waitAnswer=async text=>{
+    for(let i=0;i<150;i++){
+      const snapshot=await chat('state');
+      if(!snapshot.busy&&snapshot.entries.some(entry=>entry.text===text))return snapshot;
+      await delay(45);
+    }
+    throw Error('faux model did not deliver '+text);
+  };
   async function send(requestId,text,mode='image',settings={}){
     const body={requestId,text,mode,natural:true,references:[],...settings};
     await chat('send',body);
@@ -159,10 +167,40 @@ test('creative conversation edits the archived originals, uses the first version
     assert.ok(snapshot.rounds.find(round=>round.request===requestId)?.order?.submitted,JSON.stringify(snapshot));
     return body;
   }
-  await send(first,'请生成一张 2K 小花海报','agent',{
-    agentSettings:{image:{model:flash,imageFormat:{ratio:'16:9',resolution:'1K'}}},
-    agentModel:{providerId:'deckwise-managed',modelId:'test-creative-model'},
-  });
+  await app.agents.get(id);
+  const call=app.core.call;
+  let savedPath=directory, savedModeOverride;
+  app.core.call=async (method,params)=>{
+    const result=await call.call(app.core,method,params);
+    if(method==='session.get'&&params.id===id&&result.session){
+      result.session.projectPath=savedPath;
+      if(savedModeOverride)result.session.mode=savedModeOverride;
+    }
+    return result;
+  };
+  try{
+    await chat('send',{requestId:first,text:'请生成一张 2K 小花海报',mode:'agent',natural:true,references:[],
+      agentSettings:{image:{model:flash,imageFormat:{ratio:'16:9',resolution:'1K'}}},
+      agentModel:{providerId:'deckwise-managed',modelId:'test-creative-model'},
+    });
+    const failed=(await waitAnswer('已收到创作要求')).rounds.find(round=>round.request===first);
+    assert.match(failed?.error,/创作工作区.*订单未提交/);
+    assert.equal(submitted.length,0);
+    savedPath=projectPath;
+    savedModeOverride='plan';
+    const readOnly=await post('/api/creative',{action:'retry',sessionId:id,key:first},400);
+    assert.match(readOnly.error,/无法保存生成草稿.*订单未提交/);
+    assert.equal(submitted.length,0);
+    savedModeOverride=undefined;
+    savedPath=projectPath.replaceAll('\\','/')+'/';
+    const recovered=await chat('retry',{key:first});
+    assert.equal(recovered.key,first);
+    assert.equal(recovered.submitted,true);
+    assert.deepEqual(await chat('retry',{key:first}),recovered);
+    assert.equal(submitted.length,1);
+  }finally{
+    app.core.call=call;
+  }
   assert.equal(childState.session.modelId,'test-creative-model');
   const edit={requestId:second,text:'背景换蓝、小花换红，加上“春天来了”',mode:'image',natural:true,references:[]};
   await chat('send',edit);
@@ -191,14 +229,6 @@ test('creative conversation edits the archived originals, uses the first version
   assert.equal(videos[0].parameters.duration,5);
   assert.equal(videos[0].parameters.ratio,'4:3');
   assert.equal(videos[0].parameters.resolution,'480p');
-  const waitAnswer=async text=>{
-    for(let i=0;i<150;i++){
-      const snapshot=await chat('state');
-      if(!snapshot.busy&&snapshot.entries.some(entry=>entry.text===text))return snapshot;
-      await delay(45);
-    }
-    throw Error('faux model did not deliver '+text);
-  };
   await chat('send',{requestId:unclear,text:'把花改黄',mode:'image',natural:true,references:[]});
   const option=await waitAnswer('改哪一张？');
   assert.equal(option.rounds.find(round=>round.request===unclear).order,null);

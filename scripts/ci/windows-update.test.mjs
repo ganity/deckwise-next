@@ -20,10 +20,12 @@ test('the Windows helper gets installation permission only after a normal shutdo
       'echo ready',
       'read -r decision',
       'printf "%s" "$decision" > decision',
+      'if [ "$decision" = install ] && [ ! -f fail ]; then echo installing; fi',
       '',
     ].join('\n'), { mode: 0o700 });
-    for (const install of [false, true]) {
-      const data = join(root, String(install));
+    for (const outcome of ['cancelled', 'accepted', 'failed']) {
+      const install = outcome !== 'cancelled';
+      const data = join(root, outcome);
       await mkdir(join(data, 'core'), { recursive: true });
       const updater = createWindowsUpdate(root);
       await assert.rejects(updater.start(data, '../bad'), /无效/);
@@ -31,7 +33,13 @@ test('the Windows helper gets installation permission only after a normal shutdo
       await wait(() => updater.status().state === 'ready');
       const decision = join(data, 'updates/windows/decision');
       assert(!existsSync(decision));
-      updater.finish(install);
+      if (outcome === 'failed') {
+        await writeFile(join(data, 'updates/windows/fail'), '');
+        await assert.rejects(updater.finish(install), /did not acknowledge/);
+      } else {
+        await updater.finish(install);
+        if (install) assert(existsSync(decision));
+      }
       await wait(() => existsSync(decision));
       assert.equal(await readFile(decision, 'utf8'), install ? 'install' : '');
     }

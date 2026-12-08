@@ -131,6 +131,21 @@ jobs:
           version=
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             version="${GITHUB_REF_NAME#v}"
+            spec=scripts/ci/webview2-runtime.json
+            key=$(jq -r .key "$spec")
+            digest=$(jq -r .sha256 "$spec")
+            runtime="$RUNNER_TEMP/MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
+            status=$(curl -sSL --retry 3 --output "$runtime" --write-out '%{http_code}' "${base}$key")
+            if [[ "$status" == 404 ]]; then
+              curl -fsSL --retry 3 "$(jq -r .source "$spec")" -o "$runtime"
+              echo "$digest  $runtime" | sha256sum -c -
+              ossutil cp "$runtime" "oss://$BUCKET/deckwise-next/$key" --cache-control "public,max-age=31536000,immutable"
+              curl -fsSL --retry 3 "${base}$key" -o "$runtime"
+            elif [[ "$status" != 200 ]]; then
+              echo "WebView2 Runtime mirror returned HTTP $status" >&2
+              exit 1
+            fi
+            echo "$digest  $runtime" | sha256sum -c -
             ossutil cp release/ "oss://$BUCKET/deckwise-next/$GITHUB_REF_NAME/" -r -f \
               --cache-control "public,max-age=31536000,immutable"
             for metadata in latest.json.sig latest.json; do

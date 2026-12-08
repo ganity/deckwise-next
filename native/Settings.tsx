@@ -49,7 +49,7 @@ function ManagedContextWindow(props:{s:Store}) {
  const save=async()=>{if(!valid()||busy()||Number(draft())===(props.s.boot().settings.managedContextWindow??128000))return;busy.set(true);error.set('');try{await rpc('settings.set',{managedContextWindow:Number(draft())});await props.s.reload();}catch(cause){error.set(cause instanceof Error?cause.message:String(cause));}finally{busy.set(false);}};
  return <View class="rounded-2xl bg-muted px-4 py-3.5 gap-3"><Text class="text-base font-medium text-foreground">{labels.settings.contextWindow}</Text><View class="flex-row flex-wrap gap-2">{[['128k',128000],['256k',256000],['312k',312000],['500k',500000],['1M',1000000]].map(([label,value])=><Action label={String(label)} primary={Number(draft())===value} disabled={busy()} onPress={()=>{draft.set(String(value));error.set('');}}/>)}</View><View class="flex-row items-center gap-2"><Input accessibilityLabel={labels.settings.contextWindow} disabled={busy()} value={draft()} onChange={event=>{draft.set(event.value);error.set('');}} class={`h-9 w-[180px] rounded-md px-3 text-sm text-foreground ${fieldSurface}`}/><Action label={busy()?'保存中…':'保存上下文窗口'} primary disabled={!valid()||busy()||Number(draft())===(props.s.boot().settings.managedContextWindow??128000)} onPress={()=>void save()}/></View><Text class="text-sm text-muted-foreground">{labels.settings.managedContextWindowHint}</Text><If when={!!error()}><Text class="text-xs text-destructive">{error()}</Text></If></View>;
 }
-export function Settings({s,tab}:{s:Store;tab:string}) {
+export function Settings({s,tab,onQuit}:{s:Store;tab:string;onQuit:()=>void}) {
   const save=(patch:any)=>void s.run(async()=>{await rpc('settings.set',patch);await s.reload();s.notice.set('设置已保存');});
   const showProviderImport=signal(false);
   const systemFonts=signal<string[]>([]);void loadSystemFonts().then(systemFonts.set).catch(()=>{});
@@ -123,7 +123,7 @@ export function Settings({s,tab}:{s:Store;tab:string}) {
     </If>
     <If when={tab==='projects'}><Projects s={s} inSettings/></If>
     <If when={tab==='account'}><Account s={s}/></If>
-    <If when={tab==='about'}><AboutSettings s={s}/></If>
+    <If when={tab==='about'}><AboutSettings s={s} onQuit={onQuit}/></If>
   </View></Scroll>;
 }
 function Account({s}:{s:Store}) {

@@ -1,14 +1,15 @@
 import { spawn } from 'node:child_process';
-import { copyFile, mkdir, open } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 export function createWindowsUpdate(root) {
   let child;
+  let handoff;
   let status = { state: 'idle' };
 
   async function start(directory, version) {
-    if (status.state === 'downloading' || status.state === 'ready') return status;
+    if (status.state === 'downloading' || status.state === 'preparing' || status.state === 'ready') return status;
     if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
       throw Error('无效的更新版本');
     }
@@ -18,17 +19,24 @@ export function createWindowsUpdate(root) {
       await mkdir(work, { recursive: true, mode: 0o700 });
       const executable = join(work, 'DeckWiseUpdate.exe');
       await copyFile(join(root, 'DeckWiseUpdate.exe'), executable);
-      const log = await open(join(directory, 'core', 'desktop-update.log'), 'w');
+      const logPath = join(directory, 'core', 'desktop-update.log');
+      const log = await open(logPath, 'w');
       try {
         const helper = spawn(executable, [root, version], {
           cwd: work, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', log.fd],
         });
         child = helper;
-        helper.stdin.on('error', () => {});
+        let acknowledge;
+        const acknowledged = new Promise(resolve => { acknowledge = resolve; });
+        handoff = { acknowledged, logPath };
         const lines = createInterface({ input: helper.stdout });
         lines.on('line', line => {
-          if (line === 'ready') {
+          if (line === 'preparing') {
+            status = { state: 'preparing' };
+          } else if (line === 'ready') {
             status = { state: 'ready' };
+          } else if (line === 'installing') {
+            acknowledge(true);
             lines.close();
             helper.stdout.destroy();
           } else if (/^progress \d{1,3}$/.test(line)) {
@@ -36,10 +44,12 @@ export function createWindowsUpdate(root) {
           }
         });
         const failed = () => {
+          acknowledge(false);
           if (child !== helper) return;
           child = undefined;
           status = { state: 'failed' };
         };
+        helper.stdin.on('error', failed);
         helper.once('error', failed);
         helper.once('close', failed);
       } finally {
@@ -52,15 +62,30 @@ export function createWindowsUpdate(root) {
     return status;
   }
 
-  function finish(install) {
-    if (!child) return;
-    if (status.state === 'ready') {
-      // The helper waits for the outer launcher to release the NSIS mutex.
-      child.stdin.end(install ? 'install\n' : undefined);
-      child.unref();
-    } else {
-      child.kill();
+  async function finish(install) {
+    const helper = child;
+    if (!helper) return;
+    if (status.state !== 'ready') {
+      helper.kill();
+      return;
     }
+    helper.stdin.end(install ? 'install\n' : undefined);
+    if (install) {
+      const { acknowledged, logPath } = handoff;
+      let timer;
+      const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(false), 5000); });
+      // Keep the launcher alive until the helper blocks any new shortcut launch.
+      const accepted = await Promise.race([acknowledged, deadline]);
+      clearTimeout(timer);
+      if (!accepted) {
+        helper.kill();
+        await appendFile(logPath, 'DeckWise Next update did not acknowledge installation\n');
+        throw Error('Windows update did not acknowledge installation');
+      }
+    } else {
+      helper.stdout.destroy();
+    }
+    helper.unref();
   }
 
   return { start, status: () => status, finish };

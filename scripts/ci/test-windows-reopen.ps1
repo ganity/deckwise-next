@@ -36,7 +36,18 @@ try {
     if ($busy.ExitCode -eq 0) { throw 'Launcher ignored an active installation' }
     $id = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../nsh.json') -Raw | ConvertFrom-Json).id
     $receiver.Register($id)
-    $again = [Diagnostics.Process]::Start($Launcher)
+    $update = [Threading.Mutex]::new($false, 'Local\DeckWiseNextUpdate')
+    try {
+        $again = [Diagnostics.Process]::Start($Launcher)
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (!$again.HasExited -and !$receiver.Reopened -and $clock.ElapsedMilliseconds -lt 500) {
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 20
+        }
+        if ($again.HasExited -or $receiver.Reopened) { throw 'Launcher did not wait for the pending update' }
+    } finally {
+        $update.Dispose()
+    }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while (!$again.HasExited -and $clock.Elapsed.TotalSeconds -lt 10) {
         [Windows.Forms.Application]::DoEvents()

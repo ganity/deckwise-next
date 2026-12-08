@@ -29,7 +29,7 @@ import { For, Action, Empty, Form, Row, Section, DesktopDialog, type Field } fro
 import {taskTypeInfo} from './task-types';
 import { request, rpc } from './api';
 import { Settings } from './Settings';
-import { updateReady } from './app-update-state';
+import { checkAppUpdate, update, updateReady } from './app-update-state';
 import {Projects} from './Projects';
 import { Extensions } from './Extensions';
 import { PluginLauncher } from './PluginLauncher';
@@ -494,28 +494,28 @@ export function NativeDesktop(props:{initial:any;onBootstrap:(value:any)=>boolea
     const right=windowCaptionRight();
     return right&&s.panelVisible()?Math.max(0,right-s.panelLayout().panelWidth):right;
   };
+  let quitting=false;
+  const quit = () => {
+    if(quitting)return;
+    quitting=true;
+    mainWindow.focus();
+    void s.run(async()=>{
+      try{
+        if(updateReady()&&(s.importingCourseware()||Object.values(s.runningSessions()).some(Boolean))){
+          throw Error('请等待正在运行的课件任务结束，再退出安装更新');
+        }
+        await s.prepareQuit();
+        if(updateReady())await request('/api/app/desktop-update',{action:'prepare'});
+        Application.quit();
+      }
+      finally{quitting=false;}
+    });
+  };
   if (desktopAvailable) {
     mainWindow.set({title:'DeckWise Next',titleBar:{style:'hidden',height:windowTitleBarHeight}});
-    let quitting=false;
-    const quit = () => {
-      if(quitting)return;
-      quitting=true;
-      mainWindow.focus();
-      void s.run(async()=>{
-        try{
-          if(updateReady()&&(s.importingCourseware()||Object.values(s.runningSessions()).some(Boolean))){
-            throw Error('请等待正在运行的课件任务结束，再退出安装更新');
-          }
-          await s.prepareQuit();
-          if(updateReady())await request('/api/app/desktop-update',{action:'prepare'});
-          Application.quit();
-        }
-        finally{quitting=false;}
-      });
-    };
     cleanup(Application.on('quitRequest',quit));
     props.registerClose(()=>{
-      if(platform.os!=='macos'&&s.boot().settings.closeBehavior==='quit')quit();
+      if((platform.os==='windows'&&updateReady())||(platform.os!=='macos'&&s.boot().settings.closeBehavior==='quit'))quit();
       else mainWindow.hide();
     });
     cleanup(()=>props.registerClose());
@@ -586,10 +586,11 @@ export function NativeDesktop(props:{initial:any;onBootstrap:(value:any)=>boolea
   const refreshSidebarStatus=async()=>{try{const status=await request('/api/chat/sidebar-status');if(!stopped){s.runningSessions.set(Object.fromEntries(Object.entries(status).map(([id,value]:[string,any])=>[id,!!value.running])));s.permissionSessions.set(Object.fromEntries(Object.entries(status).map(([id,value]:[string,any])=>[id,!!value.permission])));s.sessionOutcomes.set(Object.fromEntries(Object.entries(status).map(([id,value]:[string,any])=>[id,value.latest])));
       const id=lifecycle()==='active'&&s.page()==='conversation'?s.sessionId():'';const latest=status[id]?.latest,read=s.boot().sessionSidebar?.sessions?.[id]?.readOutcome;
       if(id&&latest&&!status[id]?.running&&(latest.id!==read?.id||latest.conversationId!==read?.conversationId)){const sessionSidebar=await request('/api/session/sidebar',{id,key:'readOutcome',value:latest});if(!stopped)s.boot.set({...s.boot(),sessionSidebar});}}}catch{}finally{if(!stopped)statusTimer=setTimeout(()=>void refreshSidebarStatus(),1000);}};
-  void s.reload(props.initial);
+  void s.reload(props.initial).then(()=>{if(!stopped)void checkAppUpdate(s.boot().desktopUpdates,true);});
   timer=setTimeout(()=>void connect(),10000);
   void refreshSidebarStatus();void pollClipboard();void pollPluginEvents();cleanup(()=>{stopped=true;clearTimeout(timer);clearTimeout(statusTimer);clearTimeout(clipboardTimer);clearTimeout(pluginEventsTimer);});
   const settingsQuery=signal('');
+  const versionLabel=()=>{const offer=update();return offer?'发现新版本 v'+offer.version:'版本信息';};
   return <View class="flex-1 flex-row bg-white dark:bg-[#181818]">
     <If when={inSettings()}>
       <View testID="settings-navigation" class="w-[275px] shrink-0 bg-[#f3f3f3] dark:bg-[#000000] px-3 pt-12 pb-3 gap-4">
@@ -604,7 +605,13 @@ export function NativeDesktop(props:{initial:any;onBootstrap:(value:any)=>boolea
         <View desktop={{windowDrag:desktopAvailable}} class="h-[46px] flex-row items-center gap-2 px-4" style={{paddingLeft:16+titleBar().left}}><Button accessibilityLabel={labels.nav.home} onPress={()=>s.go('home')} class="shrink-0 flex-row items-center gap-2"><Image src={colorScheme()==='dark'?logoDark:logoLight} class="w-5 h-5"/><Text class="text-base font-semibold text-foreground">DeckWise</Text></Button><View class="flex-1"/><IconAction label="收起导航" icon="sidebar" onPress={s.toggleSidebar}/></View>
         <View class="px-3 pt-3 pb-1 h-10 flex-row items-center gap-1"><Text class="text-sm text-muted-foreground flex-1">{labels.nav.projects}</Text><IconAction label="排序任务" original="IconArrowUpDown" onPress={()=>void s.run(async()=>{let chosen='';await Menu.popup([['recent','最近更新'],['oldest','最早创建'],['name','名称'],['created','创建日期']].map(([key,label])=>({label,onSelect:()=>{chosen=key;}})).concat([{label:s.boot().sessionSidebar?.showArchived?'隐藏已归档':'显示已归档',onSelect:()=>{chosen='archive';}}]));if(chosen==='archive'){await s.setSessionSidebar('showArchived',!s.boot().sessionSidebar?.showArchived);}else if(chosen){await request('/api/session/sort',{sort:chosen});s.sessionSort.set(chosen);}})}/><IconAction label="新建项目" original="IconNewProject" onPress={()=>s.newProject()}/></View>
         <Scroll testID="desktop-navigation" class="flex-1 min-h-0"><View class="px-3 pb-4 gap-3"><Nav label="创作" icon="IconImage" selected={s.page()==='creative'} onPress={()=>s.go('creative')}/><TeamSidebar s={s}/><PinnedSessions s={s}/><For each={sidebarProjects(s.boot(),s.sessionSort())}>{project=><ProjectSessions s={s} project={project}/>}</For><If when={!s.boot().projects.length}><Nav label="创建第一个项目" onPress={()=>s.newProject()}/></If></View></Scroll>
-        <View class="px-3 h-12 flex-row items-center gap-1"><IconAction label={labels.nav.settings} original="IconSettings" onPress={()=>s.go('settings-general')}/><IconAction label={labels.nav.plugins} original="IconPlug" onPress={()=>s.go('plugins')}/><IconAction label="管理项目" original="IconFolder" onPress={()=>s.go('projects')}/><IconAction label="Pull Requests" original="IconPullRequest" onPress={()=>s.go('pulls')}/><IconAction label="定时任务" original="IconClock" onPress={()=>s.go('scheduled')}/><View class="flex-1"/><Button accessibilityLabel="版本信息" onPress={()=>s.go('settings-about')} class="h-7 px-1"><Text class="text-xs text-muted-foreground">v{app.version}</Text></Button></View>
+        <View class="px-3 h-12 flex-row items-center gap-1"><IconAction label={labels.nav.settings} original="IconSettings" onPress={()=>s.go('settings-general')}/><IconAction label={labels.nav.plugins} original="IconPlug" onPress={()=>s.go('plugins')}/><IconAction label="管理项目" original="IconFolder" onPress={()=>s.go('projects')}/><IconAction label="Pull Requests" original="IconPullRequest" onPress={()=>s.go('pulls')}/><IconAction label="定时任务" original="IconClock" onPress={()=>s.go('scheduled')}/><View class="flex-1"/>
+          <Button accessibilityLabel={versionLabel()} tooltip={<View class="rounded-md bg-foreground px-2 py-1"><Text class="text-xs text-background">{versionLabel()}</Text></View>}
+            onPress={()=>s.go('settings-about')} class="h-7 px-1 flex-row items-center gap-1.5 rounded-md hover:bg-secondary">
+            <Text class="text-xs text-muted-foreground">v{app.version}</Text>
+            <If when={!!update()}><View testID="app-update-indicator" class="h-1.5 w-1.5 rounded-full bg-[#b45309] dark:bg-[#fbbf24]"/></If>
+          </Button>
+        </View>
       </View>
     </If>
     <View class="flex-1 min-w-0 min-h-0">
@@ -620,7 +627,7 @@ export function NativeDesktop(props:{initial:any;onBootstrap:(value:any)=>boolea
         </View></If>
         <If when={s.panelVisible()||inSettings()&&s.panel().open&&s.hasOpenEditor()}><ErrorBoundary fallback={(cause,reset)=><View testID="work-panel-error" style={{width:s.panelLayout().panelWidth}} class="border-l border-border px-5 pb-5 gap-3" ><View desktop={{windowDrag:desktopAvailable}} class="h-[46px] shrink-0"/><Text class="text-sm text-destructive">工作面板发生错误</Text><Text class="text-xs text-muted-foreground">{cause instanceof Error?cause.message:String(cause)}</Text><Action label="重新加载工作面板" onPress={reset}/><Action label="关闭故障面板" onPress={()=>void s.run(()=>s.closePanel())}/></View>}><WorkPanel s={s}/></ErrorBoundary></If>
       </View>
-      <If when={inSettings()}><For each={[s.page()]}>{page=><View testID="settings-content" class="flex-1 min-h-0"><If when={page.startsWith('settings-')}><Settings s={s} tab={page.slice(9)}/></If><If when={page==='launcher'||page==='plugin-market'}><PluginLauncher s={s} market={page==='plugin-market'}/></If><If when={['plugins','skills','mcp','subagents','skill-market','mcp-market'].includes(page)}><Extensions s={s} kind={page}/></If></View>}</For></If>
+      <If when={inSettings()}><For each={[s.page()]}>{page=><View testID="settings-content" class="flex-1 min-h-0"><If when={page.startsWith('settings-')}><Settings s={s} tab={page.slice(9)} onQuit={quit}/></If><If when={page==='launcher'||page==='plugin-market'}><PluginLauncher s={s} market={page==='plugin-market'}/></If><If when={['plugins','skills','mcp','subagents','skill-market','mcp-market'].includes(page)}><Extensions s={s} kind={page}/></If></View>}</For></If>
     </View>
     <For each={s.teamProject()?[s.teamProject()!]:[]}>{project=><TeamOnlineEditor project={project} onClose={()=>s.teamProject.set(null)}/>}</For>
     <If when={s.searchOpen()}><DesktopDialog id="search" title="搜索全部对话" onDismiss={()=>s.searchOpen.set(false)} width={800} height={650} class="rounded-xl bg-background border border-border" backdropClass="bg-black/40"><View class="h-12 px-5 flex-row items-center justify-between border-b border-border"><Text class="text-sm font-semibold text-foreground">搜索全部对话</Text><IconAction label="关闭搜索" text="×" onPress={()=>s.searchOpen.set(false)}/></View><Search s={s} translate={translate}/></DesktopDialog></If>

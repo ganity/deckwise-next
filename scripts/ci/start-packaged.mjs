@@ -19,6 +19,12 @@ const executable = resolve(root, {
 }[process.platform]);
 await access(executable);
 process.chdir(root);
+if (process.platform === 'win32' && !smoke) {
+  const powershell = join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  await promisify(execFile)(powershell, ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass',
+    '-File', join(root, 'ensure-webview2.ps1')], { windowsHide: true })
+    .catch(error => console.warn('Could not check WebView2 Runtime:', error.message));
+}
 const ffprobe = join(root, 'runtime', 'ffprobe', process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
 await access(ffprobe);
 process.env.DECKWISE_NEXT_FFPROBE = ffprobe;
@@ -144,7 +150,7 @@ try {
     await app?.close();
     closed = true;
   } finally {
-    windowsUpdate?.finish(normalExit && closed);
+    await windowsUpdate?.finish(normalExit && closed);
     if (directory) await rm(directory, { recursive: true, force: true });
   }
 }
