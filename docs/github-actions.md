@@ -44,6 +44,8 @@ GitHub Actions 从 ganity/document 的 `main` 分支获取最新提交。发布�
 
 正式发布还会根据 OSS 上已上传的安装包和校验文件生成并验证 `deckwise-next/downloads.json`。下载页源码位于 [web/downloads/](../web/downloads/index.html)，部署时将目录内容同步到 TrainWise OpenResty 的 `/home/app/deckwise-next-downloads/`，或 Compose 的 `DECKWISE_NEXT_DOWNLOADS_DIR` 指定的目录。 页面通过同源的 `/deckwise-next/downloads.json` 读取清单，安装包直接从 OSS 下载。
 
+Windows 安装包和更新 ZIP 都将 x64 `WebView2Loader.dll` 放在 `desktop/DeckWise Next.exe` 旁。正式发布使用 [Runtime 固定版本](../scripts/ci/webview2-runtime.json) 将微软完整安装程序镜像到 OSS，验证公开地址的 SHA-256 后发布更新清单。更换安装程序时同时更新微软源地址、SHA-256 和 OSS 对象路径。启动时仅缺少 Runtime 的用户需要连接 OSS。下载或安装失败可重试，也可取消后继续使用桌面应用。
+
 只需为 OSS 上当前版本补发网页清单时，在 Actions 的 **Release** 中选择 `main`，勾选 **repair-downloads** 后运行。工作流会读取现有安装包的大小和 SHA-256，并重新上传 `downloads.json`。
 
 校验新版时，用实际安装的旧版从 OSS 检查并升级。确认本地服务与界面是同一版本，升级前的项目能打开，Windows 的快捷方式和卸载入口仍可用。用损坏的归档和只读安装目录验证拒绝安装后的旧版仍能打开。macOS 下载后的首次打开和升级适用于内测，应在 Intel 和 Apple Silicon 测试机上分别核验。

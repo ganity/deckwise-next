@@ -51,6 +51,10 @@ jobs:
         with:
           source-token: ${{ github.event_name != 'pull_request' && secrets.COURSEWARE_SOURCE_TOKEN || github.token }}
           document-commit: ${{ inputs.document-commit }}
+      - name: Check Windows WebView2 prerequisite handling
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/ci/test-webview2-runtime.ps1
       - name: Verify portable project copy and interrupted restore
         shell: bash
         env:
