@@ -1,6 +1,6 @@
 import {openUrl,platform,signal,View} from 'nsh';
-import {checkForUpdate,downloadUpdate,installOnQuit,shellInfo,type AppUpdate} from 'nsh/updater';
-import {updateReady} from './app-update-state';
+import {downloadUpdate,installOnQuit,type AppUpdate} from 'nsh/updater';
+import {checkAppUpdate,update,updateError,updateReady,updateStatus,updateWork} from './app-update-state';
 import {Input,Text,fieldSurface} from './Typography';
 import {Action,Choose,Row,Section,Toggle} from './ui';
 import {request,rpc} from './api';
@@ -87,10 +87,6 @@ export function CommandShellSettings(props:{s:Store}) {
   </Row>;
 }
 
-const update = signal<AppUpdate|null>(null);
-const updateWork = signal<'checking'|'downloading'|''>('');
-const updateStatus = signal('');
-const updateError = signal(false);
 const manualDownload = (offer:AppUpdate)=>{
   const url=new URL(offer.url);
   url.pathname=url.pathname
@@ -98,24 +94,8 @@ const manualDownload = (offer:AppUpdate)=>{
     .replace(/-windows-x86_64\.zip$/,'-windows-x64-Setup.exe');
   return url.href;
 };
-export function AboutSettings(props:{s:Store}) {
+export function AboutSettings(props:{s:Store;onQuit:()=>void}) {
   const diagnostic=signal('');
-  const check=async()=>{
-    if(updateWork()||updateReady())return;
-    updateWork.set('checking');updateStatus.set('');updateError.set(false);update.set(null);
-    try{
-      if(!props.s.boot().desktopUpdates||!shellInfo().version){
-        updateStatus.set('此安装未启用应用内更新');
-        return;
-      }
-      const offer=await checkForUpdate();
-      update.set(offer);
-      updateStatus.set(offer?'发现新版本 '+offer.version:'当前已是最新稳定版');
-    }catch{
-      updateStatus.set('无法检查更新，请稍后重试');
-      updateError.set(true);
-    }finally{updateWork.set('');}
-  };
   const download=async()=>{
     const offer=update();
     if(!offer?.canInstall||updateWork()||updateReady())return;
@@ -129,8 +109,8 @@ export function AboutSettings(props:{s:Store}) {
     try{
       if(platform.os==='windows'){
         let progress=await request('/api/app/desktop-update',{action:'start',version:offer.version});
-        while(progress.state==='downloading'){
-          updateStatus.set('正在下载更新 '+progress.percent+'%');
+        while(progress.state==='downloading'||progress.state==='preparing'){
+          updateStatus.set(progress.state==='preparing'?'正在校验并解包更新…':'正在下载更新 '+progress.percent+'%');
           await new Promise(resolve=>setTimeout(resolve,500));
           progress=await request('/api/app/desktop-update',{action:'status'});
         }
@@ -142,7 +122,7 @@ export function AboutSettings(props:{s:Store}) {
         await installOnQuit();
       }
       updateReady.set(true);
-      updateStatus.set('更新已就绪，退出应用时安装，下次打开生效');
+      updateStatus.set(platform.os==='windows'?'更新已就绪，点击「退出并安装」开始安装':'更新已就绪，退出应用时安装，下次打开生效');
     }catch{
       updateStatus.set('无法准备更新，请重试或手动下载安装包');
       updateError.set(true);
@@ -153,7 +133,10 @@ export function AboutSettings(props:{s:Store}) {
     <Row title="业务内核"><Text class="text-sm text-muted-foreground">{props.s.boot().hostVersion??'—'}</Text></Row>
     <Row title={labels.settings.logs}><Action label={labels.settings.openLogs} onPress={()=>void props.s.run(()=>request('/api/app/logs',{}))}/></Row>
     <Row title="版本更新" description={updateError()?undefined:updateStatus()}>
-      <Action label={updateWork()==='checking'?'检查中…':'检查更新'} disabled={!!updateWork()||updateReady()} onPress={()=>void check()}/>
+      <Action label={updateWork()==='checking'?'检查中…':'检查更新'} disabled={!!updateWork()||updateReady()} onPress={()=>void checkAppUpdate(props.s.boot().desktopUpdates)}/>
+      <If when={platform.os==='windows'&&updateReady()}>
+        <Action label="退出并安装" primary onPress={props.onQuit}/>
+      </If>
       <If when={!!update()?.canInstall&&!updateReady()}>
         <Action label="下载并在退出时安装" disabled={!!updateWork()} onPress={()=>void download()}/>
       </If>

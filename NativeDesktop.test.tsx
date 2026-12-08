@@ -5,6 +5,80 @@ const project={id:1,name:'验证项目',path:'/isolated/project'};
 const session={id:'native-session',title:'八页正文课件',projectPath:project.path,mode:'agent'};
 const bootstrap={settings:{theme:'light',enterToSend:true},projects:[project],sessions:[session],groups:[],providers:[],auth:authenticated,workspace:{path:project.path}};
 
+for (const startup of ['available', 'current', 'offline'] as const) {
+ test('startup update check: '+startup,async()=>{
+  let checks=0;
+  const offer={version:'0.1.3',url:'https://example.test/update-windows-x86_64.zip',canInstall:true,shell:true,notes:'版本测试说明'};
+  const app=await open('./App.tsx',{width:1200,height:800,platform:'windows',modules:{
+   'nsh/updater':{
+    shellInfo:{version:'0.1.2',nshVersion:'0.8.0',packages:false},
+    checkForUpdate:()=>{
+     checks++;
+     if(checks===1&&startup==='offline')throw Error('offline');
+     return startup==='current'?null:offer;
+    },
+   },
+  },network:{[base+'/api/bootstrap']:{body:{...bootstrap,desktopUpdates:true}}}});
+  await app.waitUntil(()=>checks===1);
+  if(startup==='available'){
+   await app.waitFor('id:app-update-indicator');
+   await app.press('label:发现新版本 v0.1.3');
+  }else{
+   expect(app.shows('id:app-update-indicator')).toBe(false);
+   await app.press('label:版本信息');
+  }
+  if(startup==='offline'){
+   expect(app.shows('text:无法检查更新，请稍后重试')).toBe(false);
+   await app.press('label:检查更新');
+  }
+  await app.waitFor(startup==='current'?'text:当前已是最新稳定版':'text:发现新版本 0.1.3');
+  expect(checks).toBe(startup==='offline'?2:1);
+  if(startup!=='current'){
+   expect(app.shows('text:版本测试说明')).toBe(true);
+   expect(app.shows('label:下载并在退出时安装')).toBe(true);
+  }
+  expect(app.requests().some(request=>request.url.endsWith('/api/app/desktop-update'))).toBe(false);
+ });
+}
+
+for (const action of ['关闭窗口', '退出并安装']) {
+ test('Windows 更新就绪后'+action+'会正常退出',async()=>{
+  const updateRequests:string[]=[];
+  let unpacked=false;
+  const app=await open('./App.tsx',{width:1200,height:800,platform:'windows',modules:{
+   'nsh/updater':{
+    shellInfo:{version:'0.1.1',nshVersion:'0.8.0',packages:false},
+    checkForUpdate:()=>({version:'0.1.2',url:'https://example.test/update-windows-x86_64.zip',canInstall:true,shell:true}),
+   },
+  },network:{
+   [base+'/api/bootstrap']:{body:{...bootstrap,desktopUpdates:true}},
+   ['POST '+base+'/api/app/desktop-update']:request=>{
+    const {action}=JSON.parse(request.body??'{}');
+    updateRequests.push(action);
+    if(action==='start'||action==='status')return {body:{state:unpacked?'ready':'preparing'}};
+    return {body:{ok:true}};
+   },
+  }});
+  await app.waitFor('label:设置');
+  await app.window('main').pressClose();
+  expect(app.quit()).toBe(false);
+  await app.reopen();
+  await app.press('label:设置');
+  await app.press('label:关于');
+  await app.press('label:检查更新');
+  await app.waitFor('label:下载并在退出时安装');
+  await app.press('label:下载并在退出时安装');
+  await app.waitFor('text:正在校验并解包更新…');
+  unpacked=true;
+  await app.waitFor('label:下载并在退出时安装',{state:'gone'});
+  if(action==='关闭窗口')await app.window('main').pressClose();
+  else await app.press('label:退出并安装');
+  expect(app.quit()).toBe(true);
+  expect(updateRequests.filter(action=>action!=='status').join(',')).toBe('prepare,start,prepare');
+  expect(updateRequests.includes('status')).toBe(true);
+ });
+}
+
 async function chooseCreativeType(app:Awaited<ReturnType<typeof open>>,label:string){
  await app.press('label:创作类型');
  await app.press('label:'+label);

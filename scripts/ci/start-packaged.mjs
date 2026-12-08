@@ -150,7 +150,7 @@ try {
     await app?.close();
     closed = true;
   } finally {
-    windowsUpdate?.finish(normalExit && closed);
+    await windowsUpdate?.finish(normalExit && closed);
     if (directory) await rm(directory, { recursive: true, force: true });
   }
 }
