@@ -609,7 +609,10 @@ test('scene approval checks owning durable Chat and journals its reference sheet
   };
   const mockModels = () => {
     app.agents.auth.getCoursewarePrincipal = () => principal;
-    app.agents.auth.coursewareMedia.getImageModels = async () => [{ model: 'reference-model', supportsReferenceImage: true }];
+    app.agents.auth.coursewareMedia.getImageModels = async () => [
+      { model: 'draw', supportsReferenceImage: true, imageOptions: { sizeKey:'size', resolutions:['1K'], customSize:{minPixels:921600,maxPixels:4624220,maxAspect:16,step:1,maxSide:8601} } },
+      { model: 'scene-master', supportsReferenceImage: true },
+    ];
     app.agents.auth.coursewareMedia.getLayerModels = async () => [];
   };
   mockModels();
@@ -640,6 +643,7 @@ test('scene approval checks owning durable Chat and journals its reference sheet
   assert.equal(approved.approvedSha256, sha256);
   const args = { planSha256: sha256, pageId: 'scene-001', target: { kind: 'visualMaster' } };
   const prepared = await post('/api/scene', { sessionId, action: 'prepare', args });
+  assert.equal(prepared.model, 'scene-master');
   const sceneState = await app.agents.get(sessionId);
   const recovered = await sceneState.workflow.execute(sessionId, 'courseware_scene_image_refresh', {}, () => true);
   assert.equal(recovered.image.intentId, prepared.intentId);
@@ -676,7 +680,18 @@ test('scene approval checks owning durable Chat and journals its reference sheet
   const { workflow: resumedWorkflow, images: resumedImages } = await app.agents.get(sessionId);
   const readWorkflow = () => resumedWorkflow.execute(sessionId, 'courseware_workflow_get', {}, () => true);
   assert.equal((await readWorkflow()).requiresHumanSelection, true);
+  const setModel = model => post('/api/rpc', { method:'settings.set', params:{defaultSceneMasterModel:model} });
+  assert.deepEqual((await post('/api/scene/master-models', {})).map(item=>item.model), ['draw','scene-master']);
+  await setModel('unpublished');
+  const unavailable = await post('/api/scene', { sessionId, action:'prepare', args }, 400);
+  assert.match(unavailable.error, /unpublished.*不可用/);
+  await setModel('draw');
+  const explicit = await post('/api/scene', { sessionId, action:'prepare', args:{...args, model:'scene-master'} });
+  assert.equal(explicit.intentId, resumed.intentId);
   const replacement = await post('/api/scene', { sessionId, action: 'prepare', args: { ...args, instructions: 'Change to watercolor' } });
+  assert.equal(replacement.model, 'draw');
+  const { intent: draw } = await app.core.call('courseware.sceneImage.get', {sessionId, principalKey:principal.key,intentId:replacement.intentId});
+  assert.deepEqual(draw.request.parameters, { size:'1280x800' });
   assert.notEqual(replacement.intentId, resumed.intentId);
   assert.equal((await readWorkflow()).requiresHumanSelection, false);
   const staleAdoption = await post('/api/scene', { sessionId, action: 'adopt',

@@ -110,6 +110,17 @@ export function Settings({s,tab,onQuit}:{s:Store;tab:string;onQuit:()=>void}) {
     </Section></If>
     <If when={tab==='shortcuts'}><ShortcutSettings s={s}/></If>
     <If when={tab==='agent'}><Section title="模型与服务商" description="密钥保存在独立业务内核，不返回给界面。">
+      <Row title="场景主图模型" description={settings().defaultSceneMasterModel ?? 'scene-master'}>
+        <Action label="更改场景主图模型" onPress={()=>void s.run(async()=>{
+          const models:{model:string;displayName?:string}[]=await request('/api/scene/master-models',{});
+          if(!models.length)throw Error('LLM-HA 当前没有已发布的图片模型');
+          const current=settings().defaultSceneMasterModel ?? 'scene-master';
+          s.edit('场景主图模型',[{id:'model',label:'图片模型',required:true,
+            value:models.some(item=>item.model===current)?current:'',
+            options:models.map(item=>[item.model,item.displayName ? item.displayName+' · '+item.model : item.model])}],
+            async ({model})=>{await rpc('settings.set',{defaultSceneMasterModel:model});await s.reload();});
+        })}/>
+      </Row>
       <ProviderSettings s={s} managedContext={<ManagedContextWindow s={s}/>}/>
 
     </Section></If>

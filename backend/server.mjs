@@ -832,6 +832,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
       if(!proxy.ok)throw Error(proxy.error);
       params={...params,networkProxy:proxy.value};
     }
+    if(method==='settings.set' && params.defaultSceneMasterModel !== undefined &&
+        (typeof params.defaultSceneMasterModel !== 'string' || !/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u.test(params.defaultSceneMasterModel)))
+      throw Error('无效的场景主图模型 ID');
     if(method==='settings.set'&&params.managedContextWindow!==undefined&&(!Number.isSafeInteger(params.managedContextWindow)||params.managedContextWindow<1))throw Error('上下文窗口必须是正整数');
     if(['project.group.update','project.group.create'].includes(method)&&Array.isArray(params.folders)){
       const folders=await Promise.all(params.folders.map(path=>selectedPath(path,pickedFolders)));
@@ -1212,6 +1215,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           }, state.workflow.checkPresentationCounts);
           break;
         }
+        case '/api/scene/master-models':
+          result=(await auth.coursewareMedia.getImageModels()).map(({model,displayName})=>({model,displayName}));
+          break;
         case '/api/scene': {
           const state = await agents.get(input.sessionId);
           if(input.action==='adoptStart'||input.action==='adoptStatus'){

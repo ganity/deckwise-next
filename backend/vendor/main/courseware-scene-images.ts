@@ -8,6 +8,7 @@ import type { DesktopAuthSession } from "./auth-session";
 import type { CoursewareImageQuote, CoursewareImageRequest, CoursewareImageTask } from "./courseware-media";
 import { readSceneCourseDraft } from "./courseware-scene-draft";
 import { readSceneSettingSheet, decodeSceneImageBundle, downloadSceneImageBundle, isSceneImageAsset, readSceneImageAsset, verifySceneImageAsset, sceneDecompositionReference, sceneLocalDecompositionReference, sceneImageForCompiler } from "./courseware-scene-image-assets";
+import { imageOutput, type CanvasImageOptions } from "../../generation-references";
 import type { SceneMasterReview } from "./courseware-scene-master-review";
 import type { VisualMasterPlanner } from "./courseware-visual-master";
 import type { MagicLayersFallback } from "./courseware-magic-layers";
@@ -122,11 +123,11 @@ export class CoursewareSceneImages {
     return plan;
   }
 
-  async models(value: unknown): Promise<{ model: string; supportsReferenceImage?: boolean; layerDecomposition?: boolean }[]> {
+  async models(value: unknown): Promise<{ model: string; supportsReferenceImage?: boolean; layerDecomposition?: boolean; imageOptions?: CanvasImageOptions }[]> {
     const c = this.context(input(value));
-    const [models, layers] = await Promise.all([this.auth.coursewareMedia.getImageModels(), this.auth.coursewareMedia.getLayerModels()]);
+    const [models, layers] = await Promise.all([this.auth.coursewareMedia.getImageModels(undefined, true), this.auth.coursewareMedia.getLayerModels()]);
     c.assertCurrent();
-    return [...models.map(({ model, supportsReferenceImage }) => ({ model, ...(supportsReferenceImage === undefined ? {} : { supportsReferenceImage }) })),
+    return [...models.map(({ model, supportsReferenceImage, imageOptions }) => ({ model, ...(imageOptions ? { imageOptions } : {}), ...(supportsReferenceImage === undefined ? {} : { supportsReferenceImage }) })),
       ...layers.map(({ model }) => ({ model, supportsReferenceImage: true, layerDecomposition: true }))];
   }
 
@@ -258,10 +259,16 @@ export class CoursewareSceneImages {
       throw new Error("请选择本聊天的 1–4 张参考图用于重画插画页");
     const ids: string[] = replacementImageIds !== undefined ? [...new Set(replacementImageIds as string[])] :
       target.kind === "visualMaster" ? page.visualSettingIds ?? [] : [];
-    const preferred = ids.length ? candidates.find(model => model.supportsReferenceImage) : candidates[0];
-    if (ids.length && !preferred) throw new Error("COURSEWARE_SCENE_IMAGE_REFERENCE_UNSUPPORTED");
-    const chosen = payload.model === undefined ? preferred : available.find(m => m.model === payload.model);
-    if (!chosen || (chosen.layerDecomposition && target.kind !== "cleanPlate")) throw new Error("COURSEWARE_SCENE_IMAGE_MODEL_UNAVAILABLE");
+    let requestedModel = payload.model;
+    if (target.kind === "visualMaster" && requestedModel === undefined) {
+      const settings = await c.host.call<{ defaultSceneMasterModel?: string }>("settings.get", {});
+      c.assertCurrent();
+      requestedModel = settings.defaultSceneMasterModel ?? "scene-master";
+    }
+    const chosen = requestedModel === undefined ? candidates[0] : candidates.find(m => m.model === requestedModel);
+    if (!chosen) throw new Error(target.kind === "visualMaster"
+      ? `场景主图模型 ${requestedModel} 当前不可用，请在设置中选择已发布的图片模型。`
+      : "COURSEWARE_SCENE_IMAGE_MODEL_UNAVAILABLE");
     const p = input({ ...payload, model: chosen.model }, ["planSha256", "pageId", "model"]);
     c.assertCurrent();
     const firstVisualPage = plan.pages.find(page => !page.quiz && !page.teaching?.question)!;
@@ -299,7 +306,14 @@ export class CoursewareSceneImages {
       const sheet = await sceneSettingSheet(images, cover);
       referenceInput = { sourceSha256: coverHash, bytesBase64: sheet.bytes.toString("base64"), guide: sheet.instruction };
     }
+    // The journal hashes the provider's parameters before submission.
+    const options = chosen.imageOptions;
+    const dimensions = imageOutput(options, { width: "1280", height: "800" }).parameters;
+    let masterSize: "size" | "providerDefault" | undefined;
+    if (dimensions?.size) masterSize = "size";
+    else if (!dimensions?.image_size && (options || chosen.model !== "scene-master")) masterSize = "providerDefault";
     const request = { ...c.scope,
+      ...(target.kind === "visualMaster" && masterSize ? { masterSize } : {}),
       planSha256: p.planSha256, pageId: p.pageId, model: p.model, target, instructions,
       ...(referenceInput ? { referenceInput } : {}),
       ...(manualSelection ? { manualSelection } : {}),
@@ -354,6 +368,8 @@ export class CoursewareSceneImages {
     const compatible = available.filter(model => !!model.layerDecomposition === (j.intent.request.kind === "image-layers") &&
       (!j.intent.request.referenceImage || model.supportsReferenceImage === true));
     if (!compatible.some(model => model.model === j.intent.request.model)) {
+      if ((j.intent.target?.kind ?? "visualMaster") === "visualMaster")
+        throw new Error(`场景主图模型 ${j.intent.request.model} 当前不可用，请在设置中选择已发布的图片模型后重新准备主图。`);
       const chosen = compatible[0];
       if (!chosen) throw new Error("COURSEWARE_SCENE_IMAGE_MODEL_UNAVAILABLE");
       const previous = j;
