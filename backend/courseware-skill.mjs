@@ -1,7 +1,7 @@
 import {readFile,realpath,stat} from 'node:fs/promises';
-import {resolve,join,relative,isAbsolute} from 'node:path';
+import {resolve,join} from 'node:path';
 import * as domain from './domain.mjs';
-import {root,within} from './core.mjs';
+import {root,within,resolveWorkspaceToolPath} from './core.mjs';
 
 process.env.DECKWISE_PPT_MASTER_SKILL_ROOT??=join(root,'.tools/ppt-master');
 
@@ -46,7 +46,5 @@ export async function readCoursewareFile(workspace,path){
    return {kind:'text',content:await readFile(target,'utf8'),size:info.size};
   }
  }
- if(!workspace)throw Error('先选择项目');
- if(isAbsolute(path)&&!within(workspace,path))throw Error('文件超出当前工作区');
- return domain.readWorkspaceFile(workspace,isAbsolute(path)?relative(workspace,path):path);
+ return domain.previewFile(await resolveWorkspaceToolPath(workspace,path),path);
 }

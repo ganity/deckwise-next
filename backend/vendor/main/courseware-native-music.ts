@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { coursewareMediaRecovery, type CoursewareCanvasMusicView, type CoursewareProject, type CoursewareTeachingView, type MediaCanvasDocument } from "@pi-desktop/shared";
 import { CoursewareCanvasMusic } from "./courseware-canvas-music";
 import { musicRequest, musicRequestHash, type MusicOptions } from "./courseware-music-request";
-import { assertCoursewareRetryable, coursewareRetryIntentId, currentCoursewareAttempts } from "./courseware-retry";
+import { assertCoursewareRetryable, coursewareRetryable, coursewareRetryIntentId, currentCoursewareAttempts, resolveMusicPreparation } from "./courseware-retry";
 import type { DesktopAuthSession } from "./auth-session";
 
 type Host = { call<T>(method: string, params: unknown): Promise<T> };
@@ -19,6 +19,12 @@ const scopeAction = (page: Page, value: string) =>
   page.actions.find(action => ["music_slot", "audio_clip"].includes(String(action.type)) && draftSlot(String(action.id)) === value);
 const slotFromDraft = (draft: string, prefix: string) => draft.slice(prefix.length, -21);
 const freeTrack = (draft: string, prefix: string) => slotFromDraft(draft, prefix) === "music-" + draft.slice(-20);
+const musicSlotKey = (row: CoursewareCanvasMusicView, project: CoursewareProject, page: Page, prefix: string) => {
+  if (row.draft.id.startsWith(prefix)) return slotFromDraft(row.draft.id, prefix);
+  if (row.target?.projectId === project.projectId && row.target.pageId === page.pageId &&
+      row.target.source.sha256 === project.source.sha256 && row.target.prompt === row.draft.prompt)
+    return draftSlot(row.target.actionId);
+};
 const submitted = (row: CoursewareCanvasMusicView) => row.phase === "submitted" || row.phase === "submission-unknown";
 const recoverable = (row: CoursewareCanvasMusicView) => submitted(row) || row.phase === "prepared" && row.intentId.startsWith("retry-");
 
@@ -39,8 +45,10 @@ export class CoursewareNativeMusic {
     for (const [index, page] of view.project.pages.entries()) {
       const prefix = prefixFor(view.project, page);
       const grouped = new Map<string, Job[]>();
-      for (const row of originals.filter(row => row.draft.id.startsWith(prefix))) {
-        const key = slotFromDraft(row.draft.id, prefix), slot = scopeAction(page, key);
+      for (const row of originals) {
+        const key = musicSlotKey(row, view.project, page, prefix);
+        if (key === undefined) continue;
+        const slot = scopeAction(page, key);
         if (slot?.type === "audio_clip" && slot.audioAssetId) continue;
         const job: Job = { kind: "music", intentId: row.intentId, actionId: String(slot?.id ?? key),
           pageNumber: index + 1, sourceSha256: view.project.source.sha256 };
@@ -74,7 +82,8 @@ export class CoursewareNativeMusic {
       principal.assertCurrent();
       return canDispatch() && this.host() === host && this.session() === sessionId;
     };
-    const pageNumber = view.pageNumber, page = view.project.pages[pageNumber - 1];
+    const pageNumber = view.pageNumber;
+    let page = view.project.pages[pageNumber - 1];
     if (view.readOnly || !page || page.pageId !== view.pageId || page.locked) throw new Error("Native music page locked");
     const check = async () => {
       if (!current() || JSON.stringify((await route("open", {}, pageNumber))?.value) !== JSON.stringify(view) || !current())
@@ -117,16 +126,25 @@ export class CoursewareNativeMusic {
       if (!slot && (input.actionId !== undefined || page.actions.some(action => action.type === "music_slot")))
         throw new Error("Music requires its saved slot actionId");
       if (slot?.type === "audio_clip" && slot.audioAssetId) return { saved: true, audioReady: true, state: "retained" };
-      if (slot && slot.prompt !== request.input) throw new Error("Native music prompt changed; use the exact saved prompt");
       const requestHash = musicRequestHash(request).slice(0, 20);
       const key = slot ? draftSlot(String(slot.id)) : "music-" + requestHash;
       const draftId = prefix + key + "." + requestHash;
       const originals = active.filter(value => value.operation === "music" && recoverable(value) &&
-        value.draft.id.startsWith(prefix) && (slot ? slotFromDraft(value.draft.id, prefix) === key : value.draft.id === draftId));
-      if (originals.length > 1 || originals.some(value => value.draft.prompt !== request.input))
-        throw new Error("Original music binding is unresolved; inspect its original intent before another submission");
-      const prepared = originals[0] ?? active.find(value => value.operation === "music" && value.phase === "prepared" && value.draft.id === draftId);
-      if (prepared) row = prepared;
+        (slot ? musicSlotKey(value, view.project, page, prefix) === key : value.draft.id === draftId));
+      if (originals.length > 1) throw new Error("Original music binding is unresolved; inspect its original intent before another submission");
+      const original = originals[0] ?? active.find(value => value.operation === "music" && value.phase === "prepared" && value.draft.id === draftId);
+      const preparation = await resolveMusicPreparation(original, input.replaceFailedIntentId, request,
+        { pageNumber, sourceSha256: view.project.source.sha256, actionId: slot?.id as string | undefined }, intentId => music.status({ sessionId, intentId }));
+      if (preparation.retained) { await check(); return preparation.retained; }
+      const replacing = preparation.successor || (typeof input.replaceFailedIntentId === "string" && original?.intentId === coursewareRetryIntentId(input.replaceFailedIntentId));
+      if (replacing) {
+        const parent = allRows.find(value => value.intentId === input.replaceFailedIntentId);
+        if (!parent || slot?.type !== "music_slot" || !request.input.trim() ||
+            slot.prompt !== parent.draft.prompt && slot.prompt !== request.input) throw new Error("音乐位置已变化，请重新读取该页");
+      } else if (slot && slot.prompt !== (preparation.row?.draft.prompt ?? request.input)) {
+        throw new Error("Native music prompt changed; use the exact saved prompt");
+      }
+      if (preparation.row) row = preparation.row;
       else {
         const canvas = await readCanvas();
         const document = canvas.document ?? { version: 1, projectId: canvasScope.projectId, revision: 0, viewport: { x: 0, y: 0, zoom: 1 }, drafts: [] };
@@ -136,18 +154,29 @@ export class CoursewareNativeMusic {
         const updated = existing ? canvas : await host.call<{ revision: string }>("courseware.mediaCanvas.set", {
           ...canvasScope, expectedRevision: canvas.revision, document: { ...document, revision: document.revision + 1, drafts: [...document.drafts, draft] } });
         await check();
-        row = await music.prepare({ sessionId, intentId: randomUUID(), draftId, expectedRevision: updated.revision,
+        row = await music.prepare({ sessionId, intentId: preparation.successor ?? randomUUID(), draftId, expectedRevision: updated.revision,
           expectedDraftRevision: draft.revision, model: request.model, music: request.music });
+      }
+      if (replacing && slot && (slot.prompt !== request.input || slot.title !== request.music.title)) {
+        await check();
+        const actions = page.actions.map(action => action.id === slot.id ? { ...slot, prompt: request.input, title: request.music.title } : action);
+        const revised = (await route("write", { viewId: view.viewId, expectedTeachingRevision: view.project.teachingRevision, actions }, pageNumber))?.value as CoursewareTeachingView | undefined;
+        if (!revised || revised.pageId !== page.pageId || revised.project.projectId !== view.project.projectId ||
+            !revised.project.pages[pageNumber - 1]?.actions.some(a => a.id === slot.id && a.type === "music_slot" && a.prompt === request.input && a.title === request.music.title))
+          throw new Error("未能核对换词后的音乐位置");
+        view = revised;
+        page = view.project.pages[pageNumber - 1];
       }
     } else {
       const requested = allRows.find(value => value.intentId === input.intentId);
       const original = requested?.operation === "music-export"
         ? allRows.find(value => value.operation === "music" && value.intentId === requested.sourceIntentId && value.draft.id === requested.draft.id) : requested;
-      if (!original || !original.draft.id.startsWith(prefix)) throw new Error("Native music task belongs to another page");
+      if (!original || musicSlotKey(original, view.project, page, prefix) === undefined) throw new Error("Native music task belongs to another page");
       row = original;
       if (requested?.operation === "music-export") retryExport = requested;
     }
-    const key = slotFromDraft(row.draft.id, prefix), slot = scopeAction(page, key);
+    const key = musicSlotKey(row, view.project, page, prefix)!;
+    const slot = scopeAction(page, key);
     actionId = String(slot?.id ?? key);
     if (slot?.type === "audio_clip" && slot.audioAssetId) {
       if (allRows.some(value => value.sourceIntentId === row.intentId && value.asset && slot.audioAssetId === "music-" + value.asset.sha256))
@@ -175,7 +204,7 @@ export class CoursewareNativeMusic {
           await check(); value = await status(value);
         }
         if (generation && ready(value) && !value.candidates.length) value = await status(value);
-      } else value = await status(value);
+      } else if (!prepare || !value.task) value = await status(value);
       while (input.waitForUpdate === true && waits < 10 && !ready(value) && coursewareMediaRecovery({ media: value }) === "pending") {
         waits++; await delay(3000); await check(); value = await status(value);
       }
@@ -187,14 +216,17 @@ export class CoursewareNativeMusic {
       const existing = allRows.find(value => value.intentId === intentId);
       if (existing) return existing;
       const failed = await status(original);
+      if (original.operation === "music-export" && !coursewareRetryable(failed.task) &&
+          allRows.some(previous => coursewareRetryIntentId(previous.intentId) === original.intentId)) return failed;
       assertCoursewareRetryable(failed.task);
       await check();
       if (failed.operation === "music-export")
-        return music.exportPrepare({ sessionId, intentId: row.intentId, exportIntentId: intentId, candidateId: failed.candidateId, model: failed.model });
+        return music.exportPrepare({ sessionId, intentId: row.intentId, exportIntentId: intentId, candidateId: failed.candidateId, model: input.model ?? failed.model });
       const canvas = await readCanvas();
       await check();
       return music.prepare({ sessionId, intentId, draftId: failed.draft.id, expectedRevision: canvas.revision,
-        expectedDraftRevision: failed.draft.revision, model: failed.model, music: failed.music as MusicOptions });
+        expectedDraftRevision: failed.draft.revision, model: input.model ?? failed.model, music: failed.music as MusicOptions,
+        ...(failed.target ? { target: failed.target } : {}) });
     };
     const explicitRetry = input.retryFailed === true;
     const originalExport = retryExport ?? exportsFor(row).find(recoverable);
@@ -209,7 +241,7 @@ export class CoursewareNativeMusic {
     let exported = explicitRetry && originalExport ? await retry(originalExport) : exportsFor(row).find(recoverable) ?? exportsFor(row)[0];
     if (!exported) {
       if (input.adoptOnly === true) return pending(row);
-      const models = await music.models({ sessionId });
+      const models = await music.models({ sessionId }, candidate.candidateId);
       await check();
       if (!models.export.length) throw new Error("No music export model configured");
       exported = await music.exportPrepare({ sessionId, intentId: row.intentId, exportIntentId: randomUUID(),

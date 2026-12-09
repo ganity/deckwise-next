@@ -12,7 +12,7 @@ type ImageAsset = { assetId: string; sha256: string; mime: "image/png" | "image/
 type TaskBase = CoursewareTaskRef & { version: "courseware-media-v1"; model: string;
   state: "queued" | "submitting" | "submission_unknown" | "submitted" | "archiving" | "archive_failed" | "ready" | "failed" | "cancelled";
   feeState: "pending" | "reserved" | "settled" | "released"; reservedPoints: number; maxPoints?: number; actualPoints: number | null;
-  receiptId: string | null; errorCode: string | null; upstreamResponse?: CoursewareUpstreamResponse };
+  receiptId: string | null; errorCode: string | null; errorMessage?: string; upstreamResponse?: CoursewareUpstreamResponse };
 export type MediaTasks = {
   video: TaskBase & { kind: "video"; assetRef: { assetId: string; sha256: string; mime: "video/mp4"; byteLength: number; downloadPath: string; durationMs?: number } | null };
   tts: TaskBase & { kind: "tts"; assetRef: AudioAsset | null };
@@ -86,15 +86,17 @@ export function validReadyMediaFee(value: Record<string, unknown>): boolean {
 }
 
 export function mediaTask<K extends MediaKind>(value: unknown, expected: MediaTaskExpectation, kind: K): MediaTasks[K] {
-  if (!exact(value, ["version", "taskId", "idempotencyKey", "requestHash", "kind", "model", "state", "feeState", "reservedPoints", "actualPoints", "receiptId", "errorCode", "assetRef"], ["upstreamResponse", "maxPoints", "imageUrl"]) ||
+  if (!exact(value, ["version", "taskId", "idempotencyKey", "requestHash", "kind", "model", "state", "feeState", "reservedPoints", "actualPoints", "receiptId", "errorCode", "assetRef"], ["upstreamResponse", "maxPoints", "imageUrl", "errorMessage"]) ||
       value.version !== "courseware-media-v1" || value.kind !== kind || !id(value.model) ||
       !id(value.taskId) || !isCoursewareTaskRef({ taskId: value.taskId, idempotencyKey: value.idempotencyKey, requestHash: value.requestHash }) ||
       value.idempotencyKey !== expected.idempotencyKey || value.requestHash !== expected.requestHash ||
       (expected.taskId !== undefined && value.taskId !== expected.taskId) || (expected.model !== undefined && value.model !== expected.model) ||
       !["queued", "submitting", "submission_unknown", "submitted", "archiving", "archive_failed", "ready", "failed", "cancelled"].includes(String(value.state)) ||
-      !validMediaFee(value, kind === "image" || kind === "image-layers" || kind === "video" || (kind === "tts" && value.taskId.startsWith("gw-")), kind === "music-export") ||
+      !validMediaFee(value, kind === "image" || kind === "image-layers" || kind === "video" || (["tts", "music", "music-export"].includes(kind) && value.taskId.startsWith("gw-")), kind === "music-export") ||
       (value.receiptId !== null && value.receiptId !== `courseware-media:${value.taskId}`) ||
       (value.errorCode !== null && (typeof value.errorCode !== "string" || !/^[A-Z0-9_]{1,128}$/u.test(value.errorCode)))) throw invalid();
+  if (value.errorMessage !== undefined && (!(kind === "music" || kind === "music-export") || value.state !== "failed" ||
+      typeof value.errorMessage !== "string" || [...value.errorMessage].length > 500 || /\p{Cc}/u.test(value.errorMessage))) throw invalid();
   if (value.upstreamResponse !== undefined) {
     const original = value.upstreamResponse;
     if (!["image", "image-layers"].includes(kind) || !exact(original, ["status", "contentType", "requestId", "body", "bodyEncoding", "truncated"]) ||

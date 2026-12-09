@@ -45,6 +45,7 @@ struct Prepare {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum MasterSize {
+    ImageSize,
     Size,
     ProviderDefault,
 }
@@ -106,6 +107,8 @@ struct Operation {
     session_id: String,
     principal_key: String,
     intent_id: String,
+    model: Option<String>,
+    master_size: Option<MasterSize>,
 }
 
 #[derive(Deserialize)]
@@ -548,6 +551,8 @@ pub(super) async fn handle(
     } else {
         None
     };
+    let mut retry_model = None;
+    let mut retry_size = None;
     let (scope, prepare, operation, binding, rejection) = match method {
         "courseware.sceneImage.rebindModel" => {
             let p = rebind
@@ -588,6 +593,13 @@ pub(super) async fn handle(
         | "courseware.sceneImage.begin"
         | "courseware.sceneImage.retry" => {
             let p: Operation = serde_json::from_value(params).map_err(decode)?;
+            retry_model = p.model;
+            retry_size = p.master_size;
+            if retry_model.as_deref().is_some_and(|model| {
+                method != "courseware.sceneImage.retry" || !valid_id(model)
+            }) || retry_size.is_some() && retry_model.is_none() {
+                return Err(invalid("Invalid scene image retry model"));
+            }
             (
                 Scope {
                     session_id: p.session_id,
@@ -745,7 +757,7 @@ pub(super) async fn handle(
             parameters: match p.master_size {
                 Some(MasterSize::Size) => Some(json!({"size":"1280x800"})),
                 Some(MasterSize::ProviderDefault) => None,
-                None => Some(ImageRequest::default_parameters(p.decomposition)),
+                Some(MasterSize::ImageSize) | None => Some(ImageRequest::default_parameters(p.decomposition)),
             },
             reference_images: Vec::new(),
             reference_image: if let Some(id) = &p.reference_intent_id {
@@ -912,6 +924,9 @@ pub(super) async fn handle(
                 "Only a current submitted request without an adopted asset can have a new attempt",
             ));
         }
+        if retry_size.is_some() && !matches!(original.target, Target::VisualMaster {}) {
+            return Err(invalid("Only a scene master retry can change output size"));
+        }
         verify_reference(&intents, original, true)?;
         let retry_id = format!(
             "retry-{}",
@@ -927,8 +942,18 @@ pub(super) async fn handle(
         retry.intent_id = retry_id;
         if retry.request.kind == "image-layers" {
             retry.request.input = prompts::LAYER_PROMPT.to_owned();
-            retry.request_hash = retry.request.hash();
         }
+        if let Some(model) = retry_model {
+            retry.request.model = model;
+        }
+        if let Some(size) = retry_size {
+            retry.request.parameters = match size {
+                MasterSize::Size => Some(json!({"size":"1280x800"})),
+                MasterSize::ProviderDefault => None,
+                MasterSize::ImageSize => Some(ImageRequest::default_parameters(false)),
+            };
+        }
+        retry.request_hash = retry.request.hash();
         retry.idempotency_key = uuid::Uuid::new_v4().to_string();
         retry.phase = Phase::Prepared;
         retry.task_ref = None;

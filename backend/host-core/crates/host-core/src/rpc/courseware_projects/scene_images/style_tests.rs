@@ -118,11 +118,14 @@ async fn explicit_decomposition_retry_uses_maic_prompt_and_keeps_legacy_receipt_
         save(&state, &key, &intents).unwrap();
         legacy
     };
+    let mut operation = f.operation(&legacy);
+    operation["model"] = json!("mxapi-layers-draw-5-5");
     let retry = f
-        .call("courseware.sceneImage.retry", f.operation(&legacy))
+        .call("courseware.sceneImage.retry", operation.clone())
         .await
         .unwrap();
     assert_eq!(retry["intent"]["request"]["input"], prompts::LAYER_PROMPT);
+    assert_eq!(retry["intent"]["request"]["model"], "mxapi-layers-draw-5-5");
     assert_eq!(
         retry["intent"]["request"]["referenceImage"],
         legacy["intent"]["request"]["referenceImage"]
@@ -142,12 +145,14 @@ async fn explicit_decomposition_retry_uses_maic_prompt_and_keeps_legacy_receipt_
         legacy
     );
     f.restart().await;
+    operation["model"] = json!("new-pool-choice");
     assert_eq!(
-        f.call("courseware.sceneImage.retry", f.operation(&legacy))
+        f.call("courseware.sceneImage.retry", operation)
             .await
             .unwrap(),
         retry
     );
+    prepare["model"] = json!("mxapi-layers-draw-5-5");
     assert_eq!(
         f.call("courseware.sceneImage.prepare", prepare)
             .await

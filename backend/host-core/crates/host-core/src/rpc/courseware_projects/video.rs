@@ -51,7 +51,10 @@ pub(super) async fn handle(
         .collect::<Vec<_>>();
     if !params
         .as_object()
-        .is_some_and(|v| v.len() == keys.len() && keys.iter().all(|k| v.contains_key(*k)))
+        .is_some_and(|v| {
+            let optional_model = method == "courseware.video.retry" && v.contains_key("model");
+            v.len() == keys.len() + usize::from(optional_model) && keys.iter().all(|k| v.contains_key(*k))
+        })
     {
         return Err(rpc_err(1002, "Invalid video fields", "INVALID_PARAMS"));
     }
@@ -83,6 +86,7 @@ pub(super) async fn handle(
             &p.project_id,
             &p.principal_key,
             &required(p.intent_id)?,
+            p.model.as_deref(),
         ),
         _ => {
             let intent_id = required(p.intent_id)?;

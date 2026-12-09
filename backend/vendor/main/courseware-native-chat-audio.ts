@@ -169,7 +169,9 @@ export async function nativeChatAudio(name: string, input: Record<string, unknow
             row = await run<Receipt>("tts:status", { intentId }, view);
           }
           if (input.retryFailed === true && !speeches(view).some(action => action.id === row.actionId && action.audioAssetId)) {
-            const retry = await run<Receipt>("tts:prepare", { actionId: row.actionId, model: row.model, voice: row.voice, retryOf: intentId }, view);
+            const model = input.model ?? row.model;
+            const voice = input.voice !== undefined ? input.voice : model === row.model ? row.voice : null;
+            const retry = await run<Receipt>("tts:prepare", { actionId: row.actionId, model, voice, retryOf: intentId }, view);
             row = retry.phase === "prepared" ? await submit(view, retry) : await run<Receipt>("tts:status", { intentId: retry.intentId }, view);
           }
         }

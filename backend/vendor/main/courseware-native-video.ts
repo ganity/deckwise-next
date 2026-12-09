@@ -113,8 +113,11 @@ export class CoursewareNativeVideo {
     if (successor && !existingRetry) {
       const original = intent, task = await findTask(original); await check();
       assertCoursewareRetryable(task);
-      intent = await append({ id: successor, actionId: original.actionId, pageId: original.pageId, request: original.request,
-        durationSeconds: original.durationSeconds, key: randomUUID(), hash: original.hash, phase: "prepared", ref: null });
+      const model = input.model ?? original.request.model;
+      if (typeof model !== "string" || !/^[\w.-]{1,128}$/u.test(model)) throw new Error("Native video retry model unavailable");
+      const request = { ...original.request, model };
+      intent = await append({ id: successor, actionId: original.actionId, pageId: original.pageId, request,
+        durationSeconds: original.durationSeconds, key: randomUUID(), hash: videoRequestHash(request), phase: "prepared", ref: null });
       job.intentId = intent.id;
     }
     if (this.running.has(intent.id)) throw new Error("Native video operation already in progress");

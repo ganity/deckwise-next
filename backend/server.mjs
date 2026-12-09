@@ -9,7 +9,7 @@ import { listInstalledFonts } from './vendor/main/system-fonts.ts';
 import { synthesizeSpeech, transcribeAttachment } from './speech.mjs';
 import { visualLibrary } from './visual-library.mjs';
 import { editorRefinementReference, imageThumbnail, prepareCanvasImageForSlide, prepareGeneratedEditorImage } from './editor-image-pixels.mjs';
-import {inspectPresentation,presentationProject,presentationSlide,PresentationRequests} from './presentation.mjs';
+import {inspectPresentation,presentationSlide,previewProjectPath,PresentationRequests} from './presentation.mjs';
 import {mergeBuiltinSkills} from './courseware-skill.mjs';
 import {pruneDocumentPreviews} from './document-preview.mjs';
 import {openAttachmentOffice} from './attachment-office.mjs';
@@ -715,9 +715,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
     }, upload: bytes => auth.uploadCoursewareDelivery(bytes), request: (action, args) => auth.coursewareDeliveryRequest(action, args),
   });
   agents.previewPresentation=async(id,path)=>{
-    const session=await sessionOf(id);await presentationProject(session.projectPath,path);
+    const session=await sessionOf(id);
     if(officeSession===id&&office)throw Error('请在 Office 中编辑当前课件，不要重新打开旧页面');
-    const checked=await inspectPresentation(domain,session,{},[{text:path}]);
+    const checked=await inspectPresentation(domain,session,{},[],path);
     if(!checked.project?.hasSvg||checked.project.qualityIssue)throw Error(checked.project?.qualityIssue??'尚无可预览页面');
     const planPath=join(session.projectPath,path,'presentation-plan.json');
     const plan=JSON.parse(await readFile(planPath,'utf8'));
@@ -832,9 +832,11 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
       if(!proxy.ok)throw Error(proxy.error);
       params={...params,networkProxy:proxy.value};
     }
-    if(method==='settings.set' && params.defaultSceneMasterModel !== undefined &&
-        (typeof params.defaultSceneMasterModel !== 'string' || !/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u.test(params.defaultSceneMasterModel)))
-      throw Error('无效的场景主图模型 ID');
+    if(method==='settings.set'){
+      for(const model of [params.defaultSceneMasterModel,params.defaultSceneLayerModel])
+        if(model!==undefined && model!=='@pool' && (typeof model!=='string' || !/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u.test(model)))
+          throw Error('无效的场景模型 ID');
+    }
     if(method==='settings.set'&&params.managedContextWindow!==undefined&&(!Number.isSafeInteger(params.managedContextWindow)||params.managedContextWindow<1))throw Error('上下文窗口必须是正整数');
     if(['project.group.update','project.group.create'].includes(method)&&Array.isArray(params.folders)){
       const folders=await Promise.all(params.folders.map(path=>selectedPath(path,pickedFolders)));
@@ -1215,6 +1217,9 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
           }, state.workflow.checkPresentationCounts);
           break;
         }
+        case '/api/scene/layer-models':
+          result=(await auth.coursewareMedia.getLayerModels()).map(({model,displayName})=>({model,displayName}));
+          break;
         case '/api/scene/master-models':
           result=(await auth.coursewareMedia.getImageModels()).map(({model,displayName})=>({model,displayName}));
           break;
@@ -1656,15 +1661,15 @@ export async function startServer({ port = Number(process.env.DECKWISE_NEXT_PORT
             const view=await agents.workflow(input.sessionId),chat=await agents.state(input.sessionId);
             result=await inspectPresentation(domain,session,view.task,chat.entries);break;
           }
-          await presentationProject(session.projectPath,input.path);
+          const projectPath=await previewProjectPath(session.projectPath,input.path);
           if(input.action==='open'){
-            if(input.slide!==undefined)await presentationSlide(session.projectPath,input.path,input.slide);
-            const query=new URLSearchParams({session:session.id,path:input.path,theme:input.theme==='dark'?'dark':'light'});
+            if(input.slide!==undefined)await presentationSlide(session.projectPath,projectPath,input.slide);
+            const query=new URLSearchParams({session:session.id,path:projectPath,theme:input.theme==='dark'?'dark':'light'});
             if(input.slide)query.set('slide',input.slide);
-            result={...await pptPreview.open(session.projectPath,input.path),url:`http://127.0.0.1:${boundPort}/presentation.html?${query}`,nativeWebview};
+            result={...await pptPreview.open(session.projectPath,projectPath),url:`http://127.0.0.1:${boundPort}/presentation.html?${query}`,nativeWebview};
           }
-          else if(input.action==='status')result=await presentationRequests.status(session.projectPath,input.path);
-          else if(input.action==='request')result=await presentationRequests.request(session,input.path,{route:input.route,method:input.method,body:input.body});
+          else if(input.action==='status')result=await presentationRequests.status(session.projectPath,projectPath);
+          else if(input.action==='request')result=await presentationRequests.request(session,projectPath,{route:input.route,method:input.method,body:input.body});
           else throw Error('未知课件预览操作');
           break;
         }

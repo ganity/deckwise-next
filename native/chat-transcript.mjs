@@ -1,5 +1,14 @@
 import {buildTranscriptEntries,assistantTurnContent,assistantTurnUsage,assistantTurnResponseDuration,assistantTurnResponseOutputTokens,assistantTurnResponseOutputIsEstimated,isTurnThinking,visibleProcessSteps,hasFailedProcessTool,resolveThinkingDisplayMode,turnProcessTiming} from './origin/transcript.js';
 
+function musicFailure(step) {
+ if (step.entry.role !== 'toolResult' || !['courseware_media_prepare','courseware_media_refresh'].includes(step.entry.toolName)) return;
+ try {
+  const {media} = JSON.parse(step.result);
+  if (['music','music-export'].includes(media?.operation) && media.task?.state === 'failed' && typeof media.task.errorMessage === 'string')
+   return media.task.errorMessage;
+ } catch { /* Older tool results can contain plain text. */ }
+}
+
 // Adapt transport fragments to the original turn projection without changing the durable transcript.
 export function buildChatTranscript(entries,{busy=false,thinkingDisplayMode,confirmedSaveId}={}){
  const mode=resolveThinkingDisplayMode(thinkingDisplayMode),results=new Map(),awaiting=new Map(),matched=new Set();
@@ -39,6 +48,6 @@ export function buildChatTranscript(entries,{busy=false,thinkingDisplayMode,conf
   const unique=[...new Map(all.map(message=>[message.id,message])).values()];
   const metadata={parts:unique.map(message=>({kind:'message',message}))};
   const steps=process.flatMap(activity);
-  return {kind:'assistant-turn',id:'turn:'+anchor,process:steps,responses:responses.map(part=>part.message.source),content:assistantTurnContent(entry),actionId:[...unique].reverse().find(message=>message.content.trim())?.id,modelId:[...unique].reverse().find(message=>message.source.modelId)?.source.modelId,usage:assistantTurnUsage(metadata),durationMs:assistantTurnResponseDuration(metadata),responseOutputTokens:assistantTurnResponseOutputTokens(metadata),responseOutputEstimated:assistantTurnResponseOutputIsEstimated(metadata),...timing,active,thinking:isTurnThinking(entry.parts,active),failed:hasFailedProcessTool(process),awaitingConfirmation:steps.some(step=>step.status==='awaitingConfirmation'),steps:visibleProcessSteps(process,mode,active),mode};
+  return {kind:'assistant-turn',id:'turn:'+anchor,process:steps,musicFailures:[...new Set(steps.map(musicFailure).filter(Boolean))],responses:responses.map(part=>part.message.source),content:assistantTurnContent(entry),actionId:[...unique].reverse().find(message=>message.content.trim())?.id,modelId:[...unique].reverse().find(message=>message.source.modelId)?.source.modelId,usage:assistantTurnUsage(metadata),durationMs:assistantTurnResponseDuration(metadata),responseOutputTokens:assistantTurnResponseOutputTokens(metadata),responseOutputEstimated:assistantTurnResponseOutputIsEstimated(metadata),...timing,active,thinking:isTurnThinking(entry.parts,active),failed:hasFailedProcessTool(process),awaitingConfirmation:steps.some(step=>step.status==='awaitingConfirmation'),steps:visibleProcessSteps(process,mode,active),mode};
  });
 }

@@ -792,15 +792,27 @@ test('Host shell approval, refusal, cancellation, timeout and readonly modes sta
 
 test('Plan and Goal modes can search the workspace without enabling Bash',async t=>{
  const{app,directory,session,state,tool}=await setup(t);
- await writeFile(join(directory,'lesson.md'),'课件主题');
+ const lesson=join(directory,'第 1 课.md');
+ await writeFile(lesson,'课件主题');
+ const call=app.core.call.bind(app.core);
+ app.core.call=(name,args)=>name==='commandShells.list'
+  ? Promise.resolve({effective:{id:'windows-powershell',label:'Windows PowerShell',dialect:'powershell',available:true}})
+  : call(name,args);
+ await state.refreshExtensions();
+ const watch=await state.conversation.watch(context);
+ try{assert.match(watch.value.docs['pi.agent'].instructions,/当前 Shell 是 Windows PowerShell.*Get-Content -LiteralPath/);}
+ finally{await watch.stop();app.core.call=call;}
  const plugin={fullName:'plugin_fixture_inspect',description:'Inspect lesson metadata',planSafeActions:['inspect'],
   schema:{type:'object',properties:{action:{enum:['inspect','replace']}},required:['action']},execute:async(args,ctx)=>({action:args.action,mode:ctx.mode})};
  app.agents.plugins.tools=()=>[plugin];
  for(const mode of ['plan','goal']){
   const configured=await app.core.call('session.configure',{id:session.id,mode});await state.configure(configured.session);await state.refreshExtensions();
-  assert.match((await tool('Glob').execute({pattern:'*.md'})).output[0].text,/lesson\.md/);
-  assert.match((await tool('Grep').execute({path:'lesson.md',pattern:'课件'})).output[0].text,/课件主题/);
-  await assert.rejects(()=>tool('Glob').execute({path:'..',pattern:'*'}),/工作区/);
+  assert.match((await tool('Glob').execute({path:directory,pattern:'*.md'})).output[0].text,/第 1 课\.md/);
+  assert.match((await tool('Grep').execute({path:lesson,pattern:'课件'})).output[0].text,/课件主题/);
+  assert.match((await tool('Read').execute({path:lesson})).output[0].text,/课件主题/);
+  await assert.rejects(()=>tool('Glob').execute({path:'..',pattern:'*'}),/超出当前工作区/);
+  await assert.rejects(()=>tool('Grep').execute({path:'缺少的课件.md',pattern:'课件'}),/找不到路径.*缺少的课件\.md/);
+  await assert.rejects(()=>tool('Read').execute({path:'缺少的课件.md'}),/找不到路径.*缺少的课件\.md/);
   assert.deepEqual(JSON.parse((await tool(plugin.fullName).execute({action:'inspect'})).output[0].text),{action:'inspect',mode});
   await assert.rejects(()=>tool(plugin.fullName).execute({action:'replace'}),/禁止执行/);
   await assert.rejects(()=>tool('Bash').execute({command:'touch planning-write.txt'}));

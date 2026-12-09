@@ -19,12 +19,28 @@ function createPptProjectInspector(api) {
       return null;
     }
   }
+  function projectFromPath(path) {
+    if (typeof path !== "string") return null;
+    const match = /(?:^|[\\/])\.deckwise-ppt[\\/]projects[\\/]([^\\/\r\n]+)(?:[\\/]|$)/u.exec(path);
+    const name = match?.[1];
+    return name && name !== "." && name !== ".." ? `.deckwise-ppt/projects/${name}` : null;
+  }
   function referencedProject(messages, sourcePath) {
-    const saved = sourcePath?.match(/\.deckwise-ppt[\\/]projects[\\/]([^\\/\s"'`]+)/);
-    if (saved?.[1]) return `.deckwise-ppt/projects/${saved[1]}`;
+    const saved = projectFromPath(sourcePath);
+    if (saved) return saved;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index];
       if (!message) continue;
+      let result = message.toolResult;
+      if (typeof result === "string") {
+        try { result = JSON.parse(result); } catch {}
+      }
+      for (const fields of [result, ...(message.toolArgs ?? [])]) {
+        for (const key of ["projectPath", "planPath", "path", "file_path", "filePath", "sourcePath", "pptxPath"]) {
+          const project = projectFromPath(fields?.[key]);
+          if (project) return project;
+        }
+      }
       const text = [message.content, message.toolArgs, message.toolResult].map((value) => {
         if (typeof value === "string") return value;
         try {

@@ -131,13 +131,22 @@ export class CoursewareSceneImages {
       ...layers.map(({ model }) => ({ model, supportsReferenceImage: true, layerDecomposition: true }))];
   }
 
+  private async configuredModel(c: ReturnType<CoursewareSceneImages["context"]>, planSha256: string,
+    pageId: string, target: "visualMaster" | "cleanPlate", candidates: { model: string }[]): Promise<string | undefined> {
+    const settings = await c.host.call<{ defaultSceneMasterModel?: string; defaultSceneLayerModel?: string }>("settings.get", {});
+    c.assertCurrent();
+    const model = target === "visualMaster" ? settings.defaultSceneMasterModel ?? "scene-master"
+      : settings.defaultSceneLayerModel ?? (candidates.find(m => m.model === "scene-layers") ?? candidates[0])?.model;
+    if (model !== "@pool") return model;
+    const key = createHash("sha256").update(JSON.stringify([c.scope.sessionId, planSha256, pageId, target])).digest("hex");
+    const alias = await this.auth.coursewareMedia.resolveScenePool(target === "visualMaster" ? "image" : "image-layers", key);
+    c.assertCurrent();
+    return alias;
+  }
+
   private async reference(c: ReturnType<CoursewareSceneImages["context"]>, j: Journal): Promise<Journal | null> {
     const ref = j.intent.sourceReferenceImage ?? j.intent.request.referenceImage;
     if (!ref) return null;
-    const models = await (j.intent.request.kind === "image-layers" ? this.auth.coursewareMedia.getLayerModels() : this.auth.coursewareMedia.getImageModels());
-    c.assertCurrent();
-    if (!models.some(model => model.model === j.intent.request.model && model.supportsReferenceImage === true))
-      throw new Error("COURSEWARE_SCENE_IMAGE_REFERENCE_UNSUPPORTED");
     if (j.intent.settingSheet && !j.intent.referenceIntentId) return null;
     const { intents } = await c.host.call<{ intents: Journal[] }>("courseware.sceneImage.list", {
       sessionId: c.scope.sessionId, principalKey: c.scope.principalKey });
@@ -259,12 +268,8 @@ export class CoursewareSceneImages {
       throw new Error("请选择本聊天的 1–4 张参考图用于重画插画页");
     const ids: string[] = replacementImageIds !== undefined ? [...new Set(replacementImageIds as string[])] :
       target.kind === "visualMaster" ? page.visualSettingIds ?? [] : [];
-    let requestedModel = payload.model;
-    if (target.kind === "visualMaster" && requestedModel === undefined) {
-      const settings = await c.host.call<{ defaultSceneMasterModel?: string }>("settings.get", {});
-      c.assertCurrent();
-      requestedModel = settings.defaultSceneMasterModel ?? "scene-master";
-    }
+    const requestedModel = payload.model === undefined && (target.kind === "visualMaster" || target.kind === "cleanPlate")
+      ? await this.configuredModel(c, plan.sha256, page.pageId, target.kind, candidates) : payload.model;
     const chosen = requestedModel === undefined ? candidates[0] : candidates.find(m => m.model === requestedModel);
     if (!chosen) throw new Error(target.kind === "visualMaster"
       ? `场景主图模型 ${requestedModel} 当前不可用，请在设置中选择已发布的图片模型。`
@@ -297,8 +302,13 @@ export class CoursewareSceneImages {
       const reference = checked(archived, referenceIntentId);
       if (!reference.current || !(reference.intent.selected || chosen.layerDecomposition && masterReviewed(reference)) || !reference.intent.asset) throw new Error("COURSEWARE_SCENE_IMAGE_REFERENCE_CHANGED");
       const bytes = await readSceneImageAsset(archived.path, reference.intent.asset, { kind: "visualMaster" });
-      if (chosen.layerDecomposition) referenceInput = { sourceSha256: reference.intent.asset.sha256, bytesBase64: (await sceneDecompositionReference(bytes, reference.intent.asset)).toString("base64") };
-      else { cover = bytes; coverHash = reference.intent.asset.sha256; }
+      if (chosen.layerDecomposition) {
+        // Without a replacement, Host submits the archived master byte for byte.
+        if (bytes.length > 8 * 1024 * 1024) {
+          referenceInput = { sourceSha256: reference.intent.asset.sha256,
+            bytesBase64: (await sceneDecompositionReference(bytes, reference.intent.asset)).toString("base64") };
+        }
+      } else { cover = bytes; coverHash = reference.intent.asset.sha256; }
       c.assertCurrent();
     }
     if (ids.length) {
@@ -366,10 +376,11 @@ export class CoursewareSceneImages {
     const available = await this.models({ sessionId: p.sessionId });
     c.assertCurrent();
     const compatible = available.filter(model => !!model.layerDecomposition === (j.intent.request.kind === "image-layers") &&
-      (!j.intent.request.referenceImage || model.supportsReferenceImage === true));
+      (!(j.intent.request.referenceImage || j.intent.request.referenceImages?.length) || model.supportsReferenceImage === true));
     if (!compatible.some(model => model.model === j.intent.request.model)) {
       if ((j.intent.target?.kind ?? "visualMaster") === "visualMaster")
         throw new Error(`场景主图模型 ${j.intent.request.model} 当前不可用，请在设置中选择已发布的图片模型后重新准备主图。`);
+      if (j.intent.request.kind === "image-layers") throw new Error(`分层模型 ${j.intent.request.model} 已下架，请重新准备分层任务。`);
       const chosen = compatible[0];
       if (!chosen) throw new Error("COURSEWARE_SCENE_IMAGE_MODEL_UNAVAILABLE");
       const previous = j;
@@ -486,19 +497,40 @@ export class CoursewareSceneImages {
   }
 
   async retry(value: unknown): Promise<CoursewareSceneImageView> {
-    const p = input(value, ["intentId"]), c = this.context(p);
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("COURSEWARE_SCENE_IMAGE_INVALID_REQUEST");
+    const { model: modelOverride, ...scope } = value as Record<string, unknown>;
+    if (modelOverride !== undefined && !id(modelOverride)) throw new Error("COURSEWARE_SCENE_IMAGE_INVALID_REQUEST");
+    const p = input(scope, ["intentId"]), c = this.context(p);
     const original = checked(await c.host.call<Journal>("courseware.sceneImage.get", c.scope), p.intentId);
     if (!original.current || original.intent.asset || original.intent.selected) throw new Error("COURSEWARE_SCENE_IMAGE_PLAN_CHANGED");
     await this.approved(c.host, p.sessionId, original.intent.planSha256);
-    await this.reference(c, original);
+    const decomposition = original.intent.request.kind === "image-layers";
+    if (!decomposition) await this.reference(c, original);
     const receipt = await this.read(c, original);
     assertCoursewareRetryable(receipt.task);
+    const master = original.intent.target?.kind === "visualMaster" || original.intent.target === undefined;
+    const requiresReference = !!original.intent.referenceIntentId || !!original.intent.request.referenceImage ||
+      !!original.intent.request.referenceImages?.length;
+    const candidates = decomposition ? (await this.auth.coursewareMedia.getLayerModels()).filter(m => m.supportsReferenceImage)
+      : (await this.auth.coursewareMedia.getImageModels(undefined, true)).filter(m => !requiresReference || m.supportsReferenceImage);
     c.assertCurrent();
-    const retried = checked(await c.host.call<Journal>("courseware.sceneImage.retry", c.scope), coursewareRetryIntentId(p.intentId));
-    // Host rebuilds legacy decomposition instructions with the current MAIC prompt.
-    const expectedRequest = original.intent.request.kind === "image-layers"
-      ? { ...original.intent.request, input: retried.intent.request.input } : original.intent.request;
-    if (original.intent.request.kind !== "image-layers" && retried.intent.requestHash !== original.intent.requestHash ||
+    const model = modelOverride ?? (decomposition || master
+      ? await this.configuredModel(c, original.intent.planSha256, original.intent.pageId, decomposition ? "cleanPlate" : "visualMaster", candidates)
+      : original.intent.request.model);
+    const chosen = candidates.find(candidate => candidate.model === model);
+    if (!chosen) throw new Error(`图片模型 ${model ?? ""} 当前不可用或不支持此任务所需的参考图。`);
+    const dimensions = master && model !== original.intent.request.model
+      ? imageOutput(chosen.imageOptions, { width: "1280", height: "800" }).parameters : undefined;
+    const masterSize = master && model !== original.intent.request.model
+      ? dimensions?.size ? "size" : dimensions?.image_size ? "imageSize" : "providerDefault" : undefined;
+    c.assertCurrent();
+    const retried = checked(await c.host.call<Journal>("courseware.sceneImage.retry", {
+      ...c.scope, model, ...(masterSize === undefined ? {} : { masterSize }),
+    }), coursewareRetryIntentId(p.intentId));
+    const expectedRequest = { ...original.intent.request, model: retried.intent.request.model,
+      ...(decomposition ? { input: retried.intent.request.input } : {}),
+      ...(master ? { parameters: retried.intent.request.parameters } : {}) };
+    if (!candidates.some(candidate => candidate.model === retried.intent.request.model) ||
         JSON.stringify(retried.intent.request) !== JSON.stringify(expectedRequest) ||
         retried.intent.planSha256 !== original.intent.planSha256 || retried.intent.pageId !== original.intent.pageId ||
         retried.intent.referenceIntentId !== original.intent.referenceIntentId || JSON.stringify(retried.intent.target) !== JSON.stringify(original.intent.target) ||

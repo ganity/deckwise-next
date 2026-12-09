@@ -407,6 +407,28 @@ test('default model can be searched and saved from the managed catalog',async()=
  await app.press('label:更新模型目录');await app.waitFor('text:模型目录已更新');
 });
 
+test('scene model settings save independent pool and MXAPI choices',async()=>{
+ let settings:any={...bootstrap.settings};
+ const app=await open('./App.tsx',{width:1200,height:800,network:{
+  [base+'/api/bootstrap']:()=>({body:{...bootstrap,settings}}),
+  ['POST '+base+'/api/scene/master-models']:{body:[{model:'scene-master'}]},
+  ['POST '+base+'/api/scene/layer-models']:{body:[{model:'scene-layers'},{model:'mxapi-layers-draw-5-5'}]},
+  ['POST '+base+'/api/rpc']:request=>{
+   const {method,params}=JSON.parse(request.body??'{}');
+   if(method==='settings.set')settings={...settings,...params};
+   return {body:{}};
+  },
+ }});
+ await app.waitFor('label:设置');await app.press('label:设置');await app.press('label:模型与服务商');
+ for(const [title,option] of [['场景主图模型','按 llm-ha 模型池权重分配'],['图片分层模型','mxapi-layers-draw-5-5']]){
+  await app.press('label:更改'+title);await app.waitFor('label:保存');await app.press('label:'+title);
+  await app.press('text:'+option);await app.press('label:保存');await app.waitFor('label:保存',{state:'gone'});
+  await app.waitFor('text:'+option);
+ }
+ expect(settings.defaultSceneMasterModel).toBe('@pool');
+ expect(settings.defaultSceneLayerModel).toBe('mxapi-layers-draw-5-5');
+});
+
 test('managed context window rejects invalid input and saves a valid setting',async()=>{
  let settings:any={...bootstrap.settings},saved:any;
  const app=await open('./App.tsx',{width:1200,height:800,network:{

@@ -7,9 +7,19 @@ function speechId(operationId,index) {
   return 'speech-'+progressHash([operationId,index]).slice(0,32);
 }
 
-export function editTeachingPage(page, objects, edit) {
+export function editTeachingPage(page, objects, edit, music) {
   const actions = structuredClone(page.actions);
   if (page.locked) throw Error('页面已锁定');
+  if (edit.kind === 'musicSlot') {
+    if (!music) throw Error('当前页的已批准教学要求没有音乐');
+    if (actions.some(action => ['music_slot', 'audio_clip'].includes(action.type))) return actions;
+    const firstSpeech = actions.findIndex(action => action.type === 'speech');
+    actions.splice(firstSpeech < 0 ? actions.length : firstSpeech + 1, 0, {
+      id: 'music-'+progressHash(page.pageId).slice(0,32), type: 'music_slot',
+      title: music.purpose.trim().slice(0,100).replace(/[\uD800-\uDBFF]$/u,''), prompt: music.prompt,
+    });
+    return actions;
+  }
   if (edit.kind === 'adoptScript') {
     if (!Array.isArray(edit.segments)||!edit.segments.length||edit.segments.length>1000||
         edit.segments.some(text=>typeof text!=='string'||!text.trim()||text.length>4000||text.includes('\0')))
@@ -114,6 +124,12 @@ export async function applyTeachingEdit(args, current, write, journal) {
     return {...facts,...binding,pageToken,pageCount:project.pages?.length,pageNumber:args.pageNumber,draftContextHash:progressHash(facts)};
   }
   const receipt = {saved:true,projectId:project.projectId,operationId:args.operationId,pageId:binding.pageId,pageNumber:args.pageNumber};
+  const verifyMusicSlot = savedPage => {
+    if (args.kind !== 'musicSlot') return;
+    const slot = savedPage?.actions.find(action => action.type === 'music_slot');
+    if (slot) receipt.musicSlot = slot;
+    else if (!savedPage?.actions.some(action => action.type === 'audio_clip')) throw Error('保存后未找到目标页的音乐位置');
+  };
   const cueEdit = args.kind === 'cue' || args.kind === 'addCue';
   const cueContinuation = token => !cueEdit ? {} : token
     ? {pageToken:token,next:'For another effect on this page, use this returned pageToken and a new operationId. Wait for each save before submitting the next edit.'}
@@ -130,6 +146,7 @@ export async function applyTeachingEdit(args, current, write, journal) {
   const prior = journal?.read(key);
   if (prior?.result) return prior.result;
   if (prior?.actionsHash === progressHash(page.actions)) {
+    verifyMusicSlot(page);
     const result={...receipt,...binding,...cueContinuation(pageToken)};
     journal.finish(key,result);
     return result;
@@ -149,7 +166,7 @@ export async function applyTeachingEdit(args, current, write, journal) {
   const undo = current.progress && args.kind==='undoScript' && current.progress.readReviewed(
     current.sessionId,project.projectId,page.pageId,'adopted-chat-script',progressHash(page.actions));
   if(args.kind==='undoScript'&&!undo)throw Error('讲稿已改变或没有可撤销的采用记录');
-  const actions = undo ? JSON.parse(undo) : editTeachingPage(page,objects,args);
+  const actions = undo ? JSON.parse(undo) : editTeachingPage(page,objects,args,current.music);
   journal?.prepare(key,progressHash(actions),args.kind === 'sentence' ? prior?.actionsHash : undefined);
   const changed = !isDeepStrictEqual(actions,page.actions);
   if(changed&&args.kind==='adoptScript')current.progress?.saveReviewed(current.sessionId,project.projectId,page.pageId,
@@ -157,6 +174,7 @@ export async function applyTeachingEdit(args, current, write, journal) {
   const saved = changed ? await write(actions) : {project,objects};
   const savedProject = saved.project;
   const savedPage = changed ? savedProject.pages?.[args.pageNumber-1] : page;
+  verifyMusicSlot(savedPage);
   const savedToken = cueEdit && savedProject.projectId === project.projectId && savedPage?.pageId === page.pageId &&
     isDeepStrictEqual(savedPage.actions,actions) && isDeepStrictEqual(objectBindings(saved.objects),objectBindings(objects))
     ? tokenForPage(savedProject,savedPage,saved.objects) : undefined;

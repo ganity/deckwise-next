@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { COURSEWARE_MAX_MEDIA_ASSET_BYTES, type CoursewareTaskRef } from "@pi-desktop/shared";
 import { mediaQuote, mediaTask, taskRef, type MediaQuote, type MediaTasks } from "./courseware-media-contracts";
-import { CoursewareLocalMedia } from "./courseware-local-media";
+import { CoursewareLocalMedia, musicGatewayPath } from "./courseware-local-media";
 import { CoursewareMediaTransport, mediaEnvelope, mediaSubmissionPath, type CoursewareMediaOptions } from "./courseware-media-transport";
 import { assertMusicMp3, musicCandidateId, musicCandidates, musicRequest, musicRequestHash,
   type MusicOperation, type MusicRequest, type MusicExportRequest } from "./courseware-music-request";
@@ -15,8 +15,19 @@ function operation(value: unknown): asserts value is MusicOperation {
 export class CoursewareMusicMediaClient extends CoursewareMediaTransport {
   private readonly local: CoursewareLocalMedia | null;
   constructor(options: CoursewareMediaOptions) { super(options); this.local = options.relayJournal ? new CoursewareLocalMedia(options) : null; }
-  async models(kind: MusicOperation, signal?: AbortSignal): Promise<Array<{ model: string }>> {
+  get usesGateway() { return !!this.options.imageBaseUrl && !!this.local; }
+
+  async models(kind: MusicOperation, signal?: AbortSignal, candidateId?: string, projectId?: string): Promise<Array<{ model: string }>> {
     operation(kind);
+    if (this.usesGateway && !await this.local!.legacyCandidate(candidateId)) {
+      const catalog = await this.gatewayJson(musicGatewayPath(projectId) + "/models", this.principal(), signal);
+      if (!catalog || typeof catalog !== "object") throw new Error("COURSEWARE_MEDIA_INVALID_RESPONSE");
+      const models = Reflect.get(catalog, kind === "music" ? "generation" : "downloadFormats");
+      if (!Array.isArray(models) || models.length > 100 || models.some(model => !id(model)) ||
+          new Set(models).size !== models.length || kind === "music-export" && Reflect.get(catalog, "supplierCostFen") !== 5)
+        throw new Error("COURSEWARE_MEDIA_INVALID_RESPONSE");
+      return models.filter(model => kind === "music" || model === "mp3").map(model => ({ model }));
+    }
     const result = await this.json(`/courseware/media/models?kind=${kind}`, this.principal(), signal);
     if (!Array.isArray(result) || result.length > 100 || result.some(v => !v || typeof v !== "object" ||
         Object.keys(v).sort().join(",") !== "model,providerDefaultVoice,voices" || !id(v.model) ||
@@ -25,14 +36,22 @@ export class CoursewareMusicMediaClient extends CoursewareMediaTransport {
     return result.map(v => ({ model: v.model }));
   }
 
-  async quote<K extends MusicOperation>(model: string, kind: K, signal?: AbortSignal): Promise<MediaQuote<K>> {
+  async quote<K extends MusicOperation>(model: string, kind: K, signal?: AbortSignal, candidateId?: string, projectId?: string): Promise<MediaQuote<K>> {
     operation(kind);
     if (!id(model)) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
+    if (this.usesGateway && !await this.local!.legacyCandidate(candidateId)) {
+      const offer = await this.gatewayJson(musicGatewayPath(projectId) + "/quote", this.principal(), signal, {
+        method: "POST", body: JSON.stringify({ operation: kind === "music" ? "generate" : "download", model }),
+      });
+      if (!offer || typeof offer !== "object" || Reflect.get(offer, "kind") !== (kind === "music" ? "music" : "music-download"))
+        throw new Error("COURSEWARE_MEDIA_INVALID_RESPONSE");
+      return mediaQuote({ ...offer, kind }, model, kind);
+    }
     return mediaQuote(await this.json(`/courseware/media/models/${model}/quote?kind=${kind}`, this.principal(), signal), model, kind);
   }
 
   async submitConfirmed(key: string, input: MusicRequest | MusicExportRequest, quote: MediaQuote<MusicOperation>,
-    signal?: AbortSignal, projectId?: string, check?: () => void | Promise<void>, admit?: () => Promise<string | undefined>): Promise<MediaTasks[MusicOperation]> {
+    signal?: AbortSignal, projectId?: string, check?: () => void | Promise<void>, admit?: () => Promise<string | undefined>, retryRef?: CoursewareTaskRef): Promise<MediaTasks[MusicOperation]> {
     if (typeof key !== "string" || !/^[A-Za-z0-9._-]{1,96}$/u.test(key)) throw new Error("COURSEWARE_MEDIA_INVALID_KEY");
     const body = musicRequest(input), confirmed = mediaQuote(quote, body.model, body.kind);
     if (body.input.length > confirmed.maxChars) throw new Error("COURSEWARE_MEDIA_INVALID_REQUEST");
@@ -53,7 +72,7 @@ export class CoursewareMusicMediaClient extends CoursewareMediaTransport {
       if (admit) projectId = await admit();
       this.assertPrincipal(principal);
       const path = mediaSubmissionPath(projectId, true);
-      if (this.local) return this.local.submit(key, body, ref.requestHash, confirmed, signal, projectId);
+      if (this.local) return this.local.submit(key, body, ref.requestHash, confirmed, signal, projectId, retryRef);
       const result = await this.json(path, principal, signal, {
         method: "POST", headers: { "Idempotency-Key": key }, body: JSON.stringify({ request: body,
           confirmation: { priceVersion: confirmed.priceVersion, maxPoints: confirmed.maxPoints, quoteToken: confirmed.quoteToken } }),

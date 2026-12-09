@@ -16,7 +16,8 @@ type ActivityLabel=Extract<keyof typeof t,`activity_${string}`>;
 
 export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:CoursewareWorkflowView['compilation'];continuing:boolean;onContinue:()=>void}) {
   const rows=signal<any[]>([]),focusedPage=signal(props.plan.pages[0]?.pageId),focusedIntent=signal<string|null>(null),preview=signal<{intentId:string;sha256:string;dataUrl:string}|null>(null),previewLoaded=signal(false),busy=signal(false),autoBusy=signal(false),listError=signal(''),previewError=signal(''),statusErrors=signal<Record<string,string>>({});let previewRequest=0;
-  const blocked=()=>busy()||autoBusy()||!!props.s.runningSessions()[props.id]||props.s.sessionId()!==props.id;
+  const reviewingCover=()=>props.s.reviewingCovers().includes(props.id);
+  const blocked=()=>reviewingCover()||busy()||autoBusy()||!!props.s.runningSessions()[props.id]||props.s.sessionId()!==props.id;
   const pagesOpen=signal<boolean|null>(null),detailsOpen=signal<boolean|null>(null);
   const width=signal(0),canvasSize=signal({width:0,height:0});
   const narrow=()=>width()>0&&width()<540;
@@ -141,6 +142,8 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
   };
   const adopt=async(row:any)=>{
     if(blocked())return;busy.set(true);actionError.set('');
+    const cover=isCover(row)&&!row.manualSelection;
+    if(cover)props.s.reviewingCovers.set([...props.s.reviewingCovers(),props.id]);
     try {
       if(isCover(row)&&!row.manualSelection&&reviewedCover()?.intentId!==row.intentId)throw Error('请先查看当前封面图片');
       const previous=rows().find(peer=>peer.current&&peer.selected&&peer.pageId===row.pageId&&JSON.stringify(peer.target)===JSON.stringify(row.target));
@@ -155,8 +158,14 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
         try{await request('/api/chat/input',{sessionId:props.id,text:labels.coursewareWorkflow.stylePrompt,requestId:crypto.randomUUID()});}
         catch(error){throw Error('画风已确认，继续任务失败；请使用“继续生成”恢复。'+(error instanceof Error?error.message:String(error)));}
       }
-    }catch(error){if(!disposed)actionError.set(error instanceof Error?error.message:String(error));}
-    finally{if(!disposed)busy.set(false);}
+    }catch(error){
+      const message=error instanceof Error?error.message:String(error);
+      if(!disposed)actionError.set(message);
+      if(cover)props.s.showToast(message,'error');
+    }finally{
+      if(cover)props.s.reviewingCovers.set(props.s.reviewingCovers().filter(id=>id!==props.id));
+      if(!disposed)busy.set(false);
+    }
   };
   const background=signal<any>(null);
   let backgroundRevision=0;
@@ -192,7 +201,7 @@ export function SceneAssets(props:{s:Store;id:string;plan:any;compilation?:Cours
       <Action label="采用本页候选图" primary disabled={blocked()} onPress={()=>void adopt(focused())}/>
     </If>
     <If when={!!reviewedCover()&&!focused()?.manualSelection}>
-      <Action label={t.confirmStyle} primary disabled={blocked()||props.continuing} onPress={()=>{const row=reviewedCover();if(row)void adopt(row);}}/>
+      <Action label={reviewingCover()?'正在核对封面…':t.confirmStyle} primary disabled={blocked()||props.continuing} onPress={()=>{const row=reviewedCover();if(row)void adopt(row);}}/>
       <Text class="text-xs text-muted-foreground">{t.styleInstruction}</Text>
       <Input accessibilityLabel={t.styleInstruction} value={styleInstruction()} onChange={event=>styleInstruction.set(event.value)}
         multiline submitBehavior="newline" maxLength={2000} disabled={blocked()} class={`h-14 rounded-md px-2 py-1 text-xs text-foreground ${fieldSurface}`}/>

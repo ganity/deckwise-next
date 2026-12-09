@@ -462,12 +462,17 @@ export function createTeachingHandler({domain,core,auth,agents,sessionId,workspa
     const page=statusOnly?1:Number(input.pageNumber);
     const route=async(operation,args,pageNumber)=>{
       assertEmbeddedSource(binding,valid);
-      if(operation==='adopt-audio'){
+      if(operation==='adopt-audio'||operation==='write'){
         const bytes=await domain.readLiveSource(workspace,sourcePath);
         assertEmbeddedSource(binding,valid);
         if(domain.sourceHash(bytes)!==binding.sourceSha256)throw Error('原生课件文件已变化，请重新打开课件');
       }
-      return editor.nativeTeachingRoute(operation,args,pageNumber,valid);
+      const response=await editor.nativeTeachingRoute(operation,args,pageNumber,valid);
+      if(operation!=='write')return response;
+      if(!response?.value?.pageId)throw Error('编辑器未确认换词后的音乐位置');
+      const updated=await persistEmbeddedAudio(pageNumber,response.value.pageId,valid);
+      binding={...binding,sourceSha256:updated.project.source.sha256};
+      return {value:updated};
     };
     const view=(await route('open',{},page))?.value;
     if(!view||view.project.source.sha256!==binding.sourceSha256||view.pageNumber!==page)

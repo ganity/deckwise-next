@@ -12,7 +12,7 @@ import { savedMediaPage } from "./courseware-saved-media-page";
 import { COURSEWARE_GENERATION_LIMITS } from "./courseware-generation-queue";
 import { musicRequestHash, type MusicOptions } from "./courseware-music-request";
 import { savedVideo, type SavedVideoIntent } from "./courseware-saved-video";
-import { assertCoursewareRetryable, coursewareRetryIntentId, currentCoursewareAttempts } from "./courseware-retry";
+import { assertCoursewareRetryable, coursewareRetryable, coursewareRetryIntentId, currentCoursewareAttempts, resolveMusicPreparation } from "./courseware-retry";
 import { persistSavedSpeechAnimations } from "./courseware-saved-animations";
 import { inspectNativePlayback } from "@pi-desktop/courseware-runtime/node";
 import { hasEmbeddedTeaching, readNativeTeachingPackage, type NativeTeachingPackage } from "./courseware-native-package";
@@ -130,8 +130,9 @@ export class CoursewareSavedMedia {
             if (exported?.asset && page.actions.some(a => a.type === "audio_clip" && a.audioAssetId === `music-${exported.asset!.sha256}` && (!slot || slotKey(String(a.id)) === slot))) continue;
             const actionId = slot ? page.actions.find(a => slotKey(String(a.id)) === slot)?.id as string | undefined : undefined;
             if (embedded) {
+              if (nativeMusic?.jobs.some(job => job.intentId === track.intentId)) continue;
               unresolvedOriginals.push({ kind: "music", intentId: track.intentId, recovery: "unknown",
-                reason: "Legacy music order has no verified binding to the native PPTX" });
+                pageNumber: index + 1, ...(actionId ? { actionId } : {}), reason: "Legacy music order has no verified binding to the native PPTX" });
               continue;
             }
             jobs.push({ kind: "music", ...(actionId ? { actionId } : {}), intentId: track.intentId, pageNumber: index + 1, sourceSha256: project.source.sha256 });
@@ -187,13 +188,17 @@ export class CoursewareSavedMedia {
       delete input.expectedTeachingRevision;
       delete input.expectedPageVoiceKey;
     }
-    const allowed = prepare ? ["kind", "pageNumber", "sourceSha256", "model", ...(input.kind === "tts" ? ["actionId", "actionIds", "voice"] : input.kind === "video" ? ["actionId"] : ["prompt", "music", "actionId"])]
-      : ["kind", "pageNumber", "sourceSha256", "intentId", ...(input.kind === "tts" ? ["intentIds"] : []), "waitForUpdate", "retryFailed"];
-    if (Object.keys(input).some(k => !allowed.includes(k)) || prepare && !id(input.model) ||
+    const allowed = prepare ? ["kind", "pageNumber", "sourceSha256", "model", ...(input.kind === "tts" ? ["actionId", "actionIds", "voice"] : input.kind === "video" ? ["actionId"] : ["prompt", "music", "actionId", "replaceFailedIntentId"])]
+      : ["kind", "pageNumber", "sourceSha256", "intentId", ...(input.kind === "tts" ? ["intentIds"] : []), "waitForUpdate", "retryFailed", "model", ...(input.kind === "tts" ? ["voice"] : [])];
+    if (Object.keys(input).some(k => !allowed.includes(k)) || input.replaceFailedIntentId !== undefined && (!id(input.replaceFailedIntentId) || !id(input.actionId)) || prepare && !id(input.model) ||
         !prepare && input.intentIds === undefined && !id(input.intentId) ||
         input.waitForUpdate !== undefined && typeof input.waitForUpdate !== "boolean" ||
         input.retryFailed !== undefined && typeof input.retryFailed !== "boolean" ||
-        input.retryFailed === true && (!id(input.intentId) || input.intentIds !== undefined)) throw new Error("Invalid saved media fields");
+        input.retryFailed === true && (!id(input.intentId) || input.intentIds !== undefined) ||
+        !prepare && (input.model !== undefined || input.voice !== undefined) && input.retryFailed !== true ||
+        !prepare && input.model !== undefined && !id(input.model) ||
+        !prepare && input.voice !== undefined && input.voice !== null &&
+          (typeof input.voice !== "string" || !/^[A-Za-z0-9_-]{1,64}$/u.test(input.voice))) throw new Error("Invalid saved media fields");
     return this.saved.withSaved(sessionId, canDispatch, async saved => {
       if (saved.project.source.sha256 !== input.sourceSha256) throw new Error("Saved media source changed");
       if (expectedPageVoiceKey !== undefined) {
@@ -208,20 +213,25 @@ export class CoursewareSavedMedia {
           return this.embeddedSlot("video", saved, sessionId, name, input, canDispatch);
         }
         if (!this.decodeVideo) throw new Error("Video decoder unavailable");
-        return savedVideo(input, saved, sessionId, this.auth, this.decodeVideo);
+        return savedVideo(input, saved, sessionId, this.auth, this.decodeVideo, prepare);
       }
       if (input.kind === "tts" && await this.hasEmbeddedTeaching(saved)) {
         await saved.release();
         return this.embeddedAudio(saved, sessionId, name, input, canDispatch);
       }
       if (input.kind === "music" && await this.hasEmbeddedTeaching(saved)) {
+        const pageNumber = Number(input.pageNumber), page = saved.project.pages[pageNumber - 1];
+        if (!page || page.locked) throw new Error("Saved media page missing or locked");
         if (prepare) {
-          const pageNumber = Number(input.pageNumber), page = saved.project.pages[pageNumber - 1];
-          const rows = await this.music(saved, sessionId, pageNumber, canDispatch).list({ sessionId });
-          if (rows.some(row => row.operation === "music" && !["prepared", "rejected"].includes(row.phase) &&
-              (row.target?.projectId === saved.project.projectId && row.target.pageId === page.pageId ||
-                row.unresolvedProjectId === saved.project.projectId || row.draft.id.startsWith(musicPrefix(saved.project.source.sha256, pageNumber)))))
-            throw new Error("当前课件存在尚未核对的旧版音乐订单，请先查看原订单");
+          const rows = currentCoursewareAttempts(await this.music(saved, sessionId, pageNumber, canDispatch).list({ sessionId }));
+          const prefix = musicPrefix(saved.project.source.sha256, pageNumber);
+          const unresolvedSlot = (row: CoursewareCanvasMusicView) => row.target
+            ? row.target.projectId === saved.project.projectId && row.target.pageId === page.pageId && row.target.actionId === input.actionId &&
+              (row.target.source.sha256 !== saved.project.source.sha256 || row.target.prompt !== row.draft.prompt)
+            : row.draft.id.startsWith(prefix) && (typeof input.actionId === "string"
+              ? row.draft.id.startsWith(prefix + slotKey(input.actionId) + "-") : row.draft.prompt === input.prompt);
+          if (rows.some(row => row.operation === "music" && !["prepared", "rejected"].includes(row.phase) && unresolvedSlot(row)))
+            throw new Error("此音乐位置的旧订单缺少可验证的绑定，请核对该订单和课件位置。");
         }
         await saved.release();
         return this.embeddedSlot("music", saved, sessionId, name, input, canDispatch);
@@ -239,7 +249,7 @@ export class CoursewareSavedMedia {
         if (value.archived) return this.finishAnimations(saved, sessionId, canDispatch, await this.adoptTts(saved, sessionId, value.job));
         return { job: value.job, media: value.media, saved: false, waitingFor: waiting(value.media) ? "service" : null };
       }
-      const bound = savedMediaPage(saved, sessionId, pageNumber);
+      let bound = savedMediaPage(saved, sessionId, pageNumber);
       let job: Job;
       const slot = input.actionId === undefined ? undefined : page.actions.find(a => ["music_slot", "audio_clip"].includes(String(a.type)) && a.id === input.actionId);
       if (prepare && input.actionId !== undefined && (!id(input.actionId) || !slot)) throw new Error("Saved music slot changed");
@@ -260,20 +270,43 @@ export class CoursewareSavedMedia {
         }
         if (rows.some(r => r.unresolvedProjectId === saved.project.projectId && !["prepared", "rejected"].includes(r.phase)))
           throw new Error("Original legacy music binding is unresolved; inspect its original intent before another submission");
-        const requestHash = musicRequestHash({ kind: "music", model: input.model as string,
-          input: input.prompt, music: input.music as MusicOptions });
+        const request = { kind: "music" as const, model: input.model as string, input: input.prompt, music: input.music as MusicOptions };
+        const requestHash = musicRequestHash(request);
         const draftId = musicPrefix(saved.project.source.sha256, pageNumber) + (musicSlotId ? `${slotKey(musicSlotId)}-` : "") + requestHash.slice(0, musicSlotId ? 24 : 32);
         const matching = rows.filter(r => r.operation === "music" && r.phase !== "rejected" && (musicSlotId
           ? r.target ? r.target.projectId === saved.project.projectId && r.target.pageId === page.pageId && r.target.actionId === musicSlotId : r.draft.id.startsWith(musicPrefix(saved.project.source.sha256, pageNumber) + slotKey(musicSlotId) + "-")
           : r.draft.id === draftId));
-        // Only a never-submitted request can yield to corrected parameters; paid identities always win.
-        row = (matching.find(r => r.phase !== "prepared") ?? matching.find(r => r.music &&
-          musicRequestHash({ kind: "music", model: r.model, input: r.draft.prompt, music: r.music }) === requestHash))!;
-        if (row?.target && row.target.source.sha256 !== saved.project.source.sha256) throw new Error("Original music source binding is unresolved; retain its intent");
-        const exported = row && rows.find(r => r.operation === "music-export" && r.sourceIntentId === row.intentId);
+        const submitted = matching.filter(r => r.phase !== "prepared");
+        if (submitted.length > 1) throw new Error("Multiple music orders for this slot; inspect their original receipts");
+        const original = submitted[0] ?? matching.find(r => r.music &&
+          musicRequestHash({ kind: "music", model: r.model, input: r.draft.prompt, music: r.music }) === requestHash);
+        if (original?.target && original.target.source.sha256 !== saved.project.source.sha256) throw new Error("Original music source binding is unresolved; retain its intent");
+        const preparation = await resolveMusicPreparation(original, input.replaceFailedIntentId, request,
+          { pageNumber, sourceSha256: saved.project.source.sha256, actionId: musicSlotId }, intentId => music.status({ sessionId, intentId }));
+        if (preparation.retained) return preparation.retained;
+        if (preparation.successor) {
+          if (slot?.type !== "music_slot" || !request.input.trim() ||
+              slot.prompt !== original!.draft.prompt && slot.prompt !== request.input) throw new Error("音乐位置已变化，请重新读取该页");
+          if (slot.prompt !== request.input || slot.title !== request.music.title) {
+            await bound.check();
+            const actions = page.actions.map(action => action.id === slot.id ? { ...slot, prompt: request.input, title: request.music.title } : action);
+            const { project } = await saved.host.call<{ project: CoursewareProject }>("courseware.teaching.write", { sessionId, write: {
+              projectId: saved.project.projectId, pageId: page.pageId, expectedSourceRevision: saved.project.source.revision,
+              expectedTeachingRevision: saved.project.teachingRevision, actions } });
+            if (project.projectId !== saved.project.projectId || project.source.sha256 !== saved.project.source.sha256 ||
+                !project.pages[pageNumber - 1]?.actions.some(a => a.id === slot.id && a.type === "music_slot" && a.prompt === request.input && a.title === request.music.title))
+              throw new Error("未能核对换词后的音乐位置");
+            saved.project = project;
+            bound = savedMediaPage(saved, sessionId, pageNumber);
+            await bound.check();
+          }
+        }
+        const existing = preparation.row;
+        const exported = existing && rows.find(r => r.operation === "music-export" && r.sourceIntentId === existing.intentId);
         if (exported?.asset && page.actions.some(a => a.type === "audio_clip" && a.audioAssetId === `music-${exported.asset!.sha256}` && (!musicSlotId || a.id === musicSlotId)))
-          return { saved: true, audioReady: true, pageNumber, intentId: row.intentId };
-        if (!row) {
+          return { saved: true, audioReady: true, pageNumber, intentId: existing!.intentId };
+        if (existing) row = existing;
+        else {
           const projectId = `canvas:${sessionId}`;
           const canvas = await saved.host.call<{ revision: string | null; document: MediaCanvasDocument | null }>("courseware.mediaCanvas.get", { sessionId, projectId });
           const document = canvas.document ?? { version: 1, projectId, revision: 0, viewport: { x: 0, y: 0, zoom: 1 }, drafts: [] };
@@ -286,11 +319,12 @@ export class CoursewareSavedMedia {
             revision = updated.revision;
           }
           await bound.check();
-          row = await music.prepare({ sessionId, intentId: randomUUID(), draftId, expectedRevision: revision,
+          row = await music.prepare({ sessionId, intentId: preparation.successor ?? randomUUID(), draftId, expectedRevision: revision,
             expectedDraftRevision: draft.revision, model: input.model, music: input.music as MusicOptions,
-            ...(slot?.type === "music_slot" ? { target: { version: 1, projectId: saved.project.projectId, pageId: page.pageId, actionId: slot.id, source: saved.project.source, prompt: slot.prompt } } : {}) });
+            ...(slot?.type === "music_slot" ? { target: { version: 1, projectId: saved.project.projectId, pageId: page.pageId, actionId: slot.id, source: saved.project.source, prompt: preparation.successor ? request.input : slot.prompt } } : {}) });
         }
         if (row.phase === "prepared") {
+          if (input.replaceFailedIntentId !== undefined) await bound.check();
           const quote = await music.quote({ sessionId, intentId: row.intentId });
           try { row = await music.submitConfirmed({ sessionId, intentId: row.intentId, quoteId: quote.quoteId }); }
           catch (error) {
@@ -317,27 +351,35 @@ export class CoursewareSavedMedia {
           if (matches[0].type === "audio_clip") return { saved: true, audioReady: true, pageNumber, intentId: row.intentId };
         }
         if (input.retryFailed === true) {
-          const failed = await (requested!.operation === "music-export" ? music.exportStatus({ sessionId, intentId: requested!.intentId }) : music.status({ sessionId, intentId: requested!.intentId }));
-          assertCoursewareRetryable(failed.task);
-          const retryId = coursewareRetryIntentId(failed.intentId);
-          let retried = allRows.find(value => value.intentId === retryId);
-          if (!retried) {
-            if (failed.operation === "music-export") {
-              retried = await music.exportPrepare({ sessionId, intentId: row.intentId, exportIntentId: retryId,
-                candidateId: failed.candidateId, model: failed.model });
-            } else {
-              const canvas = await saved.host.call<{ revision: string | null }>("courseware.mediaCanvas.get", { sessionId, projectId: `canvas:${sessionId}` });
-              retried = await music.prepare({ sessionId, intentId: retryId, draftId: failed.draft.id, expectedRevision: canvas.revision,
-                expectedDraftRevision: failed.draft.revision, model: failed.model, music: failed.music, ...(failed.target ? { target: failed.target } : {}) });
+          const exportOrder = requested!.operation === "music-export" ? requested : rows.find(r =>
+            r.operation === "music-export" && r.sourceIntentId === row.intentId && r.phase !== "rejected" &&
+            (r.phase !== "prepared" || r.intentId.startsWith("retry-")));
+          const failed = exportOrder ? await music.exportStatus({ sessionId, intentId: exportOrder.intentId })
+            : await music.status({ sessionId, intentId: row.intentId });
+          const retryInProgress = exportOrder && !coursewareRetryable(failed.task) &&
+            allRows.some(previous => coursewareRetryIntentId(previous.intentId) === exportOrder.intentId);
+          if (!retryInProgress) {
+            assertCoursewareRetryable(failed.task);
+            const retryId = coursewareRetryIntentId(failed.intentId);
+            let retried = allRows.find(value => value.intentId === retryId);
+            if (!retried) {
+              if (failed.operation === "music-export") {
+                retried = await music.exportPrepare({ sessionId, intentId: row.intentId, exportIntentId: retryId,
+                  candidateId: failed.candidateId, model: input.model ?? failed.model });
+              } else {
+                const canvas = await saved.host.call<{ revision: string | null }>("courseware.mediaCanvas.get", { sessionId, projectId: `canvas:${sessionId}` });
+                retried = await music.prepare({ sessionId, intentId: retryId, draftId: failed.draft.id, expectedRevision: canvas.revision,
+                  expectedDraftRevision: failed.draft.revision, model: input.model ?? failed.model, music: failed.music, ...(failed.target ? { target: failed.target } : {}) });
+              }
             }
-          }
-          if (failed.operation === "music-export") {
-            rows.splice(0, rows.length, ...currentCoursewareAttempts([...allRows, retried]));
-          } else {
-            row = retried;
-            if (row.phase === "prepared") {
-              const quote = await music.quote({ sessionId, intentId: row.intentId });
-              row = await music.submitConfirmed({ sessionId, intentId: row.intentId, quoteId: quote.quoteId });
+            if (failed.operation === "music-export") {
+              rows.splice(0, rows.length, ...currentCoursewareAttempts([...allRows, retried]));
+            } else {
+              row = retried;
+              if (row.phase === "prepared") {
+                const quote = await music.quote({ sessionId, intentId: row.intentId });
+                row = await music.submitConfirmed({ sessionId, intentId: row.intentId, quoteId: quote.quoteId });
+              }
             }
           }
         }
@@ -352,7 +394,7 @@ export class CoursewareSavedMedia {
         const exports = rows.filter(r => r.operation === "music-export" && r.sourceIntentId === row.intentId && r.phase !== "rejected");
         let exported = exports.find(r => r.phase !== "prepared");
         if (!exported) {
-          const models = await music.models({ sessionId });
+          const models = await music.models({ sessionId }, candidate.candidateId);
           if (!models.export.length) throw new Error("No configured music export model");
           exported = exports.find(r => models.export.some(model => model.model === r.model)) ??
             await music.exportPrepare({ sessionId, intentId: row.intentId, exportIntentId: randomUUID(), candidateId: candidate.candidateId, model: models.export[0].model });
@@ -403,8 +445,15 @@ export class CoursewareSavedMedia {
         if (!speeches.length) continue;
         const bound = savedMediaPage(saved, sessionId, pageNumber);
         const tts = new CoursewareTtsCoordinator(bound, this.auth, this.decodeAudio);
-        const rows = speeches.some(speech => !speech.audioAssetId) && !page.locked
-          ? currentCoursewareAttempts(await tts.list(bound.input())) : [];
+        let rows;
+        try {
+          rows = speeches.some(speech => !speech.audioAssetId) && !page.locked
+            ? currentCoursewareAttempts(await tts.list(bound.input())) : [];
+        } catch (error) {
+          await saved.check();
+          failures.push({ pageNumber, error: String(error) });
+          continue;
+        }
         const intentIds: string[] = [];
         for (const speech of speeches) {
           await saved.check();
@@ -415,21 +464,35 @@ export class CoursewareSavedMedia {
           }
           if (page.locked) { failures.push({ ...identity, error: "Saved media page is locked" }); continue; }
           const matches = [];
+          let failedLookup = false;
           for (const row of rows.filter(row => row.actionId === speech.id &&
               !["prepared", "rejected"].includes(row.phase) &&
               (input.model === undefined || row.model === input.model) && (input.voice === undefined || row.voice === input.voice))) {
-            const { intent } = await saved.host.call<{ intent: { sourceSha256: string; boundSource?: { sha256: string }; request: { input: string } } }>(
-              "courseware.tts.get", { ...scope, intentId: row.intentId });
-            if ((intent.boundSource?.sha256 ?? intent.sourceSha256) === input.sourceSha256 && intent.request.input === speech.text) matches.push(row.intentId);
+            try {
+              const { intent } = await saved.host.call<{ intent: { sourceSha256: string; boundSource?: { sha256: string }; request: { input: string } } }>(
+                "courseware.tts.get", { ...scope, intentId: row.intentId });
+              if ((intent.boundSource?.sha256 ?? intent.sourceSha256) === input.sourceSha256 && intent.request.input === speech.text) matches.push(row.intentId);
+            } catch (error) {
+              await saved.check();
+              failures.push({ ...identity, intentId: row.intentId, error: String(error) });
+              failedLookup = true;
+              break;
+            }
           }
+          if (failedLookup) continue;
           if (matches.length === 1) intentIds.push(matches[0]);
           else if (matches.length > 1) failures.push({ ...identity, candidates: matches, error: "Multiple matching speech tasks; select an explicit intent ID" });
           else results.push({ ...identity, saved: false, state: "missing" });
         }
         if (!intentIds.length) continue;
-        const batch = await this.ttsBatch(saved, sessionId, { kind: "tts", sourceSha256: input.sourceSha256, pageNumber, intentIds }, false);
-        results.push(...batch.results.map(result => ({ ...result, pageNumber })));
-        failures.push(...batch.failures.map(failure => ({ ...failure, pageNumber })));
+        try {
+          const batch = await this.ttsBatch(saved, sessionId, { kind: "tts", sourceSha256: input.sourceSha256, pageNumber, intentIds }, false);
+          results.push(...batch.results.map(result => ({ ...result, pageNumber })));
+          failures.push(...batch.failures.map(failure => ({ ...failure, pageNumber })));
+        } catch (error) {
+          await saved.check();
+          for (const intentId of intentIds) failures.push({ pageNumber, intentId, error: String(error) });
+        }
       }
       await saved.check();
       const jobs = results.flatMap(result => "job" in result && result.job && !result.saved ? [result.job] : []);
@@ -551,14 +614,17 @@ export class CoursewareSavedMedia {
       if (!id(input.actionId) || !speech || !String(speech.text).trim()) throw new Error("No saved body speech matches this action. For QUESTION_AUDIO_MISSING use courseware_question_audio_prepare({}) to restore the classroom question reading.");
       const rows = currentCoursewareAttempts(await tts.list(params()));
       const matching = [];
-      for (const existing of rows.filter(r => r.actionId === input.actionId && r.model === input.model && r.voice === (input.voice ?? null))) {
+      for (const existing of rows.filter(r => r.actionId === input.actionId && r.phase !== "rejected" &&
+        (r.phase !== "prepared" || r.intentId.startsWith("retry-") || r.model === input.model && r.voice === (input.voice ?? null)))) {
         const journal = await saved.host.call<{ intent: { sourceSha256: string; boundSource?: { sha256: string }; request: { input: string } } }>("courseware.tts.get", {
           ...this.scope(sessionId, saved.project.projectId), intentId: existing.intentId,
         });
         if ((journal.intent.boundSource?.sha256 ?? journal.intent.sourceSha256) === saved.project.source.sha256 && journal.intent.request.input === speech.text &&
             (existing.phase !== "prepared" || existing.current)) matching.push(existing);
       }
-      row = matching.at(-1) ?? await tts.prepare({ ...params(), actionId: input.actionId, model: input.model, voice: input.voice ?? null });
+      const submitted = matching.filter(r => r.phase !== "prepared");
+      if (submitted.length > 1) throw new Error("Multiple saved speech orders match; query the original by intent ID");
+      row = submitted[0] ?? matching.at(-1) ?? await tts.prepare({ ...params(), actionId: input.actionId, model: input.model, voice: input.voice ?? null });
       if (row.phase === "prepared") {
         const quote = await tts.quote({ ...params(), intentId: row.intentId });
         try { row = await tts.submitConfirmed({ ...params(), intentId: row.intentId, quoteId: quote.quoteId }); }
@@ -583,7 +649,9 @@ export class CoursewareSavedMedia {
           throw new Error("TTS retry source or speech changed");
         const retryId = coursewareRetryIntentId(row.intentId);
         const existing = (await tts.list(params())).find(value => value.intentId === retryId);
-        row = existing ?? await tts.prepare({ ...params(), actionId: row.actionId, model: row.model, voice: row.voice }, retryId);
+        const model = input.model ?? row.model;
+        const voice = input.voice !== undefined ? input.voice : model === row.model ? row.voice : null;
+        row = existing ?? await tts.prepare({ ...params(), actionId: row.actionId, model, voice }, retryId);
         if (row.phase === "prepared") {
           const quote = await tts.quote({ ...params(), intentId: row.intentId });
           row = await tts.submitConfirmed({ ...params(), intentId: row.intentId, quoteId: quote.quoteId });

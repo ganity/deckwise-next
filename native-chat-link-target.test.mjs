@@ -27,6 +27,15 @@ test('Windows drive links resolve inside the project and quoted attachments keep
    {kind:'file',path:'D:/资料/附件 一.md',name:'附件 一.md'});
 });
 
+test('Windows network paths in chat accept either separator inside the same workspace',()=>{
+ const root='\\\\server\\share\\课件';
+ const file={kind:'file',path:'第 1 课.pptx',name:'第 1 课.pptx'};
+ deepStrictEqual(chatLinkTarget('//server/share/课件/第%201%20课.pptx',root),file);
+ deepStrictEqual(chatLinkTarget('\\\\server\\share\\课件\\第%201%20课.pptx',root),file);
+ strictEqual(chatLinkTarget('//server/share/课件/../第%201%20课.pptx',root),null);
+ strictEqual(chatLinkTarget('//server/other/课件/第%201%20课.pptx',root),null);
+});
+
 test('document preview resolves local Markdown images and links on drive and network paths',()=>{
  const file=(path,name)=>({path,name});
  deepStrictEqual(attachmentLinkTarget('C:/课程/讲义.md','C:/图片/课堂%201.png'),file('C:/图片/课堂 1.png','课堂 1.png'));

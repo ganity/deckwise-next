@@ -93,9 +93,10 @@ test('native video retries a confirmed failed receipt once and blocks corrupt or
   f.allowLookup();
   const original = await run({ actionId: 'slot', model: 'video-a' }, true);
   Object.assign(f.lastTask(), { state: 'failed', feeState: 'released', actualPoints: 0 });
-  const request = { intentId: original.job.intentId, retryFailed: true };
+  const request = { intentId: original.job.intentId, retryFailed: true, model: 'video-b' };
   const retry = await run(request);
   assert.notEqual(retry.job.intentId, original.job.intentId);
+  assert.equal(f.lastTask().model, 'video-b');
   assert.deepEqual((await run(request)).job, retry.job);
   assert.deepEqual((await f.make().context(f.view, false)).jobs, [retry.job]);
   Object.assign(f.lastTask(), { state: 'ready', feeState: 'settled', actualPoints: 1 });
