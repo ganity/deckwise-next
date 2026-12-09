@@ -175,7 +175,7 @@ export function canvasMxapi(directory, auth, core, fetcher=fetch) {
         if (typeof args.candidateId!=='string'||!opaqueId.test(args.candidateId)) throw Error('无效的候选编号');
         try { job=await refresh(job,args.candidateId); } catch { current(); }
         const song=job.result?.find(item=>String(item.result?.custom_id??item.result?.customId)===args.candidateId)?.result;
-        const url=(song?.fileInfo??song?.file_info)?.mp3Url??song?.mp3_url;
+        const url=song?.proxy_url??(song?.fileInfo??song?.file_info)?.mp3Url??song?.mp3_url;
         if (typeof url!=='string') throw Error('这个候选没有试听音频');
         const link=new URL(url);
         if (link.protocol!=='https:'||link.username||link.password) throw Error('MXAPI 返回了无效的试听地址');

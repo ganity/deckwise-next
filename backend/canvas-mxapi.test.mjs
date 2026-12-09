@@ -43,7 +43,7 @@ test('paid downloads reopen by the original order, preserve each delivery form, 
    return api({state:'running',result:null});
   }
   if(url.endsWith('?audioCandidate=song-1')){
-   return api({state:'ready',result:[{result:{custom_id:'song-1',fileInfo:{mp3Url:signed}}}]});
+   return api({state:'ready',result:[{result:{custom_id:'song-1',proxy_url:signed,fileInfo:{mp3Url:'http://cn3.m4a.bmnmny.cn/song.mp3'}}}]});
   }
   const match=/\/tasks\/([0-9a-f-]+)(\/asset)?$/.exec(url);
   const order=submissions.get(match?.[1]);
