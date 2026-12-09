@@ -30,7 +30,7 @@ function assertWorkflowScope(host: Host | null, currentHost: Host | null, sessio
 export class CoursewareChatWorkflow {
   syncAnimations?: (args: Record<string, unknown>, active: () => boolean) => Promise<unknown>;
   pageTeaching?: (args: Record<string, unknown>, canDispatch: () => boolean) => Promise<unknown>;
-  questionAudio?: (saved: import("./courseware-classroom").ClassroomView | undefined, repair: boolean, check: () => void) =>
+  questionAudio?: (saved: import("./courseware-classroom").ClassroomView | undefined, repair: boolean, check: () => void, retryTaskId?: string) =>
     ReturnType<typeof import("./courseware-question-audio").classroomQuestionAudio>;
   confirmImageReplacement?: (image: CoursewareSceneImageView, pageNumber: number,
     quote: Awaited<ReturnType<CoursewareSceneImages["quote"]>>, check: () => void) => Promise<void>;
@@ -235,6 +235,7 @@ export class CoursewareChatWorkflow {
     const reviewing = name === "courseware_content_review";
     const resuming = name === "courseware_teaching_resume";
     const preparingQuestions = name === "courseware_question_audio_prepare";
+    const retryQuestion = preparingQuestions && typeof input.retryTaskId === "string" ? input.retryTaskId : undefined;
     if (reviewing) {
       if (!this.contentReview) throw new Error("Pi-owned content review service unavailable");
       let review = await this.contentReview(input, canDispatch);
@@ -257,19 +258,31 @@ export class CoursewareChatWorkflow {
       if (review.complete !== true) return review;
       if (!record(review.contentReview)) throw new Error("Missing complete Pi content review receipt");
       if (Array.isArray(review.voiceRequests) && review.voiceRequests.length && this.audioReview && this.media) {
+        const failures: { pageNumber: number; error?: string; evidence?: unknown; audio?: unknown }[] = [];
+        let firstFailure: Record<string, unknown> | undefined;
         for (const request of review.voiceRequests) {
           const {pageId,...voice}=request;
-          const gate=await this.audioReview(voice.pageNumber,canDispatch);
-          if (gate.phase==="evidence" || gate.ready!==true || gate.pageId!==pageId) return {...gate,next:"Resolve changed page before TTS."};
-          let audio;
           try {
-            audio=await this.media.execute(sessionId,"courseware_media_prepare",{...voice,kind:"tts",sourceSha256:gate.sourceSha256,expectedTeachingRevision:gate.teachingRevision,expectedPageVoiceKey:gate.pageVoiceKey},canDispatch);
+            const gate=await this.audioReview(voice.pageNumber,canDispatch);
+            check();
+            if (gate.phase==="evidence" || gate.ready!==true || gate.pageId!==pageId) {
+              failures.push({pageNumber:voice.pageNumber,evidence:gate});
+              firstFailure ??= {...gate,next:"Resolve changed page before TTS."};
+              continue;
+            }
+            const audio=await this.media.execute(sessionId,"courseware_media_prepare",{...voice,kind:"tts",sourceSha256:gate.sourceSha256,expectedTeachingRevision:gate.teachingRevision,expectedPageVoiceKey:gate.pageVoiceKey},canDispatch);
+            check();
+            if (!record(audio) || audio.saved!==true) {
+              failures.push({pageNumber:voice.pageNumber,audio});
+              firstFailure ??= {phase:"audio",pageNumber:voice.pageNumber,audio,next:"Recover the original TTS jobs before retrying."};
+            }
           } catch (error) {
             check();
-            return {phase:"audio",pageNumber:voice.pageNumber,error:String(error),next:"Recover the original TTS jobs before retrying."};
+            failures.push({pageNumber:voice.pageNumber,error:String(error)});
+            firstFailure ??= {phase:"audio",pageNumber:voice.pageNumber,error:String(error),next:"Recover the original TTS jobs before retrying."};
           }
-          if (!record(audio) || audio.saved!==true) return {phase:"audio",pageNumber:voice.pageNumber,audio,next:"Recover the original TTS jobs before retrying."};
         }
+        if (firstFailure) return {...firstFailure,failures};
         // Audio/timing saves can advance global revisions. Reuse unchanged factual verdicts.
         const pageCount=Number(review.pageCount);
         for (let first=1;first<=pageCount;first+=5) {
@@ -285,7 +298,9 @@ export class CoursewareChatWorkflow {
       input = {};
       name = "courseware_media_context";
     } else if (preparingQuestions || name === "courseware_teaching_resume") {
-      if (Object.keys(input).length) throw new Error("This operation reads its target from the current course");
+      if (Object.keys(input).length && (!retryQuestion || !/^[\w.-]{1,128}$/u.test(retryQuestion) || Object.keys(input).length !== 1))
+        throw new Error("Use the current course or provide one failed question audio task ID");
+      input = {};
       name = "courseware_media_context";
     }
     if (["courseware_media_context", "courseware_media_prepare", "courseware_media_refresh"].includes(name)) {
@@ -296,7 +311,7 @@ export class CoursewareChatWorkflow {
         if (saved.projectId !== projectId || !saved.revision || !saved.classroom) throw new Error("Saved classroom unavailable");
         const sourceSha256 = saved.sourceRevision.replace(/^sha256:/u, "");
         if (!this.questionAudio) throw new Error("Question audio service unavailable");
-        const questionAudio = await this.questionAudio(saved, preparingQuestions, check);
+        const questionAudio = await this.questionAudio(saved, preparingQuestions, check, retryQuestion);
         const activitiesOnly = saved.classroom.scenes.length > 0 && saved.classroom.scenes.every(scene => scene.content.type === "quiz" || scene.metadata?.independentAssessment);
         const ready = activitiesOnly && !questionAudio.missing.length;
         return { canonicalOnly: true, projectId, sourceSha256, questionAudio, teachingRevision: questionAudio.revision, pages: [], jobs: [],
@@ -338,7 +353,7 @@ export class CoursewareChatWorkflow {
         const pages = Array.isArray(result.pages) ? result.pages.filter(record) : [];
         const hasQuestions = pages.some(page => page.independentAssessment === true || Array.isArray(page.actions) &&
           page.actions.some(action => record(action) && action.type === "interaction_checkpoint"));
-        const questionAudio = hasQuestions && this.questionAudio ? await this.questionAudio(undefined, preparingQuestions, check) : undefined;
+        const questionAudio = hasQuestions && this.questionAudio ? await this.questionAudio(undefined, preparingQuestions, check, retryQuestion) : undefined;
         const missingQuestions = [...(questionAudio?.missing ?? []), ...pages.flatMap(page =>
           page.independentAssessment === true && questionAudio && !questionAudio.pageNumbers.includes(Number(page.pageNumber))
             ? [{ pageNumber: Number(page.pageNumber), code: "QUESTION_MISSING", repair: "source", repairable: false,
@@ -541,9 +556,10 @@ export class CoursewareChatWorkflow {
           : "COURSEWARE_INVALID_REFRESH: Specify the original intentId from courseware_workflow_get; no unique current image matches.");
         input.intentId = candidates[0].intentId;
       }
-      if (typeof input.intentId !== "string" || !input.intentId.trim() || Object.keys(input).some(key => !["intentId", "generatePrepared", "waitForUpdate", "retryFailed", "generateRemaining"].includes(key)) ||
+      if (typeof input.intentId !== "string" || !input.intentId.trim() || Object.keys(input).some(key => !["intentId", "generatePrepared", "waitForUpdate", "retryFailed", "generateRemaining", "model"].includes(key)) ||
           [input.generatePrepared, input.waitForUpdate, input.retryFailed, input.generateRemaining].some(value => value !== undefined && typeof value !== "boolean") ||
           input.retryFailed === true && input.generatePrepared === true ||
+          input.model !== undefined && (input.retryFailed !== true || typeof input.model !== "string" || !/^[\w.-]{1,128}$/u.test(input.model)) ||
           input.generateRemaining === true && [input.retryFailed, input.generatePrepared, input.waitForUpdate].some(value => value === true)) throw new Error("COURSEWARE_INVALID_REFRESH: Invalid image refresh arguments. generateRemaining:true requires intentId alone; generatePrepared and retryFailed cannot both be true");
       if (name === "courseware_scene_image_refresh") {
         if (Object.keys(input).some(key => key !== "intentId" && key !== "waitForUpdate")) throw new Error("Use courseware_scene_image_advance to advance this image");
@@ -589,10 +605,10 @@ export class CoursewareChatWorkflow {
           return { image, styleConfirmed: true, requiresHumanSelection: false, pipeline };
         } finally { this.imagePipelines.delete(sessionId); }
       }
-      if (input.retryFailed === true && !image.asset && image.task?.state !== "ready" && !(image.decomposition && image.task?.state === "failed")) {
+      if (input.retryFailed === true && !image.asset && image.task?.state !== "ready") {
         if (!image.current || image.planSha256 !== view.plan.sha256) throw new Error("Scene plan changed; read the current workflow");
         canGenerate(image.pageId, image.target);
-        image = await images.retry({ intentId: input.intentId, sessionId }); check();
+        image = await images.retry({ intentId: input.intentId, sessionId, ...(input.model === undefined ? {} : { model: input.model }) }); check();
         image = image.phase === "prepared" ? await submitImage(image) :
           await images.status({ sessionId, intentId: image.intentId });
         check();

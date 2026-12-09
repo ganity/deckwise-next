@@ -10,6 +10,7 @@ import type { CoursewareTeachingCoordinator } from "./courseware-teaching";
 import type { MediaQuote, MediaTasks } from "./courseware-media-contracts";
 import { assertMusicMp3, musicCandidates, musicCandidateId, musicRequest, musicRequestHash,
   type MusicOperation, type MusicRequest, type MusicExportRequest } from "./courseware-music-request";
+import { coursewareRetryIntentId } from "./courseware-retry";
 import { coursewareMediaSubmissionProject, isCoursewareMediaPermissionRefusal } from "./courseware-media-scope";
 
 type Host = { call<T>(method: string, params: unknown): Promise<T> };
@@ -63,6 +64,25 @@ function checked(v: Journal, expectedId?: string): Journal {
       i.asset != null && (i.request.kind !== "music-export" || !assetValid(i.asset, i.taskRef))) throw invalid();
   return v;
 }
+function musicFailure(task: Task, intentId: string) {
+  const explanations: Record<string, string> = {
+    INSUFFICIENT_POINTS: "可用积分不足，请先检查账户余额",
+    PLATFORM_46005: "可用积分不足，请先检查账户余额",
+    PLATFORM_46001: "音乐模型或请求参数不可用，请检查模型、歌词和风格设置",
+    PLATFORM_46003: "当前账号没有访问权限，请检查登录账号",
+    PLATFORM_46004: "音乐价目或媒体权限不可用，请联系管理员核对配置",
+    PLATFORM_46012: "音乐报价已变化，请重新获取报价",
+    PLATFORM_46014: "音乐报价已过期，请重新获取报价",
+    MUSIC_ARCHIVE_ORIGIN_UNAVAILABLE: "下载地址不在供应商允许的域名内，请联系管理员检查下载域名",
+    MUSIC_ARCHIVE_URL_UNAVAILABLE: "供应商返回的下载地址已失效",
+    MUSIC_ARCHIVE_INVALID_AUDIO: "下载文件与所选音频格式不符",
+  };
+  const reason = task.errorMessage ?? explanations[task.errorCode ?? ""] ?? `供应商未提供详细原因（${task.errorCode ?? "UNKNOWN"}）`;
+  const advice = /copyright|版权|著作权/iu.test(reason) ? "请改用原创或已获授权的歌词，再重新生成。" :
+    task.kind === "music-export" ? "请保留原曲，使用订单编号核对下载失败原因。" :
+    "请使用订单编号核对供应商回执，再决定是否重新生成。";
+  return `${task.kind === "music" ? "音乐生成" : "音乐下载"}失败。${reason}。${advice} 订单编号 ${task.taskId.startsWith("gw-") ? task.taskId.slice(3) : task.idempotencyKey}（任务 ${intentId}）`;
+}
 function view(j: Journal, task: Task | null = null): CoursewareCanvasMusicView {
   const i = j.intent;
   return { intentId: i.intentId, draft: i.draft, model: i.request.model, operation: i.request.kind,
@@ -70,11 +90,11 @@ function view(j: Journal, task: Task | null = null): CoursewareCanvasMusicView {
     ...(i.target ? { target: i.target } : {}), phase: i.phase, current: j.current, candidates: i.candidates, previews: i.previews, asset: i.asset ?? null,
     ...(i.unresolvedProjectId ? { unresolvedProjectId: i.unresolvedProjectId } : {}),
     task: task ? { state: task.state, feeState: task.feeState, reservedPoints: task.reservedPoints,
-      actualPoints: task.actualPoints, errorCode: task.errorCode } : null };
+      actualPoints: task.actualPoints, errorCode: task.errorCode, ...(task.state === "failed" ? { errorMessage: musicFailure(task, i.intentId) } : {}) } : null };
 }
 
 export class CoursewareCanvasMusic {
-  private quotes = new Map<string, { scope: string; hash: string; quote: MediaQuote<MusicOperation> }>();
+  private quotes = new Map<string, { scope: string; hash: string; quote: MediaQuote<MusicOperation>; projectId?: string }>();
   private submitting = new Set<string>();
   private archiving = new Set<string>();
   constructor(private getHost: () => Host | null, private getSession: () => string | null,
@@ -97,10 +117,18 @@ export class CoursewareCanvasMusic {
     return { host, principal, assertCurrent, scope: { sessionId: p.sessionId, principalKey: principal.key, ...(p.intentId ? { intentId: p.intentId } : {}) } };
   }
 
-  async models(value: unknown) {
+  private async project(c: Awaited<ReturnType<CoursewareCanvasMusic["context"]>>) {
+    if (!this.auth.coursewareMedia.music.usesGateway) return undefined;
+    const scope = await c.host.call("courseware.mediaRelay.scope", { sessionId: c.scope.sessionId });
+    c.assertCurrent();
+    return coursewareMediaSubmissionProject(scope, c.scope.sessionId);
+  }
+
+  async models(value: unknown, candidateId?: string) {
     const c = await this.context(input(value), false, true);
-    const generation = await this.auth.coursewareMedia.music.models("music"); c.assertCurrent();
-    const exports = await this.auth.coursewareMedia.music.models("music-export"); c.assertCurrent();
+    const projectId = await this.project(c);
+    const generation = candidateId ? [] : await this.auth.coursewareMedia.music.models("music", undefined, undefined, projectId); c.assertCurrent();
+    const exports = await this.auth.coursewareMedia.music.models("music-export", undefined, candidateId, projectId); c.assertCurrent();
     return { generation, export: exports };
   }
 
@@ -125,7 +153,7 @@ export class CoursewareCanvasMusic {
     const p = input(value, ["intentId", "exportIntentId", "candidateId", "model"]);
     if (!musicCandidateId(p.candidateId)) throw new Error("COURSEWARE_CANVAS_MUSIC_INVALID_REQUEST");
     const c = await this.context(p, true);
-    await this.assertModel(c, "music-export", p.model);
+    await this.assertModel(c, "music-export", p.model, p.candidateId);
     const saved = checked(await c.host.call<Journal>(rpc("export.prepare"), { ...c.scope, intentId: p.exportIntentId,
       sourceIntentId: p.intentId, candidateId: p.candidateId, model: p.model }), p.exportIntentId); c.assertCurrent();
     if (saved.intent.request.kind !== "music-export" || saved.intent.sourceIntentId !== p.intentId ||
@@ -133,8 +161,8 @@ export class CoursewareCanvasMusic {
     return view(saved);
   }
 
-  private async assertModel(c: Awaited<ReturnType<CoursewareCanvasMusic["context"]>>, kind: MusicOperation, model: string) {
-    const models = await this.auth.coursewareMedia.music.models(kind);
+  private async assertModel(c: Awaited<ReturnType<CoursewareCanvasMusic["context"]>>, kind: MusicOperation, model: string, candidateId?: string) {
+    const models = await this.auth.coursewareMedia.music.models(kind, undefined, candidateId, await this.project(c));
     c.assertCurrent();
     if (!models.some(value => value.model === model)) throw new Error("COURSEWARE_CANVAS_MUSIC_MODEL_UNAVAILABLE");
   }
@@ -152,14 +180,15 @@ export class CoursewareCanvasMusic {
     const p = input(value, ["intentId"]), c = await this.context(p, true);
     const saved = await this.journal(c, p.intentId, kind);
     if (saved.intent.phase !== "prepared" || kind === "music" && !saved.current) throw new Error("COURSEWARE_CANVAS_MUSIC_DRAFT_CHANGED");
-    const quote = { ...await this.auth.coursewareMedia.music.quote(saved.intent.request.model, kind) }; c.assertCurrent();
+    const projectId = await this.project(c);
+    const quote = { ...await this.auth.coursewareMedia.music.quote(saved.intent.request.model, kind, undefined, kind === "music-export" ? saved.intent.request.input : undefined, projectId) }; c.assertCurrent();
     if (saved.intent.request.input.length > quote.maxChars) throw new Error("COURSEWARE_CANVAS_MUSIC_PROMPT_TOO_LONG");
     const latest = await this.journal(c, p.intentId, kind);
     if (JSON.stringify(latest) !== JSON.stringify(saved)) throw new Error("COURSEWARE_CANVAS_MUSIC_DRAFT_CHANGED");
     const scope = JSON.stringify(c.scope);
     for (const [key, old] of this.quotes) if (Date.parse(old.quote.expiresAt) <= Date.now() || old.scope === scope) this.quotes.delete(key);
     if (this.quotes.size >= 100) this.quotes.delete(this.quotes.keys().next().value!);
-    const quoteId = randomUUID(); this.quotes.set(quoteId, { scope, hash: saved.intent.requestHash, quote });
+    const quoteId = randomUUID(); this.quotes.set(quoteId, { scope, hash: saved.intent.requestHash, quote, projectId });
     return { quoteId, intentId: p.intentId, model: quote.model, maxPoints: quote.maxPoints, maxChars: quote.maxChars, expiresAt: quote.expiresAt };
   }
 
@@ -186,8 +215,15 @@ export class CoursewareCanvasMusic {
       c.assertCurrent();
         return projectId;
       };
+      let retryRef: CoursewareTaskRef | undefined;
+      if (kind === "music-export" && this.auth.coursewareMedia.music.usesGateway && p.intentId.startsWith("retry-")) {
+        const { intents } = await c.host.call<{ intents: Journal[] }>(rpc("list"), { sessionId: p.sessionId, principalKey: c.principal.key });
+        c.assertCurrent();
+        const parent = intents.find(j => coursewareRetryIntentId(j.intent.intentId) === p.intentId);
+        if (parent && checked(parent).intent.sourceIntentId === saved.intent.sourceIntentId) retryRef = parent.intent.taskRef ?? undefined;
+      }
       let task: Task;
-      try { task = await this.auth.coursewareMedia.music.submitConfirmed(saved.intent.idempotencyKey, saved.intent.request, offer.quote, undefined, undefined, c.assertCurrent, admit); }
+      try { task = await this.auth.coursewareMedia.music.submitConfirmed(saved.intent.idempotencyKey, saved.intent.request, offer.quote, undefined, offer.projectId, c.assertCurrent, admit, retryRef); }
       catch (failure) {
         if (begun.intent.phase !== "submission-unknown" || !isCoursewareMediaPermissionRefusal(failure, projectId)) throw failure;
         const rejected = checked(await c.host.call<Journal>(rpc("reject"), { ...c.scope,

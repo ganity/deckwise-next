@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { CoursewareProject, CoursewareTaskRef } from "@pi-desktop/shared";
 import { assertCoursewareRetryable, coursewareRetryIntentId } from "./courseware-retry";
 import type { DesktopAuthSession } from "./auth-session";
+import { videoRequestHash } from "./courseware-video-media";
 import { coursewareMediaSubmissionProject } from "./courseware-media-scope";
 import type { SavedCourseware } from "./courseware-saved-narration";
 
@@ -15,14 +16,14 @@ export type SavedVideoIntent = { intentId: string; principalKey: string; project
 /** Uses the original Host intent even after an uncertain submission or Chat restart. */
 export async function savedVideo(input: Record<string, unknown>, saved: SavedCourseware, sessionId: string,
   auth: Pick<DesktopAuthSession, "getCoursewarePrincipal" | "coursewareMedia">,
-  decodeVideo: (bytes: Buffer) => Promise<{ durationMs: number; width: number; height: number }>) {
+  decodeVideo: (bytes: Buffer) => Promise<{ durationMs: number; width: number; height: number }>, prepare: boolean) {
   const principal = auth.getCoursewarePrincipal(), client = auth.coursewareMedia.video;
   const check = async () => { await saved.check(); principal.assertCurrent(); };
   const scope = { sessionId, projectId: saved.project.projectId, principalKey: principal.key };
   const pageNumber = Number(input.pageNumber), page = saved.project.pages[pageNumber - 1];
   if (!page || page.locked) throw new Error("Saved video page missing or locked");
   let intent: SavedVideoIntent;
-  if (typeof input.model === "string") {
+  if (prepare) {
     const slot = page.actions.find(a => a.id === input.actionId && ["video_slot", "video_clip"].includes(String(a.type)));
     if (!slot) throw new Error("Generate a planned video slot in saved narration first");
     intent = (await saved.host.call<{ intent: SavedVideoIntent }>("courseware.video.prepare", { ...scope, pageId: page.pageId,
@@ -36,9 +37,9 @@ export async function savedVideo(input: Record<string, unknown>, saved: SavedCou
     const receipt = original.taskRef ? await client.get(original.taskRef) : await client.find({ idempotencyKey: original.idempotencyKey, requestHash: original.requestHash });
     await check();
     assertCoursewareRetryable(receipt);
-    intent = (await saved.host.call<{ intent: SavedVideoIntent }>("courseware.video.retry", { ...scope, intentId: original.intentId })).intent;
-    if (intent.intentId !== coursewareRetryIntentId(original.intentId) || intent.requestHash !== original.requestHash ||
-        intent.prompt !== original.prompt || intent.model !== original.model || intent.pageId !== original.pageId ||
+    intent = (await saved.host.call<{ intent: SavedVideoIntent }>("courseware.video.retry", { ...scope, intentId: original.intentId, ...(input.model === undefined ? {} : { model: input.model }) })).intent;
+    if (intent.intentId !== coursewareRetryIntentId(original.intentId) || intent.requestHash !== videoRequestHash({ kind: "video", model: intent.model, input: original.prompt }) ||
+        intent.prompt !== original.prompt || intent.pageId !== original.pageId ||
         intent.slotId !== original.slotId || intent.projectId !== original.projectId || intent.principalKey !== original.principalKey ||
         (intent.durationSeconds ?? 5) !== (original.durationSeconds ?? 5) ||
         JSON.stringify(intent.boundSource ?? intent.source) !== JSON.stringify(original.boundSource ?? original.source) || intent.idempotencyKey === original.idempotencyKey)

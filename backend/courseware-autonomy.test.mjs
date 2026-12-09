@@ -27,6 +27,27 @@ for (const kind of ['tts','music','video']) test(`pending ${kind} is reconciled 
   assert.ok(calls.every(call=>call.name!=='courseware_media_prepare'));
 });
 
+for (const kind of ['music','video']) test(`a ${kind} refresh failure leaves a new slot eligible`,async()=>{
+  const continuation=new CoursewareTurnContinuation();
+  const original={kind,intentId:'original',actionId:'slot-4',pageNumber:4,sourceSha256};
+  const slot={id:'slot-8',type:kind+'_slot'};
+  const issue={pageNumber:8,pageId:'p8',actionId:slot.id,code:kind.toUpperCase()+'_MISSING',repair:kind,repairable:true};
+  const snapshot={sourceSha256,projectId:'course',teachingRevision:'rev',jobs:[original],narrationReady:true,
+    pages:[{pageNumber:8,narrationReady:true,actions:[slot]}],completion:{ready:false,issues:[issue]}};
+  continuation.observe(compiled('courseware_teaching_resume'));
+  const refreshed=[];
+  const next=await continuation.finish(closing,{canWait:()=>true,execute:async(name,args)=>{
+    if(name==='courseware_media_context')return {details:snapshot};
+    assert.equal(name,'courseware_media_refresh');
+    refreshed.push(args.intentId);
+    return {details:{saved:false,results:[],failures:[{intentId:'original',error:'original unavailable'}]}};
+  }});
+  assert.deepEqual(refreshed,['original']);
+  assert.match(next,/"pageNumber":8/);
+  assert.match(next,/"intentId":"original"/);
+  assert.equal(continuation.reportOnly,false);
+});
+
 for(const name of ['courseware_scene_compile','courseware_presentation_adopt','courseware_teaching_resume']){
   test(`${name} automatically resumes missing body narration from saved state`,async()=>{
     const continuation=new CoursewareTurnContinuation(),calls=[];
@@ -270,6 +291,26 @@ test('checking missing narration and the voice catalog before the first draft do
   assert.match(await continuation.finish(closing,controls),/courseware_page_teaching_edit/);
 });
 
+test('an exhausted page does not consume an independent page repair opportunity',async()=>{
+  const continuation=new CoursewareTurnContinuation();
+  const pageIssue=pageNumber=>({pageId:'p'+pageNumber,pageNumber,code:'NARRATION_MISSING',repair:'narration',repairable:true});
+  const first=pageIssue(4), second=pageIssue(8);
+  const snapshot={sourceSha256,projectId:'course',teachingRevision:'saved',jobs:[],
+    completion:{sourceSha256,teachingRevision:'saved',ready:false,issues:[first,second]}};
+  const turn=compiled('courseware_teaching_resume');
+  turn.toolResults[0].details=snapshot;
+  continuation.observe(turn);
+  const {createHash}=await import('node:crypto');
+  const key=createHash('sha256').update(JSON.stringify(['required',first.pageId,first.code,first.repair])).digest('hex');
+  const next=await continuation.finish(closing,{canWait:()=>true,checkpoints:{
+    read:async()=>({checkpoint:{revision:1,projectId:'course',sourceSha256,status:'blocked',repairAttempts:{[key]:2}},completion:snapshot.completion}),
+    write:async()=>{},
+  },execute:async()=>({details:snapshot})});
+  assert.match(next,/courseware_page_teaching_edit/);
+  assert.match(next,/"pageNumber":8/);
+  assert.equal(continuation.reportOnly,false);
+});
+
 test('accepted factual content and playable media close with advisory focus findings',async()=>{
   const c=new CoursewareTurnContinuation();
   c.observe(compiled('courseware_teaching_resume'));
@@ -277,6 +318,39 @@ test('accepted factual content and playable media close with advisory focus find
     completion:{ready:true},contentReview:{ready:true},quality:{issues:[{pageNumber:1,code:'FOCUS_MISSING',repairable:true}]}};
   assert.match(await c.finish(closing,{canWait:()=>true,execute:async()=>({details:snapshot})}),/remains playable/);
   assert.equal(c.reportOnly,true);
+});
+
+test('recovers question audio before adding an approved music slot even after prior failed repairs',async()=>{
+  const continuation=new CoursewareTurnContinuation();
+  const music={pageId:'cover',pageNumber:1,code:'MUSIC_MISSING',repair:'narration',repairable:true};
+  const question={pageId:'quiz',pageNumber:4,code:'QUESTION_AUDIO_MISSING',repair:'questionAudio',repairable:true};
+  const snapshot={projectId:'course',sourceSha256,teachingRevision:'saved',jobs:[],
+    questionAudio:{missing:[question]},completion:{sourceSha256,teachingRevision:'saved',ready:false,issues:[music,question]}};
+  const turn=compiled('courseware_teaching_resume');
+  turn.toolResults[0].details=snapshot;
+  continuation.observe(turn);
+  const calls=[];
+  const slot={id:'music-slot',title:'儿歌',prompt:'Hello, family!'};
+  const checkpoint={revision:1,projectId:'course',sourceSha256,status:'blocked',
+    repairAttempts:{[(await import('node:crypto')).createHash('sha256').update(JSON.stringify(['required',music.pageId,music.code,music.repair])).digest('hex')]:2}};
+  const next=await continuation.finish(turn,{canWait:()=>true,checkpoints:{
+    read:async()=>({checkpoint,completion:snapshot.completion}),write:async()=>{},
+  },execute:async(name,args)=>{
+    calls.push(name);
+    if(name==='courseware_question_audio_prepare') return {details:{...snapshot,questionAudio:{missing:[]},
+      completion:{...snapshot.completion,issues:[music]}}};
+    if(name==='courseware_page_teaching_get') {
+      assert.deepEqual(args,{pageNumber:1});
+      return {details:{sourceSha256,pageId:'cover',pageToken:'a'.repeat(64)}};
+    }
+    assert.equal(name,'courseware_page_teaching_edit');
+    assert.equal(args.kind,'musicSlot');
+    assert.equal(args.pageNumber,1);
+    return {details:{saved:true,musicSlot:slot,sourceSha256}};
+  }});
+  assert.deepEqual(calls,['courseware_question_audio_prepare','courseware_page_teaching_get','courseware_page_teaching_edit']);
+  assert.match(next,/courseware_media_prepare/);
+  assert.match(next,/"id":"music-slot"/);
 });
 
 test('an inconclusive saved check ends the turn without claiming success or starting repairs',async()=>{

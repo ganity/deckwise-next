@@ -27,7 +27,7 @@ fn video_retry_retains_the_receipt_and_normal_prepare_follows_the_successor() {
         .unwrap();
     assert_eq!(prepared.duration_seconds, Some(8));
     assert!(db
-        .retry_courseware_video(root, &project.project_id, &principal, &prepared.intent_id)
+        .retry_courseware_video(root, &project.project_id, &principal, &prepared.intent_id, None)
         .is_err());
     db.begin_courseware_video(
         root,
@@ -52,11 +52,12 @@ fn video_retry_retains_the_receipt_and_normal_prepare_follows_the_successor() {
         )
         .unwrap();
     let retry = db
-        .retry_courseware_video(root, &project.project_id, &principal, &original.intent_id)
+        .retry_courseware_video(root, &project.project_id, &principal, &original.intent_id, Some("video-b"))
         .unwrap();
     assert_ne!(retry.intent_id, original.intent_id);
     assert_ne!(retry.idempotency_key, original.idempotency_key);
-    assert_eq!(retry.request_hash, original.request_hash);
+    assert_eq!(retry.model, "video-b");
+    assert_eq!(retry.request_hash, request_hash("video-b", &original.prompt));
     assert_eq!(retry.prompt, original.prompt);
     assert_eq!(retry.duration_seconds, Some(8));
     assert_eq!(retry.phase, "prepared");
@@ -64,7 +65,7 @@ fn video_retry_retains_the_receipt_and_normal_prepare_follows_the_successor() {
     drop(db);
     let db = Database::open(&path).unwrap();
     assert_eq!(
-        db.retry_courseware_video(root, &project.project_id, &principal, &original.intent_id)
+        db.retry_courseware_video(root, &project.project_id, &principal, &original.intent_id, None)
             .unwrap()
             .intent_id,
         retry.intent_id

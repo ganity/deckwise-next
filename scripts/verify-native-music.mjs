@@ -97,8 +97,8 @@ try {
     await admit();
     submissions.push(request.kind);
     const task = { taskId: randomUUID(), idempotencyKey: key, requestHash: musicRequestHash(request),
-      kind: request.kind, model: request.model, state: submissions.length === 3 ? 'queued' : 'ready',
-      feeState: submissions.length === 3 ? 'reserved' : 'settled', actualPoints: submissions.length === 3 ? null : 1, reservedPoints: 1,
+      kind: request.kind, model: request.model, state: submissions.length === 4 ? 'queued' : 'ready',
+      feeState: submissions.length === 4 ? 'reserved' : 'settled', actualPoints: submissions.length === 4 ? null : 1, reservedPoints: 1,
       assetRef: request.kind === 'music-export' ? { mime: 'audio/mpeg', sha256: hash(mp3), byteLength: mp3.length } : null };
     jobs.set(key, task);
     if (hidden.has(request.kind)) throw new Error('COURSEWARE_MEDIA_TRANSPORT_FAILED');
@@ -110,7 +110,10 @@ try {
     return task;
   };
   music.find = async (ref, kind) => hidden.has(kind) ? null : jobs.get(ref.idempotencyKey) ?? null;
-  music.candidates = async ref => ({ task: await music.get(ref), candidates: [{ candidateId, order: 0, state: 'completed', exportable: true }] });
+  music.candidates = async ref => {
+    const task = await music.get(ref);
+    return { task, candidates: task.state === 'ready' ? [{ candidateId, order: 0, state: 'completed', exportable: true }] : [] };
+  };
   music.downloadExport = async ref => ({ task: await music.get(ref), bytes: mp3 });
   browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   const syncSurfaces = async () => {
@@ -156,7 +159,7 @@ try {
   const before = await run('context', { kind: 'music' });
   const target = { kind: 'music', sourceSha256: before.sourceSha256, pageNumber: 2 };
   const prepare = { ...target, model: 'music-a', actionId, prompt, music: { title: '观察练习', instrumental: true } };
-  const generation = await run('prepare', prepare);
+  let generation = await run('prepare', prepare);
   assert.equal(generation.media.phase, 'submission-unknown');
   assert.throws(() => app.agents.editor(sessionId), /打开已绑定的课件/);
 
@@ -209,17 +212,30 @@ try {
   assert.deepEqual((await run('prepare', { ...prepare, model: 'music-b' })).job, generation.job);
   assert.deepEqual(submissions, ['music']);
   hidden.delete('music');
-  const exported = await run('refresh', refresh);
+  const originalTask = jobs.values().next().value;
+  Object.assign(originalTask, { state: 'failed', feeState: 'released', actualPoints: 0, errorCode: 'SUPPLIER_GENERATION_FAILED' });
+  const denied = await run('refresh', refresh);
+  assert.equal(denied.media.task.state, 'failed');
+  const revisedPrompt = '原创歌词：小手轻轻拍，两步向前迈。';
+  generation = await run('prepare', {...prepare, replaceFailedIntentId:refresh.intentId, prompt:revisedPrompt, music:{title:'新观察歌',instrumental:false}});
+  assert.notEqual(generation.job.intentId,refresh.intentId);
+  const revised = await readNativeTeachingPackage(await readFile(savedPath));
+  assert.equal(revised.pages[1].actions[1].prompt,revisedPrompt);
+  assert.equal(revised.pages[1].actions[1].id,actionId);
+  assert.equal(jobs.get([...jobs.keys()][1]).requestHash,musicRequestHash({kind:'music',model:prepare.model,input:revisedPrompt,music:{title:'新观察歌',instrumental:false}}));
+  target.sourceSha256=generation.job.sourceSha256;
+  const exported = generation;
+  console.log('PASS revised lyrics saved to the original slot and submitted with a new generation receipt');
   assert.equal(exported.media.operation, 'music-export');
   assert.equal(exported.media.phase, 'submission-unknown');
   assert.deepEqual(exported.job, generation.job);
-  assert.deepEqual(submissions, ['music', 'music-export']);
+  assert.deepEqual(submissions, ['music', 'music', 'music-export']);
   console.log('PASS generation and export receipts each remain query-only after disconnect');
 
   await post('/api/editor/close', { sessionId });
   const office = await connect();
   assert.deepEqual((await run('context', {})).jobs.filter(job => job.kind === 'music'), [generation.job]);
-  const exportRefresh = { ...refresh, intentId: exported.media.intentId };
+  const exportRefresh = { ...target, intentId: exported.media.intentId };
   await assert.rejects(run('refresh', { ...exportRefresh, retryFailed: true }), /CONFIRMED_TERMINAL_FAILURE/);
   hidden.delete('music-export');
   Object.assign(jobs.get([...jobs.keys()].at(-1)), { state: 'failed', feeState: 'released', actualPoints: 0, assetRef: null });
@@ -242,7 +258,7 @@ try {
   await panel.getByRole('button', { name: '加入当前页', exact: true }).click();
   for (let deadline = Date.now() + 30000; adoptionReplies.length === 0 && Date.now() < deadline;) await delay(100);
   assert.deepEqual(adoptionReplies, ['adopted'], JSON.stringify({ adoptionRequests: adoptionRequests.size, browserErrors, panel: await panel.innerText() }));
-  assert.deepEqual(quotes, ['music', 'music-export', 'music-export']);
+  assert.deepEqual(quotes, ['music', 'music', 'music-export', 'music-export']);
   assert.deepEqual(submissions, quotes);
   assert.deepEqual(await readFile(path), input, 'Original input was modified');
   const saved = await readNativeTeachingPackage(await readFile(savedPath));
@@ -337,7 +353,7 @@ try {
   assert.equal(updated.pages[2].actions.filter(action=>action.videoAssetId===videoId).length,1);
   console.log('PASS independent creative video adopted once on page 3, stale target refused');
   console.log(JSON.stringify({ pages: saved.pages.length, quotes: quotes.length, submissions: submissions.length, realCharges: 0,
-    manualInterventions: 0, simulatedFailures: ['lost generation receipt', 'lost export receipt', 'failed first export'], seconds: (performance.now() - started) / 1000 }));
+    manualInterventions: 0, simulatedFailures: ['lost generation receipt', 'failed original lyrics', 'lost export receipt', 'failed first export'], seconds: (performance.now() - started) / 1000 }));
 } finally {
   clearInterval(surfacesTimer);
   await browser?.close();

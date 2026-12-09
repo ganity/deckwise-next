@@ -186,6 +186,27 @@ test('a restarted turn refreshes the original generation intent and waits for co
   assert.deepEqual(calls, [['courseware_workflow_get', {}], ['courseware_scene_image_advance', { intentId }]]);
 });
 
+test('a scoped scene image waits on its own intent with an older uncertain scene image', async () => {
+  const {CoursewareTurnContinuation}=await import('./domain.mjs');
+  const planSha256=digest('plan');
+  const old={intentId:'old',planSha256,current:true,phase:'submission-unknown'};
+  const image={intentId:'new',planSha256,current:true,phase:'submitted'};
+  const continuation=new CoursewareTurnContinuation(), polled=[];
+  const name='courseware_scene_image_prepare';
+  continuation.observe({message:{content:[{type:'toolCall',name,id:'call',arguments:{}}],stopReason:'toolUse'},
+    toolResults:[{toolName:name,toolCallId:'call',isError:false,details:{image,waitingFor:'service'}}]});
+  await continuation.finish({message:{content:[],stopReason:'stop'},toolResults:[]},{
+    canWait:()=>true,
+    async execute(name,args){
+      if(name==='courseware_workflow_get') return {details:{task:{taskType:'scene'},plan:{sha256:planSha256,approvedSha256:planSha256},images:[old,image]}};
+      polled.push(args.intentId);
+      assert.equal(name,'courseware_scene_image_advance');
+      return {details:{image:{...image,asset:{sha256:digest('image')}},requiresHumanSelection:true}};
+    },
+  });
+  assert.deepEqual(polled,[image.intentId]);
+});
+
 test('a submitted plan waits for approval without resubmitting on the final response', async () => {
   const entries = [];
   const conversation = {
@@ -645,6 +666,15 @@ test('scene approval checks owning durable Chat and journals its reference sheet
   const prepared = await post('/api/scene', { sessionId, action: 'prepare', args });
   assert.equal(prepared.model, 'scene-master');
   const sceneState = await app.agents.get(sessionId);
+  assert.equal(sceneState.images.layerFallback, sceneState.workflow.generation.layerFallback);
+  const relay = t.mock.method(app.agents.auth.coursewareMedia.magicLayers, 'split', async input => {
+    assert.equal(input.image, bytes);
+    assert.equal(input.key, prepared.intentId);
+    assert.equal(typeof input.plan, 'function');
+    throw new Error('test relay reached');
+  });
+  await assert.rejects(sceneState.images.layerFallback({ bytes, key: prepared.intentId }), /test relay reached/);
+  relay.mock.restore();
   const recovered = await sceneState.workflow.execute(sessionId, 'courseware_scene_image_refresh', {}, () => true);
   assert.equal(recovered.image.intentId, prepared.intentId);
   assert.equal(recovered.requiresGeneration, true);
@@ -688,7 +718,15 @@ test('scene approval checks owning durable Chat and journals its reference sheet
   await setModel('draw');
   const explicit = await post('/api/scene', { sessionId, action:'prepare', args:{...args, model:'scene-master'} });
   assert.equal(explicit.intentId, resumed.intentId);
+  const routeCalls = [];
+  app.agents.auth.coursewareMedia.resolveScenePool = async (kind, key) => {
+    assert.match(key, /^[a-f0-9]{64}$/);
+    routeCalls.push([kind, key]);
+    return kind === 'image' ? 'draw' : 'mxapi-layers-flash';
+  };
+  await setModel('@pool');
   const replacement = await post('/api/scene', { sessionId, action: 'prepare', args: { ...args, instructions: 'Change to watercolor' } });
+  assert.equal(routeCalls[0][0], 'image');
   assert.equal(replacement.model, 'draw');
   const { intent: draw } = await app.core.call('courseware.sceneImage.get', {sessionId, principalKey:principal.key,intentId:replacement.intentId});
   assert.deepEqual(draw.request.parameters, { size:'1280x800' });
@@ -753,6 +791,86 @@ test('scene approval checks owning durable Chat and journals its reference sheet
   const adopted = await post('/api/scene', {sessionId,action:'adopt',
     args:{intentId:manual.intentId,expectedSelectedIntentId:replacement.intentId}});
   assert.deepEqual(adopted.filter(row=>row.selected).map(row=>row.intentId),[manual.intentId]);
+  assert.deepEqual(routeCalls[0], routeCalls[1]);
+  app.agents.auth.coursewareMedia.getLayerModels = async () => [{model:'mxapi-layers-flash', supportsReferenceImage:true}, {model:'scene-layers', supportsReferenceImage:true}];
+  assert.deepEqual((await post('/api/scene/layer-models', {})).map(item=>item.model), ['mxapi-layers-flash','scene-layers']);
+  const layerArgs = {...args, target:{kind:'cleanPlate'}, referenceIntentId:manual.intentId};
+  const layer = await post('/api/scene', { sessionId, action:'prepare', args:layerArgs });
+  assert.equal(layer.model, 'scene-layers');
+  const oldScope = {sessionId, principalKey:principal.key, intentId:layer.intentId};
+  const {intent:oldRequest} = await app.core.call('courseware.sceneImage.begin', oldScope);
+  const oldRef = {taskId:'old-layer-task', idempotencyKey:oldRequest.idempotencyKey, requestHash:oldRequest.requestHash};
+  await app.core.call('courseware.sceneImage.bind', {...oldScope, taskRef:oldRef});
+  const mediaClient = app.agents.auth.coursewareMedia;
+  let oldTask = { ...oldRef, kind:'image-layers', model:'scene-layers', state:'running', feeState:'pending', actualPoints:null };
+  mediaClient.getImage = async ref => { assert.deepEqual(ref, oldRef); return oldTask; };
+  const oldMagic = t.mock.method(mediaClient.magicLayers, 'split', async input => {
+    assert.equal(input.key, oldRef.idempotencyKey);
+    throw Error('COURSEWARE_MAGICLAYERS_INCOMPLETE');
+  });
+  const advance = input => resumedWorkflow.execute(sessionId, 'courseware_scene_image_advance', input, () => true);
+  await assert.rejects(advance({intentId:layer.intentId, retryFailed:true}), /CONFIRMED_TERMINAL_FAILURE/);
+  oldTask = {...oldTask,state:'failed',feeState:'released',actualPoints:0,errorCode:'UPSTREAM_HTTP_429'};
+  await assert.rejects(advance({intentId:layer.intentId}), /COURSEWARE_MAGICLAYERS_INCOMPLETE/);
+  assert.equal(oldMagic.mock.callCount(), 1);
+  await post('/api/rpc', {method:'settings.set', params:{defaultSceneLayerModel:'@pool'}});
+  mediaClient.getImageQuote = async (model, _signal, kind) => {
+    assert.equal(model,'mxapi-layers-flash');
+    assert.equal(kind,'image-layers');
+    return {model, kind, maxChars:4000, maxPoints:3, expiresAt:new Date(Date.now()+30_000).toISOString()};
+  };
+  const submission = t.mock.method(mediaClient,'submitConfirmedImage',async (key, request, _quote, _signal, _projectId, _check, admit)=>{
+    assert.equal(request.model, 'mxapi-layers-flash');
+    assert.notEqual(key, oldRef.idempotencyKey);
+    assert.equal(request.referenceImage.sha256, oldRequest.request.referenceImage.sha256);
+    assert.equal(request.referenceImage.mimeType, 'image/png');
+    assert.deepEqual(Buffer.from(request.referenceImage.bytesBase64, 'base64'), manualImage);
+    await admit();
+    const items = await app.core.call('courseware.sceneImage.list', {sessionId,principalKey:principal.key});
+    const {intent} = items.intents.find(row=>row.intent.idempotencyKey===key);
+    return {taskId:'new-layer-task', idempotencyKey:key, requestHash:intent.requestHash, model:request.model,
+      kind:'image-layers', state:'submitted', feeState:'reserved', actualPoints:null};
+  });
+  const retry = (await advance({intentId:layer.intentId,retryFailed:true})).image;
+  assert.equal(retry.model, 'mxapi-layers-flash');
+  assert.notEqual(retry.intentId, layer.intentId);
+  assert.equal(retry.referenceImage.intentId, manual.intentId);
+  assert.equal(routeCalls.at(-1)[0], 'image-layers');
+  assert.notEqual(routeCalls.at(-1)[1], routeCalls[0][1]);
+  assert.equal((await app.core.call('courseware.sceneImage.get', oldScope)).intent.taskRef.taskId, oldRef.taskId);
+  await assert.rejects(advance({intentId:layer.intentId,retryFailed:true}), /No current saved image/);
+  assert.equal(oldMagic.mock.callCount(), 1);
+  assert.equal(submission.mock.callCount(), 1);
+  await post('/api/rpc', {method:'settings.set', params:{defaultSceneLayerModel:'mxapi-layers-flash'}});
+  assert.equal((await post('/api/scene', { sessionId, action:'prepare', args:layerArgs })).intentId, retry.intentId);
+  const retired = await post('/api/scene', {sessionId, action:'prepare', args:{...args, model:'scene-master', instructions:'Alternate cover'}});
+  assert.equal(retired.model,'scene-master');
+  const masterScope = {sessionId, principalKey:principal.key, intentId:retired.intentId};
+  const {intent:oldMaster} = await app.core.call('courseware.sceneImage.begin', masterScope);
+  const masterRef = {taskId:'retired-master-task', idempotencyKey:oldMaster.idempotencyKey, requestHash:oldMaster.requestHash};
+  await app.core.call('courseware.sceneImage.bind', {...masterScope, taskRef:masterRef});
+  mediaClient.getImage = async ref => {
+    assert.deepEqual(ref, masterRef);
+    return {...ref, kind:'image', model:'scene-master', state:'failed', feeState:'released', actualPoints:0};
+  };
+  mediaClient.getImageModels = async () => [{model:'draw', supportsReferenceImage:true, imageOptions:{sizeKey:'size',resolutions:['1K']}}];
+  await post('/api/rpc', {method:'settings.set', params:{defaultSceneMasterModel:'draw'}});
+  mediaClient.getImageQuote = async (model, _signal, kind) => ({model, kind, maxChars:4000, maxPoints:3, expiresAt:new Date(Date.now()+30_000).toISOString()});
+  submission.mock.mockImplementation(async (key, request, _quote, _signal, _projectId, _check, admit) => {
+    assert.equal(request.model, 'draw');
+    assert.equal(request.input, oldMaster.request.input);
+    assert.equal(request.referenceImage.sha256, oldMaster.request.referenceImage.sha256);
+    assert.notEqual(key, masterRef.idempotencyKey);
+    await admit();
+    const {intents} = await app.core.call('courseware.sceneImage.list',{sessionId,principalKey:principal.key});
+    const {intent} = intents.find(row=>row.intent.idempotencyKey===key);
+    return {taskId:'replacement-master', idempotencyKey:key, requestHash:intent.requestHash, model:request.model,
+      kind:'image', state:'submitted', feeState:'reserved', actualPoints:null};
+  });
+  const masterRetry = (await advance({intentId:retired.intentId, retryFailed:true})).image;
+  assert.equal(masterRetry.model,'draw');
+  assert.notEqual(masterRetry.intentId,retired.intentId);
+  assert.equal((await app.core.call('courseware.sceneImage.get',masterScope)).intent.taskRef.taskId, masterRef.taskId);
   const sceneStateAfterRestart=await app.agents.get(sessionId);
   app.agents.auth.coursewareMedia.getImageModels = async () => { throw Error('Image model catalog unavailable'); };
   await sceneStateAfterRestart.changeSceneBackground({planSha256:sha256,pageId:args.pageId,imageId:id,expected:null},()=>true);
@@ -775,6 +893,26 @@ test('scene approval checks owning durable Chat and journals its reference sheet
   assert.equal(references[0].name, 'fox.png');
   assert.match(references[0].path, /visual-settings\/.*\.png$/);
   assert.deepEqual(await readFile(references[0].path), bytes);
+});
+
+test('desktop asks the gateway for one concrete pool alias before quoting', async () => {
+  const { DesktopAuthSession } = await import('./domain.mjs');
+  const media = new DesktopAuthSession({ dataDir:root, log() {} }).coursewareMedia;
+  const principal = {}, key = 'a'.repeat(64);
+  let result = {code:200, data:{model:'mxapi-layers-draw-5-5'}};
+  Object.assign(media.options, {
+    getPrincipal:() => principal, resolveAccessToken:async () => 'test-token',
+    fetch:async (url, init) => {
+      assert.ok(url.endsWith('/courseware/media/models?kind=image-layers'));
+      assert.equal(init.headers.get('x-courseware-scene-route'), key);
+      return Response.json(result);
+    },
+  });
+  assert.equal(await media.resolveScenePool('image-layers', key), result.data.model);
+  result = {code:46003};
+  await assert.rejects(media.resolveScenePool('image-layers', key), /至少一个已发布的分层模型/);
+  result = {code:200, data:[{model:'old-catalog'}]};
+  await assert.rejects(media.resolveScenePool('image-layers', key), /网关未返回场景模型池成员/);
 });
 
 test('desktop downloads a generated image with no ledger receipt yet', async () => {

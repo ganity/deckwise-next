@@ -187,13 +187,13 @@ test('image archive waits until the completed task is settled',async()=>{
 test('confirming cover style adopts image before continuing the original workflow',async()=>{
  const session=sessions[0],plan={sha256:'plan',approvedSha256:'plan',title:'规划',pages:[{pageId:'cover',title:'封面',visibleText:[]}]};
  const row:any={intentId:'image',pageId:'cover',planSha256:'plan',current:true,selected:false,target:{kind:'visualMaster'},asset:{sha256:'asset'}};const calls:string[]=[];
- let replacement:'absent'|'pending'|'ready'='absent',selected=false,adoptionPolls=0;
+ let replacement:'absent'|'pending'|'ready'='absent',selected=false,reviewFinished=false,adoptionPolls=0;
  const newCover=()=>({...row,intentId:'replacement',selected,phase:'submitted',
   ...(replacement==='pending'?{asset:null,task:{state:'queued'}}:{asset:{sha256:'new-asset'}})});
  const app=await open('./App.tsx',{width:1440,height:960,network:{...network,
   [base+'/api/chat/state?id=one']:{body:{session,entries:[],busy:false,model:{mode:'managed',modelId:'test'},editor:{}}},
   [base+'/api/workflow?id=one']:{body:{task:{taskType:'scene'},plan}},
-  ['POST '+base+'/api/scene']:(request:any)=>{const input=JSON.parse(request.body??'{}');if(input.action==='adoptStart'){calls.push('adopt:'+input.args.intentId);return {body:{requestId:input.args.requestId}};}if(input.action==='adoptStatus'){adoptionPolls++;if(adoptionPolls<3)return {body:{pending:true}};selected=true;return {body:{pending:false,result:[row,newCover()]}};}if(input.action==='status')return {body:newCover()};if(input.action==='preview')return {body:{image:input.args.intentId==='replacement'?newCover():row,dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAPAAAACMCAIAAADN17N/AAABoklEQVR4nO3csQmAUBAFQauxLKu0KyMzQ4tQ+McyMAVcsOm77bofyNiWXwA/EjQpgiZF0KQImhRBkyJoUgRNiqBJETQpgiZF0KQImhRBkyJoUgRNiqBJETQpgiZF0KQImhRBkyJoUgRNiqBJ+Rr0fpzwL0GTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCkrg4ZRBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KV2CMI2hSBE2KoEkRNCmCJkXQpAiaFEGTsjJoGEXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSrL4ZR9CkCJoUQZMiaFIETYqgSRE0KYImZWXQMIqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KS9QzDvmR4IpdAAAAABJRU5ErkJggg=='}};return {body:replacement==='absent'?[row]:[row,newCover()]};},
+  ['POST '+base+'/api/scene']:(request:any)=>{const input=JSON.parse(request.body??'{}');if(input.action==='adoptStart'){calls.push('adopt:'+input.args.intentId);return {body:{requestId:input.args.requestId}};}if(input.action==='adoptStatus'){adoptionPolls++;if(!reviewFinished)return {body:{pending:true}};selected=true;return {body:{pending:false,result:[row,newCover()]}};}if(input.action==='status')return {body:newCover()};if(input.action==='preview')return {body:{image:input.args.intentId==='replacement'?newCover():row,dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAPAAAACMCAIAAADN17N/AAABoklEQVR4nO3csQmAUBAFQauxLKu0KyMzQ4tQ+McyMAVcsOm77bofyNiWXwA/EjQpgiZF0KQImhRBkyJoUgRNiqBJETQpgiZF0KQImhRBkyJoUgRNiqBJETQpgiZF0KQImhRBkyJoUgRNiqBJ+Rr0fpzwL0GTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCkrg4ZRBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KV2CMI2hSBE2KoEkRNCmCJkXQpAiaFEGTsjJoGEXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSBE2KoEkRNCmCJkXQpAiaFEGTImhSrL4ZR9CkCJoUQZMiaFIETYqgSRE0KYImZWXQMIqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KYImRdCkCJoUQZMiaFIETYqgSRE0KS9QzDvmR4IpdAAAAABJRU5ErkJggg=='}};return {body:replacement==='absent'?[row]:[row,newCover()]};},
   ['POST '+base+'/api/chat/input']:(request:any)=>{const input=JSON.parse(request.body??'{}');calls.push(input.text);if(calls.length===1)replacement='pending';return {body:{accepted:true}};},
  }});
  await app.waitFor('label:正在编写的课件');await app.press('label:正在编写的课件');await app.press('label:展开工作面板');await app.press('label:课件规划');
@@ -210,8 +210,12 @@ test('confirming cover style adopts image before continuing the original workflo
  replacement='ready';
  await app.waitFor(approval,{timeout:15000});
  await app.waitUntil(()=>app.enabled(approval),{timeout:15000});
- await app.press(approval);await app.waitUntil(()=>calls.length===3);
- expect(adoptionPolls).toBe(3);expect(calls[1]).toBe('adopt:replacement');expect(calls[2]).toContain('我已确认封面画风');expect(calls[2]).toContain('不要重复提交');expect(calls[2]).not.toContain('音乐');
+ await app.press('label:还原工作面板');await app.waitFor(approval);
+ await app.press(approval);await app.waitFor('label:正在核对封面…');
+ await app.waitFor('text:已收到画风选择，正在核对封面…');
+ await app.waitUntil(()=>adoptionPolls>0);expect(calls.length).toBe(2);
+ reviewFinished=true;await app.waitUntil(()=>calls.length===3);
+ expect(calls[1]).toBe('adopt:replacement');expect(calls[2]).toContain('我已确认封面画风');expect(calls[2]).toContain('不要重复提交');expect(calls[2]).not.toContain('音乐');
 },60000);
 
 test('leaving an edited file asks before changing the work-panel tab',async()=>{

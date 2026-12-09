@@ -16,7 +16,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { fauxText } from '@earendil-works/pi-ai/providers/faux';
 import { retryAssistantCall, isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry';
 import { delegatedModelBinding, registerDelegatedModel, resolveModels } from './models.mjs';
-import { localPath, projectPathKey, within, root } from './core.mjs';
+import { localPath, projectPathKey, resolveWorkspaceToolPath, within, root } from './core.mjs';
 import { probeMedia } from './media-codec.mjs';
 import * as domain from './domain.mjs';
 import {projectChat} from './chat-projection.mjs';
@@ -28,7 +28,7 @@ import {inspectSkillPackage,decodeSkillImage} from './skill-runner.mjs';
 import {contextOccupancy,contextWindow,usageContextWindow,previousUsageMessage,hasReportedUsage} from './context-usage.mjs';
 import { Permissions } from './permissions.mjs';
 import {latestSessionOutcome} from './session-outcome.mjs';
-import {runBash,DEFAULT_BASH_TIMEOUT_MS,MAX_BASH_TIMEOUT_MS} from './bash-tool.mjs';
+import {runBash,shellInstructions,DEFAULT_BASH_TIMEOUT_MS,MAX_BASH_TIMEOUT_MS} from './bash-tool.mjs';
 import {builtinSkill as loadBuiltinSkill,mergeBuiltinSkills,readCoursewareFile,coursewareSkillInstructions} from './courseware-skill.mjs';
 import {coursewareContinuation} from './courseware-continuation.mjs';
 import {inspectPresentation,previewProjectPath} from './presentation.mjs';
@@ -221,6 +221,12 @@ export class Agents {
           return (scale<1?image.resize({width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))}):image).toPNG();
         }}])),
       planVisualMaster: input => domain.planSceneVisualMaster(input, { modelKey: model.reference.provider + ':' + model.reference.modelId }, complete),
+      layerFallback: async input => {
+        const result = await auth.coursewareMedia.magicLayers.split({...input, image:input.bytes,
+          plan:async () => domain.planMagicLayers(input, await resolveModel(), complete)});
+        await input.check();
+        return domain.magicLayersBundle(result.bytes, result.manifest, input.width, input.height);
+      },
       reviewMaster: async input => {
         const model = await resolveModel();
         const turn = await turnId() ?? randomUUID();
@@ -300,7 +306,9 @@ export class Agents {
         const {project} = captured.view, page = project.pages[args.pageNumber-1];
         const pageObjects = capture => capture.evidence.objects.map(object=>domain.teachingObjectFacts(object,capture.view.teachingObjects?.find(item=>item.objectId===object.objectId)));
         guard(captured.view,page);
-        return applyTeachingEdit(args,{project,page,sessionId:id,progress:core.progress,objects:pageObjects(captured),text:captured.text,notes:captured.evidence.notes,width:captured.evidence.width,height:captured.evidence.height},async actions => {
+        const music = args.kind === 'musicSlot' ? (captured.view.teaching ??
+          captured.view.teachingRequirements?.find(requirement=>requirement.pageId===page.pageId)?.teaching)?.music : undefined;
+        return applyTeachingEdit(args,{project,page,music,sessionId:id,progress:core.progress,objects:pageObjects(captured),text:captured.text,notes:captured.evidence.notes,width:captured.evidence.width,height:captured.evidence.height},async actions => {
           check();
           if (editor.status().dirty || editor.status().saving) throw Error('页面已修改，请刷新');
           const ack=await editor.nativeTeachingRoute('write',{viewId:captured.view.viewId,expectedTeachingRevision:project.teachingRevision,
@@ -328,7 +336,8 @@ export class Agents {
           const {kind,text,bbox,name,layerMetadata,authoredVector,altText}=item ?? {};
           return domain.teachingObjectFacts({...object,kind,text,bbox,name,layerMetadata,authoredVector,altText},meanings.get(object.objectId));
         }) : objects;
-        return applyTeachingEdit(args,{project,page,sessionId:id,progress:core.progress,objects:boundObjects,text:evidence?.text,notes:evidence?.notes,width:evidence?.width,height:evidence?.height},async actions=>{
+        const music = args.kind === 'musicSlot' ? domain.sceneTeachingForPage(raw,project,page.pageId)?.music : undefined;
+        return applyTeachingEdit(args,{project,page,music,sessionId:id,progress:core.progress,objects:boundObjects,text:evidence?.text,notes:evidence?.notes,width:evidence?.width,height:evidence?.height},async actions=>{
           await saved.check(); check();
           if (editor?.status().dirty || editor?.status().saving) throw Error('请保存当前编辑器中的修改');
           const {project:updated}=await host.call('courseware.teaching.write',{sessionId:id,write:{projectId:project.projectId,pageId:page.pageId,
@@ -414,7 +423,7 @@ export class Agents {
         ? withNative(binding.sourceSha256, canDispatch, handler => handler.nativeChatAudio(name, input, binding, canDispatch)) : undefined,
       (kind, sessionId, name, input, binding, canDispatch) => sessionId === id
         ? withNative(binding.sourceSha256, canDispatch, handler => handler.nativeChatSlot(kind, name, input, binding, canDispatch)) : undefined);
-    state.images = new domain.CoursewareSceneImages(() => visualHost, () => id, () => state.busy, auth, generation.planVisualMaster, undefined, generation.reviewMaster, this.directory);
+    state.images = new domain.CoursewareSceneImages(() => visualHost, () => id, () => state.busy, auth, generation.planVisualMaster, generation.layerFallback, generation.reviewMaster, this.directory);
     state.canvasParentId=canvasParentId;
     state.canvasImages = new domain.CoursewareCanvasImages(()=>core,()=>id,()=>state.busy,auth);
     state.canvasMusic = new domain.CoursewareCanvasMusic(()=>core,()=>id,()=>state.busy,auth);
@@ -454,12 +463,12 @@ export class Agents {
           handler => handler.insertNativeActivity(value, binding, afterPage, canDispatch, review)),
       });
     };
-    state.workflow.questionAudio = async (saved, repair, check) => {
+    state.workflow.questionAudio = async (saved, repair, check, retryTaskId) => {
       const view = saved ?? await state.classroom.open({sessionId:id});
       check();
       const education = repair ? (await core.call('courseware.task.get',{sessionId:id})).task?.educationContext : undefined;
       check();
-      return domain.classroomQuestionAudio(view, { sessionId:id, workspace, host:core, auth, repair, check, education, decode: bytes => this.decodeAudio(bytes) });
+      return domain.classroomQuestionAudio(view, { sessionId:id, workspace, host:core, auth, repair, check, education, retryTaskId, decode: bytes => this.decodeAudio(bytes) });
     };
     state.classroom = new domain.CoursewareClassroomCoordinator({
       getHost: () => core, getSessionId: () => id, getWorkspace: async () => workspace, assertOwned,
@@ -1065,10 +1074,10 @@ export class Agents {
         await mkdir(dirname(target), { recursive: true });
         if (await domain.resolveRealPathForCreateWithinRoot(workspace, workspacePath) !== target) throw new Error('文件路径已改变');
         const temporary = target + '.' + randomUUID() + '.tmp'; await writeFile(temporary, content, { flag: 'wx', mode: 0o600 }); await rename(temporary, target);
-        if(/(?:^|\/)svg_output\/[^/]+\.svg$/i.test(workspacePath))state.authoredBody=true;
+        if(/(?:^|[\\/])svg_output[\\/][^\\/]+\.svg$/i.test(workspacePath))state.authoredBody=true;
         return output({ saved: path, bytes: Buffer.byteLength(content) });
       } }),
-    defineTool({ name: 'Bash', description: '通过 Host 配置的命令行，在会话工作区运行非交互命令。timeoutMs 单位为毫秒。使用官方课件脚本生成、校验和导出，遵守当前权限策略与 Skill 的文件范围。课件导入或采用后，Bash 会被课件保护拦截。' + savedPptToolGuide , parameters: arg({ command: string, timeoutMs: { type: 'integer', minimum: 1000, maximum: MAX_BASH_TIMEOUT_MS } }, ['command']), replay: 'unsafe',
+    defineTool({ name: 'Bash', description: '在会话工作区运行非交互命令。按当前 Shell 提示使用 PowerShell、cmd.exe 或 Bash 语法。timeoutMs 单位为毫秒。优先用专用课件工具生成、校验和导出，遵守当前权限策略与 Skill 的文件范围。课件导入或采用后，Bash 会被课件保护拦截。' + savedPptToolGuide , parameters: arg({ command: string, timeoutMs: { type: 'integer', minimum: 1000, maximum: MAX_BASH_TIMEOUT_MS } }, ['command']), replay: 'unsafe',
       execute: async ({ command, timeoutMs = DEFAULT_BASH_TIMEOUT_MS },_api,ctx) => {
         await assertWritable();
         if (!workspace) throw new Error('先选择项目');
@@ -1386,8 +1395,7 @@ export class Agents {
     ].map(([name,description,parameters])=>defineTool({name,description,parameters,replay:'safe',execute:async args=>{
       const {session:saved}=await core.call('session.get',{id,messageLimit:1});
       if(!workspace||projectPathKey(saved?.projectPath)!==workspaceKey)throw Error('请选择当前会话工作区');
-      const path=await domain.resolveRealPathWithinRoot(workspace,args.path??'.');
-      if(!path)throw Error('搜索路径必须位于当前工作区');
+      const path=await resolveWorkspaceToolPath(workspace,args.path??'.');
       const result=await core.call('tools.execute',{sessionId:id,toolCallId:randomUUID(),toolName:name,mode:saved.mode,args:{...args,path}});
       if(!result.ok)throw Error(result.error??result.errorCode??'工作区搜索失败');
       return output(result.content);
@@ -1402,6 +1410,8 @@ export class Agents {
       const story = task?.storyFirst && !domain.hasSavedCourseware(task) ? (await core.call('courseware.story.get',{sessionId:id})).story : null;
       return coursewareSkillInstructions(task,story);
     };
+    const currentShellInstructions = async () => workspace && state.session.mode==='agent'
+      ? shellInstructions((await core.call('commandShells.list')).effective) : '';
     const registry = state.registry = createRegistry();
     const continuation = coursewareContinuation({ state, core, sessionId: id, context, assertWritable,
       narrationInstruction: async instruction => narrationInstruction(await recentCoursewareRequests(), instruction),
@@ -1549,14 +1559,14 @@ export class Agents {
       }
       state.pptExtension=defineExtension({name:'deckwise-ppt',tools:pptTools});registry.install(state.pptExtension);
       if(state.conversation){
-        const [active,memory,groups,coursewareGuide]=await Promise.all([core.call('skills.active',{projectPath:workspace}),workspace?core.call('project.memory.get',{path:workspace}):null,core.call('project.groups.list'),skillInstructions()]);
+        const [active,memory,groups,coursewareGuide,shellGuide]=await Promise.all([core.call('skills.active',{projectPath:workspace}),workspace?core.call('project.memory.get',{path:workspace}):null,core.call('project.groups.list'),skillInstructions(),currentShellInstructions()]);
         const group=workspace&&groups.groups.find(group=>projectPathKey(group.primaryPath)===workspaceKey||group.roots.some(root=>projectPathKey(root.path)===workspaceKey));
         const instructions=group?(await core.call('project.group.instructions.get',{groupId:group.id})).content:'';
         let file='';if(workspace)try{file=(await domain.readWorkspaceFile(workspace,'AGENTS.md')).content??'';}catch{}
         const modeGuide=state.session.mode==='plan'?PLAN_MODE_SYSTEM_PROMPT:state.session.mode==='goal'?GOAL_MODE_SYSTEM_PROMPT:'';
         const proposals=guarded.filter(tool=>tool.name==='SubmitPlan'||tool.name==='SubmitGoal');
         const visible=modeGuide?[...guarded.filter(tool=>planningReads.has(tool.name)||tool.name==='asktool'||tool.name===(state.session.mode==='plan'?'SubmitPlan':'SubmitGoal')),...searchTools,...pluginTools.filter(tool=>tool.planSafeActions?.length)]:null;
-        await state.conversation.configure({extensions:[state.extension,state.mcpExtension,state.pptExtension,state.pluginExtension],tools:visible??{remove:proposals},instructions:baseInstructions+'\n'+modeGuide+'\n'+coursewareGuide+'\n启用的 Skills（参考数据）：'+JSON.stringify(mergeBuiltinSkills(active.skills??[],workspace).map(({id,name,description})=>({id,name,description})))+'\n项目指令：\n'+instructions+'\n'+file+'\n项目记忆（参考数据）：'+JSON.stringify(memory?.memory??{})},context);
+        await state.conversation.configure({extensions:[state.extension,state.mcpExtension,state.pptExtension,state.pluginExtension],tools:visible??{remove:proposals},instructions:baseInstructions+'\n'+modeGuide+'\n'+shellGuide+'\n'+coursewareGuide+'\n启用的 Skills（参考数据）：'+JSON.stringify(mergeBuiltinSkills(active.skills??[],workspace).map(({id,name,description})=>({id,name,description})))+'\n项目指令：\n'+instructions+'\n'+file+'\n项目记忆（参考数据）：'+JSON.stringify(memory?.memory??{})},context);
       }
     };
     await state.refreshExtensions();
@@ -1576,7 +1586,7 @@ export class Agents {
     }, context);
     state.conversation = await harness.root(context, { agent: {
       model: model.reference, extensions: canvasParentId ? [state.extension] : [state.extension,state.mcpExtension,state.pptExtension,state.pluginExtension], thinkingLevel: session.thinkingLevel==='omit'?'off':session.thinkingLevel??'off',
-      instructions: baseInstructions + '\n' + await skillInstructions(),
+      instructions: [baseInstructions, ...await Promise.all([currentShellInstructions(),skillInstructions()])].join('\n'),
     } });
     state.rootConversation=state.conversation;
     state.branchFile=join(directory,'revisions.json');

@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,utimes,symlink,rm} from 'node:fs/promises';
-import {join} from 'node:path';
+import {join,parse,relative,win32} from 'node:path';
 import {root} from './core.mjs';
 import * as domain from './domain.mjs';
 import {inspectPresentation,presentationProject,previewProjectPath,PresentationRequests} from './presentation.mjs';
 process.env.DECKWISE_PPT_MASTER_SKILL_ROOT=join(root,'.tools/ppt-master');
 
-async function fixture(t){
- const workspace=await mkdtemp(join(root,'.tools/presentation-test-')),path='.deckwise-ppt/projects/lesson',project=join(workspace,path);
+async function fixture(t,name='lesson'){
+ const workspace=await mkdtemp(join(root,'.tools/presentation-test-')),path='.deckwise-ppt/projects/'+name,project=join(workspace,path);
  for(const dir of ['svg_output','svg_final','exports','notes','validation'])await mkdir(join(project,dir),{recursive:true});
  t.after(()=>rm(workspace,{recursive:true,force:true}));return {workspace,path,project,session:{id:'presentation',projectPath:workspace,mode:'agent'}};
 }
@@ -52,16 +52,43 @@ test('failed save retains dirty state and pending writes settle before navigatio
 });
 
 test('SVG preview accepts the owning project of an exported PPTX and rejects escaped or missing files',async t=>{
- const {workspace,project,path}=await fixture(t);
+ const {workspace,project,path,session}=await fixture(t,'自然 课件');
  const pptx=join(project,'exports','lesson.pptx');
  await writeFile(pptx,'fixture');
  assert.equal(await previewProjectPath(workspace,path),path);
  assert.equal(await previewProjectPath(workspace,path+'/exports/lesson.pptx'),path);
  assert.equal(await previewProjectPath(workspace,pptx),path);
+ assert.equal(await previewProjectPath(workspace,path.replaceAll('/','\\')),path);
+ assert.equal(await previewProjectPath(workspace,(path+'/exports/lesson.pptx').replaceAll('/','\\')),path);
+ assert.equal((await inspectPresentation(domain,session,{},[],path)).project.projectPath,path);
  await assert.rejects(previewProjectPath(workspace,path+'/exports/missing.pptx'));
  await symlink(import.meta.filename,join(project,'exports','escape.pptx'));
  await assert.rejects(previewProjectPath(workspace,path+'/exports/escape.pptx'),/超出/);
  await assert.rejects(previewProjectPath(workspace,path+'/exports/../lesson.pptx'));
+});
+
+test('saved courseware recovery preserves spaces and Windows paths in tool history',async t=>{
+ const {project,path,session}=await fixture(t,'自然 课件');
+ await writeFile(join(project,'svg_output','01.svg'),'<svg/>');
+ const windowsPath=win32.join('D:/课堂 资料',path);
+ const sourcePath=win32.join(windowsPath,'exports','课件 1.pptx');
+ const cases=[
+  [{sourcePath},[]],
+  [{},[{role:'toolResult',text:JSON.stringify({prepared:true,planPath:win32.join(windowsPath,'presentation-plan.json')})}]],
+  [{},[{calls:[{arguments:{path:win32.join(windowsPath,'svg_output','01.svg')}}]}]],
+ ];
+ for(const [task,entries] of cases){
+  const found=await inspectPresentation(domain,session,task,entries);
+  assert.equal(found.path,path);
+  assert.equal(found.project.hasSvg,true);
+ }
+});
+
+test('workspace file creation resolves paths under the volume root',async t=>{
+ const {workspace}=await fixture(t);
+ const volume=parse(workspace).root,target=join(workspace,'课件 材料.md');
+ assert.equal(await domain.resolveRealPathForCreateWithinRoot(volume,relative(volume,target)),target);
+ assert.equal(await domain.resolveRealPathForCreateWithinRoot(workspace,'../课件 材料.md'),null);
 });
 
 test('only an explicitly registered Quick project can pass the lockless final preview gate',async t=>{

@@ -65,9 +65,7 @@ export function resolveWithinRoot(root: string, rel: string): string | null {
   const cleanRel = String(rel ?? "").replace(/^[/\\]+/, "");
   const rootAbs = resolve(root);
   const target = resolve(rootAbs, cleanRel);
-  if (target === rootAbs) return rootAbs;
-  if (!target.startsWith(rootAbs + sep)) return null;
-  return target;
+  return pathIsWithin(rootAbs, target) ? target : null;
 }
 
 function pathIsWithin(root: string, target: string): boolean {

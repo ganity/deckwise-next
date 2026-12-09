@@ -175,6 +175,20 @@ export class CoursewareMediaClient extends CoursewareMediaTransport {
     return this.models("image", signal, false, canvas);
   }
 
+  async resolveScenePool(kind: "image" | "image-layers", routeKey: string): Promise<string> {
+    let result: unknown;
+    try {
+      result = await this.imageJson(`/courseware/media/models?kind=${kind}`, this.principal(), undefined,
+        { headers: { "X-Courseware-Scene-Route": routeKey } });
+    } catch (error) {
+      if (error instanceof Error && error.message === "COURSEWARE_MEDIA_PLATFORM_46003")
+        throw new Error(`请在 llm-ha 的课件媒体中给至少一个已发布的${kind === "image" ? "主图" : "分层"}模型设置场景权重。`);
+      throw error;
+    }
+    if (!record(result) || !id(result.model)) throw new Error("当前网关未返回场景模型池成员，请检查 llm-ha 版本和课件媒体权重。");
+    return result.model;
+  }
+
   async getLayerModels(signal?: AbortSignal) {
     return this.models("image-layers", signal);
   }

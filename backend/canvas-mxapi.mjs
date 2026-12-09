@@ -2,29 +2,11 @@ import { Database } from 'bun:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
+import { readBytes, downloadKey } from './vendor/main/mxapi-music-wire.mjs';
+
 const limit = 64 * 1024 * 1024;
 const audioTypes = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4' };
 const opaqueId = /^[A-Za-z0-9._:-]{1,256}$/u;
-
-async function readBytes(response, max) {
-  if (!response.body) throw Error('MXAPI 回包缺少文件');
-  const parts = [];
-  let size = 0;
-  const reader = response.body.getReader();
-  try {
-    while (true) {
-      const {done, value} = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > max) throw Error('MXAPI 文件超出大小限制');
-      parts.push(value);
-    }
-  } finally {
-    await reader.cancel().catch(()=>{});
-    reader.releaseLock();
-  }
-  return Buffer.concat(parts, size);
-}
 
 async function envelope(response) {
   if (!response.ok) throw Error(`llm-ha 返回 HTTP ${response.status}`);
@@ -43,14 +25,6 @@ function checkedAudio(bytes, format) {
   if (format === 'mp3') return bytes.subarray(0,3).toString() === 'ID3' || bytes[0] === 255 && (bytes[1] & 224) === 224;
   if (format === 'wav') return bytes.subarray(0,4).toString() === 'RIFF' && bytes.subarray(8,12).toString() === 'WAVE';
   return format === 'm4a' && bytes.subarray(4,8).toString() === 'ftyp';
-}
-
-function downloadKey({sourceKey,candidateId,format}) {
-  const bytes=createHash('sha256').update(`mxapi-download-v1:${sourceKey}:${candidateId}:${format}`).digest().subarray(0,16);
-  bytes[6]=(bytes[6]&15)|128;
-  bytes[8]=(bytes[8]&63)|128;
-  const hex=bytes.toString('hex');
-  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
 }
 
 export function canvasMxapi(directory, auth, core, fetcher=fetch) {

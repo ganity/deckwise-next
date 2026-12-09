@@ -18,3 +18,25 @@ test('quoted file references retain characters that are URL delimiters',()=>{
  const link=linkifyChatDocument(document,'/work').blocks[0].content[0];
  deepStrictEqual(chatLinkTarget(link.url,'/work'),{kind:'file',path:'课程#1/讲义?.md',name:'讲义?.md'});
 });
+
+test('quoted PPTX at the workspace root is a clickable file link',()=>{
+ const document={blocks:[{type:'paragraph',content:[{type:'text',text:'@"课件 1.pptx"'}]}]};
+ const root='D:/课件';
+ const link=linkifyChatDocument(document,root).blocks[0].content[0];
+ deepStrictEqual(link.type,'link');
+ deepStrictEqual(chatLinkTarget(link.url,root),{kind:'file',path:'课件 1.pptx',name:'课件 1.pptx'});
+});
+
+test('preserves Markdown table rows when splitting links in cells',()=>{
+ const cell=text=>({content:[{type:'text',text}]});
+ const table={type:'table',head:[cell('页面'),cell('附件')],rows:[
+  [cell('封面'),cell('查看 docs/封面.md')],
+  [cell('练习'),cell('待补充')],
+ ]};
+ const ending={type:'paragraph',content:[{type:'text',text:'表格之后的正文'}]};
+ const result=linkifyChatDocument({blocks:[table,ending]},'/work');
+ deepStrictEqual(result.blocks,[{...table,rows:[
+  [cell('封面'),{content:[{type:'text',text:'查看 '},{type:'link',url:'@"docs/封面.md"',content:[{type:'text',text:'docs/封面.md'}]}]}],
+  table.rows[1],
+ ]},ending]);
+});

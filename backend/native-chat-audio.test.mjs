@@ -128,9 +128,10 @@ test('an explicitly retried failed receipt has only one successor', async () => 
   const f = fixture();
   const original = await f.sidebar('first');
   for (const task of f.tasks.values()) Object.assign(task, { state: 'failed', feeState: 'released', actualPoints: 0 });
-  const args = { pageNumber: 2, intentId: original, retryFailed: true };
+  const args = { pageNumber: 2, intentId: original, retryFailed: true, model: "tts-backup", voice: "voice-b" };
   const replacement = await f.command('refresh', args);
   assert.notEqual(replacement.job.intentId, original);
+  assert.equal([...f.tasks.values()].at(-1).model, "tts-backup");
   assert.equal((await f.command('refresh', args)).job.intentId, replacement.job.intentId);
   assert.deepEqual((await f.command('context', {})).jobs.map(job => job.intentId), [replacement.job.intentId]);
   assert.deepEqual(f.counts(), { saves: 0, submissions: 2, quotes: 2 });
@@ -188,4 +189,57 @@ test('managed TTS uses the DeckWise voice catalog and sends the chosen voice to 
  }
  assert.deepEqual(quotes,[tina,'other_upstream_voice']);
  assert.deepEqual(submissions,quotes);
+});
+
+test('saved body TTS checks the same uncertain speech order even when given a different model',async t=>{
+ const {CoursewareSavedMedia,CoursewareTtsCoordinator}=await import('./domain.mjs');
+ const sha256='a'.repeat(64);
+ const project={projectId:'p',source:{sha256},pages:[{pageId:'page',actions:[{id:'speech',type:'speech',text:'Hello'}]}]};
+ const old={intentId:'old',actionId:'speech',model:'old-model',voice:'old-voice',phase:'submission-unknown',task:null,current:true};
+ const host={call:async(method,args)=>{
+  assert.equal(method,'courseware.tts.get');
+  assert.equal(args.intentId,'old');
+  return {intent:{sourceSha256:sha256,request:{input:'Hello'}}};
+ }};
+ const service=new CoursewareSavedMedia({withSaved:(_id,_active,run)=>run({project,host,check:async()=>{}})},
+  {getCoursewarePrincipal:()=>({key:'principal',assertCurrent(){}})});
+ service.hasEmbeddedTeaching=async()=>false;
+ t.mock.method(CoursewareTtsCoordinator.prototype,'list',async()=>[old]);
+ t.mock.method(CoursewareTtsCoordinator.prototype,'submit',async({intentId})=>{
+  assert.equal(intentId,'old');
+  return old;
+ });
+ const prepare=t.mock.method(CoursewareTtsCoordinator.prototype,'prepare',async()=>assert.fail('a new model cannot submit another order for an uncertain speech'));
+ const result=await service.execute('chat','courseware_media_prepare',{
+  kind:'tts',pageNumber:1,sourceSha256:sha256,actionId:'speech',model:'new-model',
+ },()=>true);
+ assert.equal(result.job.intentId,'old');
+ assert.equal(prepare.mock.callCount(),0);
+});
+
+test('recovering saved body TTS continues past an unavailable order on another page',async t=>{
+ const {CoursewareSavedMedia,CoursewareTtsCoordinator}=await import('./domain.mjs');
+ const sha256='a'.repeat(64);
+ const project={projectId:'p',source:{sha256},pages:[4,8].map(n=>({pageId:'page-'+n,actions:[{id:'speech-'+n,type:'speech',text:'Hello'}]}))};
+ const originals=[4,8].map(n=>({intentId:'original-'+n,actionId:'speech-'+n,phase:'submitted',current:true}));
+ const host={call:async(method,args)=>{
+  assert.equal(method,'courseware.tts.get');
+  if(args.intentId==='original-4')throw Error('Original receipt unavailable');
+  assert.equal(args.intentId,'original-8');
+  return {intent:{sourceSha256:sha256,request:{input:'Hello'}}};
+ }};
+ const service=new CoursewareSavedMedia({withSaved:(_id,_active,run)=>run({project,host,check:async()=>{}})},
+  {getCoursewarePrincipal:()=>({key:'principal',assertCurrent(){}})});
+ t.mock.method(service,'hasEmbeddedTeaching',async()=>false);
+ t.mock.method(service,'finishAnimations',async(_saved,_id,_active,result)=>result);
+ t.mock.method(CoursewareTtsCoordinator.prototype,'list',async()=>originals);
+ t.mock.method(service,'ttsBatch',async(_saved,_id,args,prepare)=>{
+  assert.equal(prepare,false);
+  assert.equal(args.pageNumber,2);
+  assert.deepEqual(args.intentIds,['original-8']);
+  return {results:[{saved:true,intentId:'original-8'}],failures:[]};
+ });
+ const result=await service.execute('chat','courseware_media_refresh',{kind:'tts',recover:true,sourceSha256:sha256},()=>true);
+ assert.deepEqual(result.results,[{pageNumber:2,saved:true,intentId:'original-8'}]);
+ assert.deepEqual(result.failures,[{pageNumber:1,actionId:'speech-4',intentId:'original-4',error:'Error: Original receipt unavailable'}]);
 });

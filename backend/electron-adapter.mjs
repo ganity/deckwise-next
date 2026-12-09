@@ -67,7 +67,7 @@ function wrapped(canvas) {
       return data;
     },
     toPNG: () => canvas.toBuffer('image/png'),
-    toJPEG: quality => canvas.toBuffer('image/jpeg', quality / 100),
+    toJPEG: quality => canvas.toBuffer('image/jpeg', quality),
     resize({ width, height }) {
       width ??= Math.max(1, Math.round(canvas.width * height / canvas.height));
       height ??= Math.max(1, Math.round(canvas.height * width / canvas.width));

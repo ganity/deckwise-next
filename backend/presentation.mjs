@@ -11,7 +11,8 @@ export async function presentationProject(workspace,path){
 }
 
 export async function previewProjectPath(workspace,input){
- const path=isAbsolute(input)?relative(workspace,input):input;
+ if(typeof input!=='string')throw Error('课件项目路径无效');
+ const path=(isAbsolute(input)?relative(workspace,input):input).replaceAll('\\','/');
  const exported=/^(\.deckwise-ppt\/projects\/[^/\\]+)\/exports\/[^/\\]+\.pptx$/i.exec(path);
  const projectPath=exported?.[1]??path;
  const project=await presentationProject(workspace,projectPath);
@@ -29,10 +30,10 @@ export async function presentationSlide(workspace,path,slide){
  if(!within(project,slides)||!within(slides,file)||!(await stat(file)).isFile())throw Error('课件页超出项目');
 }
 
-export async function inspectPresentation(domain,session,task,entries){
+export async function inspectPresentation(domain,session,task,entries,projectPath){
  const inspector=createPptProjectInspector({fsList:async path=>({entries:await domain.listDir(session.projectPath,path)}),fsRead:path=>domain.readWorkspaceFile(session.projectPath,path)});
  const messages=entries.map(entry=>({content:entry.text,toolArgs:entry.calls?.map(call=>call.arguments),toolResult:entry.role==='toolResult'?entry.text:undefined}));
- const path=inspector.referencedProject(messages,task?.sourcePath);
+ const path=projectPath??inspector.referencedProject(messages,task?.sourcePath);
  if(!path)return {path:null,project:null};
  try{await presentationProject(session.projectPath,path);}catch(error){if(error.code==='ENOENT')return {path,project:null};throw error;}
  const project=await inspector.inspectProject(path);

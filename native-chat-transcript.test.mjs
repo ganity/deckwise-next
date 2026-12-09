@@ -77,3 +77,12 @@ test('save confirmation follows the original receipt and preserves unrelated err
  const same=buildChatTranscript([pending,save('c',{saveRequestId:'first',sha256:'e'.repeat(64)})])[0];
  assert.equal(same.process[0].status,'recovered');
 });
+
+test('failed music keeps the supplier reason visible in a collapsed turn',()=>{
+ const failure='音乐生成失败。歌词版权审核拒绝。请改用原创歌词。';
+ const tool={...result,toolName:'courseware_media_refresh',text:JSON.stringify({media:{
+  operation:'music',task:{state:'failed',errorMessage:failure}
+ }})};
+ const turn=buildChatTranscript([user('u','生成歌曲'),tool,assistant('a','已查到订单。')])[1];
+ assert.deepEqual(turn.musicFailures,[failure]);
+});

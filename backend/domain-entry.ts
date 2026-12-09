@@ -80,7 +80,7 @@ export { isCoursewareTeachingHistory } from '@pi-desktop/shared';
 export { createNativeTeachingHandler } from './vendor/main/courseware-native-sidebar';
 export { CoursewareNativeMedia } from './vendor/main/courseware-native-media';
 export { CoursewarePortableMedia } from './vendor/main/courseware-portable-media';
-export { assessmentPageIds } from './vendor/main/courseware-scene-object-view';
+export { assessmentPageIds, sceneTeachingForPage } from './vendor/main/courseware-scene-object-view';
 
 export { getWorkspaceFileIndex } from './vendor/main/fs-index';
 
@@ -96,6 +96,7 @@ export { createEditorImageHandler } from './vendor/main/courseware-editor-images
 export { assertPptEditorCommandResponse } from '@pi-desktop/shared';
 export { nativeImage } from './electron-adapter.mjs';
 export { artStyles, artTextPrompt } from './vendor/main/courseware-art-text-styles';
+export { planMagicLayers, magicLayersBundle } from './vendor/main/courseware-magic-layers';
 export { reviewSceneMaster } from './vendor/main/courseware-scene-master-review';
 export { teachingForReviewedMasters } from './vendor/main/courseware-visual-master';
 export { runBuiltinSpeech } from './vendor/agent-runtime/speech/adapters';

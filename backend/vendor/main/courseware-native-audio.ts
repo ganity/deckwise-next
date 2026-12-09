@@ -65,7 +65,7 @@ export class CoursewareNativeAudio {
       let retryId: string | undefined;
       if (args.retryOf !== undefined) {
         const original = intents.find(i => i.intentId === args.retryOf && i.pageId === view.pageId && i.actionId === action.id && currentIntent(i));
-        if (!original?.taskRef || action.audioAssetId || original.request.model !== request.model || (original.request.voice ?? null) !== request.voice)
+        if (!original?.taskRef || action.audioAssetId)
           throw new Error("Native speech retry target changed");
         retryId = coursewareRetryIntentId(original.intentId);
         const existing = intents.find(i => i.intentId === retryId);

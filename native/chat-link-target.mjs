@@ -1,12 +1,17 @@
 import {toWorkspaceRel,unwrapAtFileRef} from '../renderer/vendor/apps/desktop/src/lib/chat-links.ts';
 
+export function workspacePptxReference(text) {
+  return /^@"([^"\\/\r\n]+\.pptx)"$/iu.exec(text)?.[1];
+}
+
 export function chatLinkTarget(url, root) {
   if (/^https?:\/\/\S+$/i.test(url)) return {kind:'url',url};
-  const at=unwrapAtFileRef(url);
+  const at=unwrapAtFileRef(url)??workspacePptxReference(url);
   if(at && (at.startsWith('/') || /^[a-z]:\//i.test(at)))return {kind:'file',path:at,name:at.split('/').pop()};
   if(at){const path=toWorkspaceRel(at,root);return path?{kind:'file',path,name:path.split('/').pop()}:null;}
-  if (!url || url.startsWith('#') || (/^[a-z][a-z\d+.-]*:/i.test(url) && !/^[a-z]:[\\/]/i.test(url)) || url.startsWith('//')) return null;
+  if (!url || url.startsWith('#') || (/^[a-z][a-z\d+.-]*:/i.test(url) && !/^[a-z]:[\\/]/i.test(url))) return null;
   let decoded;try{decoded=decodeURIComponent(url.split(/[?#]/,1)[0]);}catch{return null;}
+  if (/^[\\/]{2}/u.test(decoded) && !/^[\\/]{2}[^\\/]+[\\/][^\\/]+/u.test(root??'')) return null;
   const path=toWorkspaceRel(decoded,root);
   return path ? {kind:'file',path,name:path.split('/').pop()} : null;
 }

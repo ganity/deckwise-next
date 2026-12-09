@@ -16,6 +16,21 @@ export function within(parent, candidate) {
   const path = relative(parent, candidate);
   return !isAbsolute(path) && path !== '..' && !path.startsWith('..'+sep);
 }
+
+export async function resolveWorkspaceToolPath(workspace, value) {
+  if (!workspace) throw new Error('请先选择当前会话的工作区');
+  if (typeof value !== 'string' || !value || value.includes('\0')) throw new Error('文件路径无效');
+  const candidate = resolve(workspace, value);
+  if (!within(workspace, candidate)) throw new Error('文件路径超出当前工作区');
+  const base = await realpath(workspace).catch(cause => { throw new Error('无法访问当前会话的工作区', { cause }); });
+  const target = await realpath(candidate).catch(cause => {
+    if (['ENOENT', 'ENOTDIR'].includes(cause.code)) throw new Error(`当前工作区找不到路径 ${JSON.stringify(value)}，请核对文件名和目录`, { cause });
+    if (['EACCES', 'EPERM'].includes(cause.code)) throw new Error(`没有权限读取路径 ${JSON.stringify(value)}`, { cause });
+    throw cause;
+  });
+  if (!within(base, target)) throw new Error('文件路径超出当前工作区');
+  return target;
+}
 export async function localPath(value, dataDirectory = root, projectRoots = []) {
   if (typeof value !== 'string' || !value) throw new Error('需要本项目内的文件路径');
   const path = await realpath(resolve(root, value));

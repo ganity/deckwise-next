@@ -62,7 +62,11 @@ export class CoursewareTurnContinuation {
   unfinishedSnapshot?: Record<string, unknown>;
   private reportRetryUsed = false;
   private imageRetries = new Set<string>();
+  private requestedImages = new Set<string>();
+  private wholeImagePipeline = false;
   private mediaRetries = new Set<string>();
+  private requestedMedia = new Set<string>();
+  private questionsChecked = false;
   private rejectedActivityProposals = new Map<string, Set<string>>();
   private terminalPages = new Map<number, string>();
   private coursewareTask = false;
@@ -123,15 +127,24 @@ export class CoursewareTurnContinuation {
 
   private stop(): void { this.active = false; this.stopped = true; }
 
-  private takeRepairBudget(issues: unknown[], kind: "required" | "advisory"): boolean {
+  private repairBudget<T>(issues: T[], kind: "required" | "advisory" | "music", consume = false): T[] {
     const legacy = digest(issues.map(issue => record(issue) ? [issue.pageId, issue.code, issue.repair] : null));
-    const keys = [...new Set(issues.map(issue => record(issue) ? digest([kind, issue.pageId, issue.code, issue.repair]) : legacy))];
-    const previous = this.qualityRepairs.get(legacy) ?? 0;
-    if (previous >= 2 || keys.some(key => (this.qualityRepairs.get(key) ?? 0) >= 2) ||
-        new Set([...this.qualityRepairs.keys(), ...keys]).size > 100) return false;
-    // Fixing one page or reordering diagnostics cannot renew another page's durable budget.
-    for (const key of keys) this.qualityRepairs.set(key, Math.max(previous, this.qualityRepairs.get(key) ?? 0) + 1);
-    return true;
+    const previous = kind === "music" ? 0 : this.qualityRepairs.get(legacy) ?? 0;
+    const selected = new Map<string, number>();
+    let tracked = this.qualityRepairs.size;
+    const eligible = issues.filter(issue => {
+      const identity = record(issue) ? [kind, issue.pageId ?? issue.pageNumber, issue.code, issue.repair] : undefined;
+      const pageKey = identity ? digest(identity) : legacy;
+      const key = identity && record(issue) && typeof issue.actionId === "string" ? digest([...identity, issue.actionId]) : pageKey;
+      if (selected.has(key)) return true;
+      const count = Math.max(previous, this.qualityRepairs.get(key) ?? this.qualityRepairs.get(pageKey) ?? 0);
+      if (count >= 2 || !this.qualityRepairs.has(key) && tracked >= 100) return false;
+      if (!this.qualityRepairs.has(key)) tracked++;
+      selected.set(key, count + 1);
+      return true;
+    });
+    if (consume) for (const [key, count] of selected) this.qualityRepairs.set(key, count);
+    return eligible;
   }
 
   reset(): void {
@@ -157,7 +170,11 @@ export class CoursewareTurnContinuation {
     this.unfinishedSnapshot = undefined;
     this.reportRetryUsed = false;
     this.imageRetries.clear();
+    this.requestedImages.clear();
+    this.wholeImagePipeline = false;
     this.mediaRetries.clear();
+    this.requestedMedia.clear();
+    this.questionsChecked = false;
     this.terminalPages.clear();
     this.rejectedActivityProposals.clear();
     this.coursewareTask = false;
@@ -247,6 +264,8 @@ export class CoursewareTurnContinuation {
         this.active = true;
         this.savedGoal ??= "jobs";
         this.sourceSha256 = String(record(value.job) ? value.job.sourceSha256 : value.sourceSha256);
+        const jobs = record(value.job) ? [value.job] : Array.isArray(value.jobs) ? value.jobs : [];
+        for (const job of jobs) if (record(job) && typeof job.intentId === "string") this.requestedMedia.add(job.intentId);
         if (call?.type === "toolCall" && call.arguments.retryFailed === true && record(value.job)) this.mediaRetries.add(String(value.job.intentId));
       }
       if (result.toolName === "courseware_workflow_get") {
@@ -264,6 +283,10 @@ export class CoursewareTurnContinuation {
         this.active = value.requiresHumanSelection !== true &&
           (value.styleConfirmed === true || value.waitingFor === "service");
         this.planSha256 = String(value.image.planSha256);
+        if (result.toolName === "courseware_scene_generate_remaining" || call?.type === "toolCall" && call.arguments.generateRemaining === true)
+          this.wholeImagePipeline = true;
+        if (result.toolName === "courseware_scene_image_prepare" && typeof value.image.intentId === "string")
+          this.requestedImages.add(value.image.intentId);
         if (call?.type === "toolCall" && call.arguments.retryFailed === true) this.imageRetries.add(String(value.image.intentId));
       }
     }
@@ -368,14 +391,14 @@ export class CoursewareTurnContinuation {
       }
     };
     const latestMedia = [...turn.toolResults].reverse().find(r => ["courseware_media_context","courseware_teaching_resume"].includes(r.toolName));
-    if (this.savedGoal === "course" && latestMedia && !latestMedia.isError && record(latestMedia.details) &&
+    if (this.savedGoal === "course" && !this.questionsChecked && latestMedia && !latestMedia.isError && record(latestMedia.details) &&
         record(latestMedia.details.questionAudio) && Array.isArray(latestMedia.details.questionAudio.missing) &&
         latestMedia.details.questionAudio.missing.length) {
+      this.questionsChecked = true;
       const refreshed = await execute("courseware_question_audio_prepare", {});
-      if (record(refreshed.completion) && (refreshed.completion.ready === true ||
-          hasMissingBodyNarration(refreshed)))
+      if (record(refreshed.completion))
         return this.finishSaved(execute, controls.canWait, signal, controls.checkpoints, refreshed);
-      return "The Host processed the saved classroom question readings. Continue only the remaining requirements in this updated snapshot.\n" + JSON.stringify(coursewareStatusSummary(refreshed));
+      return "The Host reconciled the saved classroom question readings. Report their unresolved order states and continue independent requirements only. Retry a failed reading only when explicitly requested.\n" + JSON.stringify(coursewareStatusSummary(refreshed));
     }
     if (this.savedGoal === "jobs" && readyResult && record(readyResult.details)) {
       // A successful final read can close authorized media work without broadening it into course repair.
@@ -405,8 +428,9 @@ export class CoursewareTurnContinuation {
     while (controls.canWait()) {
       if (!this.matchesPlan(snapshot)) { this.reset(); return; }
       if (!Array.isArray(snapshot.images)) throw new LocalRequestError("context-validation");
+      const scope = this.imageRetries.size ? this.imageRetries : this.wholeImagePipeline ? undefined : this.requestedImages;
       const originals = snapshot.images.filter((image): image is Record<string, unknown> => record(image) &&
-        image.planSha256 === this.planSha256 && pending(image) && (!this.imageRetries.size || this.imageRetries.has(String(image.intentId))));
+        image.planSha256 === this.planSha256 && pending(image) && (!scope?.size || scope.has(String(image.intentId))));
       const images = originals.filter(image => !this.blockedJobs.has(String(image.intentId)));
       if (snapshot.requiresHumanSelection === true) { this.reset(); return this.resume(snapshot); }
       snapshot.blockedJobs = [...this.blockedJobs.values()];
@@ -488,7 +512,8 @@ export class CoursewareTurnContinuation {
         if (!canWait()) return;
         if (typeof snapshot.sourceSha256 !== "string" || !Array.isArray(snapshot.jobs)) throw new LocalRequestError("context-validation");
         let verifiedSourceChange = false;
-        const jobs = this.mediaRetries.size ? snapshot.jobs.filter(job => record(job) && this.mediaRetries.has(String(job.intentId))) : snapshot.jobs;
+        const scope = this.savedGoal === "jobs" ? this.requestedMedia : this.mediaRetries;
+        const jobs = scope.size ? snapshot.jobs.filter(job => record(job) && scope.has(String(job.intentId))) : snapshot.jobs;
         if (checkpoints && snapshot.canonicalOnly !== true && snapshot.nativeTeaching !== true) {
           if (typeof snapshot.projectId !== "string") throw new LocalRequestError("context-validation");
           const durable = await checkpoints.read(snapshot.projectId);
@@ -531,37 +556,66 @@ export class CoursewareTurnContinuation {
           return "Use teachingStart pages and models directly when supplied, otherwise use courseware_page_teaching_get for the first missing page and courseware_page_teaching_edit(kind:draft) with its pageToken, speech, attention and requested tts. Use nextPage from the receipt for the next draft. " + JSON.stringify(coursewareStatusSummary(snapshot));
         }
         if (!jobs.length) {
-          if (Array.isArray(snapshot.unresolvedOriginals) && snapshot.unresolvedOriginals.length) {
-            await save("blocked"); this.stop();
-            return "Saved media contains unresolved legacy originals. Report their identifiers and binding issue; preserve those orders for explicit resolution before further generation.\n" + JSON.stringify(coursewareStatusSummary(snapshot));
-          }
           if (this.savedGoal === "jobs") { this.reset(); return; }
           const completion = record(snapshot.completion) ? snapshot.completion : undefined;
-          if (record(snapshot.questionAudio) && Array.isArray(snapshot.questionAudio.missing) && snapshot.questionAudio.missing.length) {
+          if (!this.questionsChecked && record(snapshot.questionAudio) && Array.isArray(snapshot.questionAudio.missing) && snapshot.questionAudio.missing.length) {
+            this.questionsChecked = true;
             initial = await execute("courseware_question_audio_prepare", {});
-            if (!record(initial.questionAudio) || !Array.isArray(initial.questionAudio.missing) || initial.questionAudio.missing.length)
-              throw new LocalRequestError("context-validation");
+            if (!record(initial.questionAudio) || !Array.isArray(initial.questionAudio.missing)) throw new LocalRequestError("context-validation");
             continue;
+          }
+          if (Array.isArray(snapshot.unresolvedOriginals) && snapshot.unresolvedOriginals.length) {
+            const unresolved = snapshot.unresolvedOriginals.filter(record);
+            const independent = Array.isArray(completion?.issues) && completion.issues.some(issue => record(issue) &&
+              issue.repairable === true && issue.repair !== "questionAudio" && !unresolved.some(order => order.kind === issue.repair &&
+                (order.pageNumber === undefined || order.pageNumber === issue.pageNumber) &&
+                (order.actionId === undefined || order.actionId === issue.actionId)));
+            if (independent || hasMissingBodyNarration(snapshot)) return this.resume(snapshot);
+            await save("blocked"); this.stop();
+            return "Saved media contains unresolved legacy originals. Report their identifiers and binding issue. Preserve those orders.\n" + JSON.stringify(coursewareStatusSummary(snapshot));
           }
           if (snapshot.contentReviewAvailable === true &&
               (snapshot.reviewPending === true || snapshot.teachingReady === true && completion?.ready === true) && !record(snapshot.contentReview))
             return "Saved courseware needs its final content review. Call courseware_content_review with phase:evidence for up to five page numbers. If the result says reviewReused:true, follow next without submitting that batch. Only if the result has phase:evidence, inspect every returned page image and its factual claims in speech/questions, and use phase:submit for the returned pageNumbers with findings limited to missing referenced objects or direct factual contradictions. Continue with pendingPageNumbers if present. Report saved acceptance when the final review result says completion.ready:true. Do not ask the user to review.\n" + JSON.stringify(coursewareStatusSummary(snapshot));
           if (completion && completion.ready !== true) {
-            const allIssues = Array.isArray(completion.issues) ? completion.issues.filter(isLocatedCoursewareIssue) : [];
+            const located = Array.isArray(completion.issues) ? completion.issues.filter(isLocatedCoursewareIssue) : [];
+            const allIssues = this.questionsChecked ? located.filter(issue => issue.repair !== "questionAudio") : located;
+            if (!allIssues.length && located.length) {
+              await save("blocked"); this.stop();
+              return "The course still has unresolved question audio. Report its orders and states as unfinished. Retry confirmed failures only when the user requests it.\n" + JSON.stringify(coursewareStatusSummary(snapshot));
+            }
             if (!allIssues.length) {
               this.unfinishedSnapshot = { ...snapshot, completion: { ...completion, issues: [], verificationPending: true } };
               this.stop();
               return "The saved courseware check has not verified readiness and identified no specific defect. Report verification as pending. Do not start repairs or new media jobs.";
             }
+            const musicIssues = allIssues.filter(issue => issue.code === "MUSIC_MISSING" && issue.repairable === true &&
+              typeof issue.pageNumber === "number");
+            const [music] = this.repairBudget(musicIssues, "music");
+            if (music && !hasMissingBodyNarration(snapshot)) {
+              const page = await execute("courseware_page_teaching_get", { pageNumber: music.pageNumber });
+              const displayed = Array.isArray(snapshot.pages) ? snapshot.pages.find(row => record(row) &&
+                row.pageNumber === music.pageNumber && row.pageId === music.pageId) : undefined;
+              if (typeof page.pageToken !== "string" || page.sourceSha256 !== snapshot.sourceSha256 ||
+                  (page.pageId !== music.pageId && (!record(displayed) || typeof displayed.nativePageId !== "string" ||
+                    page.pageId !== displayed.nativePageId))) throw new LocalRequestError("context-validation");
+              this.repairBudget([music], "music", true);
+              await save("running");
+              const saved = await execute("courseware_page_teaching_edit", { kind: "musicSlot", pageNumber: music.pageNumber,
+                pageToken: page.pageToken, operationId: "music-slot-" + page.pageToken });
+              if (saved.saved !== true) throw new LocalRequestError("context-validation");
+              if (!record(saved.musicSlot)) return "The saved page already has its audio clip. Recheck courseware_media_context for remaining requirements.";
+              return "The approved music slot is now saved. Read courseware_media_context(kind:music) for the configured models and original jobs. Use courseware_media_prepare with the saved slot id and exact prompt, then verify the adopted audio. Preserve existing speech and effects.\n" +
+                JSON.stringify({ pageNumber: music.pageNumber, sourceSha256: saved.sourceSha256, musicSlot: saved.musicSlot });
+            }
             // Resolve object evidence separately so an alias repair never rewrites speech or audio.
-            const reviewed = record(snapshot.contentReview);
-            const blocked = allIssues.filter(issue => !record(issue) || issue.repairable !== true);
-            // A source defect blocks its page; it must not strand a reviewed binding on another page.
-            const candidates = reviewed && blocked.every(issue => record(issue) && Number.isInteger(issue.pageNumber))
-              ? allIssues.filter(issue => record(issue) && issue.repairable === true && !blocked.some(b => record(b) && b.pageNumber === issue.pageNumber)) : allIssues;
+            const blocked = allIssues.filter(issue => issue.repairable !== true);
+            const candidates = blocked.every(issue => Number.isInteger(issue.pageNumber) && issue.pageNumber > 0)
+              ? allIssues.filter(issue => issue.repairable === true && !blocked.some(b => b.pageNumber === issue.pageNumber)) : [];
             const sourceSha256 = snapshot.sourceSha256;
-            const eligible = candidates.filter(issue => !(record(issue) && (issue.repair === "narration" || issue.code === "NARRATION_MISSING") &&
+            const remaining = candidates.filter(issue => !musicIssues.includes(issue) && !(record(issue) && (issue.repair === "narration" || issue.code === "NARRATION_MISSING") &&
               typeof issue.pageNumber === "number" && this.terminalPages.get(issue.pageNumber) === sourceSha256));
+            const eligible = this.repairBudget(remaining, "required");
             const missingNarration = eligible.filter(issue => record(issue) && issue.code === "NARRATION_MISSING");
             const interruptedRepair = eligible.some(issue => record(issue) && issue.code === "NARRATION_REPAIR_UNRESOLVED");
             const objectsOnly = !missingNarration.length && !interruptedRepair && eligible.some(issue => record(issue) && issue.code === "OBJECT_REQUIREMENT_UNRESOLVED");
@@ -572,14 +626,11 @@ export class CoursewareTurnContinuation {
               : objectsOnly ? eligible.filter(issue => record(issue) && issue.code === "OBJECT_REQUIREMENT_UNRESOLVED")
               : motionOnly.length ? motionOnly : eligible;
             const batchPages = new Set([...new Set(repairIssues.filter(record).map(issue => issue.pageNumber).filter(Number.isInteger))].slice(0, 5));
-            const issues = repairIssues.filter(issue => !record(issue) || !Number.isInteger(issue.pageNumber) || batchPages.has(issue.pageNumber));
-            if (!issues.length || eligible.some(issue => !record(issue) || issue.repairable !== true)) {
+            const issues = this.repairBudget(repairIssues.filter(issue => !record(issue) || !Number.isInteger(issue.pageNumber) || batchPages.has(issue.pageNumber)), "required", true);
+            if (!issues.length) {
               await save("blocked"); this.stop();
-              return "The authorized courseware request is unfinished. Required teaching cannot be repaired automatically. Report these missing or locked requirements; preserve saved content and paid assets.\n" + JSON.stringify(coursewareStatusSummary(snapshot));
-            }
-            if (!this.takeRepairBudget(issues, "required")) {
-              await save("blocked"); this.stop();
-              return "The authorized courseware request is unfinished. Required teaching repair budget is exhausted (at most two repairs per requirement and 100 tracked requirements). Report the remaining requirements and affected pages; do not claim completion or regenerate successful media.\n" + JSON.stringify(coursewareStatusSummary(snapshot));
+              const reason = remaining.length || musicIssues.length && !music ? "Required teaching repair budget is exhausted." : "Required teaching cannot be repaired automatically.";
+              return `The authorized courseware request is unfinished. ${reason} Report the remaining requirements and affected pages. Preserve saved content and paid assets.\n` + JSON.stringify(coursewareStatusSummary(snapshot));
             }
             await save("running");
             if (issues.every(issue=>record(issue) && issue.code==="NATIVE_SPEECH_ANIMATION_MISSING"))
@@ -587,19 +638,20 @@ export class CoursewareTurnContinuation {
             if (issues.every(issue => record(issue) && (issue.repair === "narration" || issue.code === "NARRATION_MISSING"))) {
               return "Pi must read courseware_page_teaching_get for the affected page, then use courseware_page_teaching_edit. Write the full spoken segments for a missing body page. For an existing cue or incorrect sentence submit only the local change. Use current narration context for lesson requirements. Preserve other pages and audio. " + JSON.stringify(issues);
             }
-            const instruction = this.resume(snapshot);
+            const instruction = this.resume({ ...snapshot, completion: { ...completion, issues } }, true);
             await save(this.reportOnly ? "blocked" : "running");
             return instruction;
           }
           const quality = record(snapshot.quality) ? snapshot.quality : undefined;
-          const allIssues = quality && Array.isArray(quality.issues) ? quality.issues.filter(issue => record(issue) && issue.repairable === true) : [];
+          const allIssues = this.repairBudget(quality && Array.isArray(quality.issues) ? quality.issues.filter(issue => record(issue) && issue.repairable === true) : [], "advisory");
           const batchPages = new Set([...new Set(allIssues.filter(record).map(issue => issue.pageNumber).filter(Number.isInteger))].slice(0, 5));
           const issues = allIssues.filter(issue => !record(issue) || !Number.isInteger(issue.pageNumber) || batchPages.has(issue.pageNumber));
           if (snapshot.narrationReady === true && snapshot.audioReady === true && snapshot.teachingReady === true && snapshot.videoReady !== false) {
             if (issues.length && !(record(snapshot.contentReview) && snapshot.contentReview.ready === true)) {
-              if (this.takeRepairBudget(issues, "advisory")) {
+              const repairs = this.repairBudget(issues, "advisory", true);
+              if (repairs.length) {
                 await save("running");
-                return "The saved course is technically playable, with non-blocking teaching diagnostics. Repair only the listed unlocked pages using courseware_page_teaching_get and courseware_page_teaching_edit, preserving existing assets and manual changes. Never regenerate adopted speech/audio to repair an advisory; if the available tool cannot preserve it, report that diagnostic. Re-read diagnostics after the repair; never regenerate successful media as a blanket retry. At most two attempts are allowed for unchanged diagnostics. Do not request per-page approval.\n" + JSON.stringify(coursewareStatusSummary(snapshot));
+                return "The saved course is technically playable, with non-blocking teaching diagnostics. Repair only the listed unlocked pages using courseware_page_teaching_get and courseware_page_teaching_edit, preserving existing assets and manual changes. Never regenerate adopted speech/audio to repair an advisory; if the available tool cannot preserve it, report that diagnostic. Re-read diagnostics after the repair; never regenerate successful media as a blanket retry. At most two attempts are allowed for unchanged diagnostics. Do not request per-page approval.\n" + JSON.stringify(coursewareStatusSummary({ ...snapshot, quality: { ...quality, issues: repairs } }));
               }
             }
             await save("completed"); this.stop();
@@ -681,7 +733,8 @@ export class CoursewareTurnContinuation {
               !blocked.some(value => record(value.job) && value.job.pageNumber === page.pageNumber &&
                 (value.job.actionId === speech.actionId || record(value.media) && value.media.actionId === speech.actionId))) ||
               Array.isArray(page.actions) && page.actions.some(action => record(action) && ["music_slot", "video_slot"].includes(String(action.type)) &&
-                !jobs.some(job => record(job) && job.pageNumber === page.pageNumber && job.kind === (action.type === "music_slot" ? "music" : "video")));
+                !jobs.some(job => record(job) && job.pageNumber === page.pageNumber && job.kind === (action.type === "music_slot" ? "music" : "video") &&
+                  (job.actionId === undefined || job.actionId === action.id)));
           });
           if ((missingRequirement || missingPage) && this.savedGoal === "course") {
             const instruction = this.resume(snapshot); await save(this.reportOnly ? "blocked" : "running"); return instruction;
@@ -698,7 +751,7 @@ export class CoursewareTurnContinuation {
     }
   }
 
-  private resume(snapshot: Record<string, unknown>): string {
+  private resume(snapshot: Record<string, unknown>, scopedRepair = false): string {
     const state = JSON.stringify(coursewareStatusSummary(snapshot));
     if (progressKey(snapshot) === this.lastResume) {
       this.unfinishedSnapshot = snapshot;
@@ -713,13 +766,14 @@ export class CoursewareTurnContinuation {
     if (this.savedGoal === "jobs")
       return "Reconcile only the requested original media jobs. Preserve adopted assets and report pending or blocked orders.\n" + state;
     return "The authorized courseware request is unfinished. Continue the shared deckwise/ppt-edit workflow on the saved PPTX. " +
+      (scopedRepair ? "Repair only the requirements listed in completion.issues for this pass. " : "") +
       "Write missing body narration with courseware_page_teaching_get and courseware_page_teaching_edit(kind:draft). Read the first missing page only, then use nextPage from each voiced draft receipt. Use its pageToken; draft words and required object-bound attention together before TTS. " +
       "Assessment pages already own their question reading: never regenerate their body narration. For body pages, create missing speech audio with courseware_media_prepare using the real catalog and speech IDs. Prefer one TTS call per page with actionIds for bounded parallel synthesis and archive; preserve existing narration/audio. " +
       "Every supported school stage needs its planned teaching actions, interaction, animation, highlight and spotlight, synchronized with actual audio and mapped objects. " +
       "Complete video or music only when required by the course plan. " +
-      "For required video or music, use existing saved video_slot or music_slot actions with courseware_media_context and courseware_media_prepare. Do not create slots through a nested Host narration model. If a required slot is absent, report that exact missing page and leave saved teaching intact. Use courseware_media_context to check actual actions and teachingReady, videoReady and audioReady. Finish required media, archive and mount its real output before reporting completion. Return the editable PPTX and teaching data; do not capture a publication snapshot or build PPTist until the user publishes. " +
+      "For required video or music, use saved video_slot or music_slot actions with courseware_media_context and courseware_media_prepare. If approved music is missing its slot, use courseware_page_teaching_get then courseware_page_teaching_edit(kind:musicSlot). Report the exact page if a required video slot is absent. Use courseware_media_context to check actual actions and teachingReady, videoReady and audioReady. Finish required media, archive and mount its real output before reporting completion. Return the editable PPTX and teaching data; do not capture a publication snapshot or build PPTist until the user publishes. " +
       "Report the exact Host completion.counts and quality.counts; use saved speechRepair.changedSpeech, replacedAudio and pendingAudio for correction totals. Do not recalculate totals from memory or waive missing audio as usable completion. Saved-state completion requires completion.ready:true from Host acceptance of retained page requirements; missing required questions or music cannot be waived as advice. This is not playback acceptance: do not say the deck passed end-to-end playback without actual fixed-player evidence that every page was reached and each audio ended naturally. Read target pages with courseware_page_teaching_get and use courseware_page_teaching_edit for local speech/effect repairs; use the question-audio tool for existing quiz questions. Preserve successful media and exact current speech outside the requested edit. Report missing page slots and locked or exhausted requirements as unfinished. " +
       "Report quality.issues as advice. Apply local repairs to blocking facts or explicit user requests. After drafting, review the saved text before TTS; Host voices the accepted text with the requested voice. A music_slot is an exact sequential playback position: generate music with its actionId and replace it in place; never append planned music to the end of the page. Report unresolved diagnostics without hiding the playable result. " +
-      "Query original pending intents; do not create replacements for unknown submissions. blockedJobs have already been reconciled in this turn: leave them unchanged and complete only independent missing work.\n" + state;
+      "Query original pending intents; do not create replacements for unknown submissions. Leave blockedJobs, unresolvedOriginals, and failed question orders unchanged during automatic continuation. Complete only independent missing work.\n" + state;
   }
 }

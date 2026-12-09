@@ -3,6 +3,29 @@ import assert from 'node:assert/strict';
 import { applyTeachingEdit, editTeachingPage } from './courseware-page-edit.mjs';
 import { CoursewareProgress } from './courseware-progress.mjs';
 
+test('adds approved music after the opening speech and keeps existing audio and cues', async t=>{
+  const progress=new CoursewareProgress(':memory:');
+  t.after(()=>progress.close());
+  const speech={id:'opening',type:'speech',text:'大家好。',audioAssetId:'tts-opening',durationMs:900,
+    visualCues:[{id:'focus',atMs:10,endMs:800,effect:{type:'spotlight',elementId:'title'}}]};
+  const followUp={id:'follow-up',type:'speech',text:'再来说一遍。'};
+  const page={pageId:'cover',actions:[speech,followUp]};
+  const project={projectId:'deck',source:{sha256:'source'},teachingRevision:'r1',pages:[page]};
+  const current={project,page,objects:[],music:{purpose:'开场儿歌',prompt:'Hello, family!'}};
+  const {pageToken}=await applyTeachingEdit({pageNumber:1},current);
+  const edit={kind:'musicSlot',pageNumber:1,pageToken,operationId:'cover-music'};
+  const journal=progress.editJournal('chat',edit.operationId);
+  await assert.rejects(applyTeachingEdit(edit,{...current,music:undefined},()=>assert.fail()),/没有音乐/);
+  await assert.rejects(applyTeachingEdit(edit,current,async actions=>{
+    page.actions=actions;
+    project.teachingRevision='r2';
+    throw Error('lost acknowledgement');
+  },journal),/lost acknowledgement/);
+  const result=await applyTeachingEdit(edit,current,()=>assert.fail('duplicate slot'),journal);
+  assert.deepEqual(result.musicSlot,{id:page.actions[1].id,type:'music_slot',title:'开场儿歌',prompt:'Hello, family!'});
+  assert.deepEqual(page.actions,[speech,result.musicSlot,followUp]);
+});
+
 test('moving the answer reveal changes only its cue; a lost acknowledgement reconciles without another save', async t=>{
   const store=new CoursewareProgress(':memory:'); t.after(()=>store.close());
   const journal=store.editJournal('chat','move');
@@ -231,6 +254,25 @@ test('review corrects only page two and voices only accepted words before playba
   const result=await w.execute('s','courseware_content_review',{phase:'submit'},()=>true);
   assert.deepEqual(spoken,['第一句。','还露出一根触角。']);
   assert.equal(result.completion.ready,true);
+});
+
+test('review voices an independent page even after a previous page order fails',async()=>{
+  const {CoursewareChatWorkflow}=await import('./domain.mjs');
+  const host={call:async()=>({session:{mode:'agent',projectPath:'/lesson'}})};
+  const workflow=new CoursewareChatWorkflow(()=>host,()=>'s');
+  workflow.read=async()=>({task:{taskType:'scene'}});
+  const voiceRequests=[4,8].map(pageNumber=>({pageNumber,pageId:'p'+pageNumber,model:'tts',actionIds:['speech-'+pageNumber]}));
+  workflow.contentReview=async()=>({phase:'submitted',complete:true,contentReview:{ready:true},voiceRequests});
+  workflow.audioReview=async pageNumber=>({ready:true,pageId:'p'+pageNumber,sourceSha256:'src',teachingRevision:'rev',pageVoiceKey:'voice'});
+  const saved=[];
+  workflow.media={execute:async(_session,name,args)=>{
+    assert.equal(name,'courseware_media_prepare');
+    if(args.pageNumber===4)throw Error('Original audio unavailable');
+    saved.push(args.pageNumber);return {saved:true};
+  }};
+  const result=await workflow.execute('s','courseware_content_review',{phase:'submit'},()=>true);
+  assert.deepEqual(saved,[8]);
+  assert.deepEqual(result.failures,[{pageNumber:4,error:'Error: Original audio unavailable'}]);
 });
 
 test('one saved page read supports independent sentence edits and reports a conflicting target',async t=>{

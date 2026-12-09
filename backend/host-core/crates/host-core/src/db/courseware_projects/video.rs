@@ -402,6 +402,7 @@ impl Database {
         model: &str,
     ) -> Result<Intent> {
         self.ensure_no_source_adoption(workspace)?;
+        anyhow::ensure!(id(model), "COURSEWARE_INVALID: invalid video model");
         let project = self
             .get_courseware_project(workspace, project_id)?
             .ok_or_else(|| anyhow!("COURSEWARE_NOT_FOUND: project not found"))?;
@@ -423,10 +424,6 @@ impl Database {
                         )
                 })
         }) {
-            anyhow::ensure!(
-                saved.model == model,
-                "COURSEWARE_CONFLICT: recover the original video model before preparing another"
-            );
             return Ok(saved.clone());
         }
         let slot = page
@@ -466,6 +463,7 @@ impl Database {
         project_id: &str,
         principal: &str,
         intent_id: &str,
+        model: Option<&str>,
     ) -> Result<Intent> {
         self.ensure_no_source_adoption(workspace)?;
         let original = self.get_courseware_video(workspace, project_id, principal, intent_id)?;
@@ -494,7 +492,12 @@ impl Database {
             intents.len() < 1000 && !intents.iter().any(|i| i.intent_id == retry_id),
             "COURSEWARE_CONFLICT: video retry changed or journal is full"
         );
+        anyhow::ensure!(model.is_none_or(id), "COURSEWARE_INVALID: invalid video model");
         let mut retried = original;
+        if let Some(model) = model {
+            retried.model = model.to_owned();
+            retried.request_hash = request_hash(model, &retried.prompt);
+        }
         retried.intent_id = retry_id;
         retried.idempotency_key = format!("video-{}", retried.intent_id);
         retried.phase = "prepared".into();
